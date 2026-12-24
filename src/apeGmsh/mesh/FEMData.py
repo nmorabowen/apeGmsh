@@ -62,7 +62,7 @@ from .._kernel.record_sets import (
     NodalLoadSet, SPSet, ElementLoadSet, MassSet,
     PartitionSet, ComposeSet,
 )
-from .._kernel.building import BuildingRegistration, check_registration
+from .._kernel.building import BuildingRegistration, check_registration, snapshot_registration
 from .._kernel.records._compose import ComposeRecord
 from .._kernel.records._partitions import PartitionRecord
 from ._element_types import ElementTypeInfo
@@ -2159,7 +2159,6 @@ class FEMData:
             # from this snapshot's nodes unless declared (unhashed, like
             # provenance).  Only an apeGmsh session extracts (a Part has
             # no mesh), and it always has the composite.
-            from apeGmsh._kernel.building import snapshot_registration
             fem.building = snapshot_registration(
                 fem, [*session.building.level_defs, *session.building.grid_defs])
             # ADR 0112 D1: the view this snapshot is of the mesh, so

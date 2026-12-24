@@ -34,6 +34,7 @@ internal.
 """
 from __future__ import annotations
 
+import glob
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, Sequence
@@ -97,7 +98,7 @@ def discover_partition_files(path: str | Path) -> list[Path]:
     stem = m.group("stem")
     parent = p.parent
     matches: list[tuple[int, Path]] = []
-    for sib in parent.glob(f"{stem}.part-*.mpco"):
+    for sib in parent.glob(f"{glob.escape(stem)}.part-*.mpco"):
         sm = _PARTITION_FILENAME_RE.match(sib.name)
         if sm is None or sm.group("stem") != stem:
             continue

@@ -432,18 +432,31 @@ class MassResolver:
 
         Translational mass is HRZ-distributed exactly as
         :meth:`_hrz_distribute`.  In addition, each node gets the
-        about-node parallel-axis rotational inertia
+        parallel-axis rotational inertia
 
             I_xx^(I) = ρ ∫ N_I (y²+z²) dΩ − M_I (y_I²+z_I²)   (cyclic)
 
         where ``M_I = m_elem · w_I`` is the node's HRZ translational
-        share.  Summing this over all nodes/elements reproduces the
-        continuum rigid-rotation kinetic energy exactly (the ∫ N_I
-        terms telescope via partition of unity, leaving
-        ρ∫r⊥² dΩ − Σ M_I r⊥,I²).
+        share and ``x, y, z`` are measured from the **element's own
+        reference point**, the mean of its node coordinates.  The
+        global origin does not enter, so a rigid shift of the model
+        leaves every nodal value unchanged.
 
-        Per-node emitted Ixx/Iyy/Izz may be **negative** — they are
-        parallel-axis corrections, not standalone inertias.  The
+        Per element, ``Σ M_I r⊥,I² + Σ I^(I)`` equals ``ρ ∫ r⊥² dΩ``
+        about the reference point (the N_I sum to one), as far as the
+        element's quadrature rule integrates it.  About any
+        other point it is exact when the HRZ masses reproduce the
+        element's centre of mass: affine elements.  On the others
+        (non-parallelogram quads, tapered hexes, curved order-2
+        elements) the assembled inertia keeps a small error, linear in
+        the offset between the HRZ centre and the true centre of mass
+        and in the distance from the element to the point.  That error
+        belongs to the translational masses, not to these values.  A
+        hex tapered along its height adds a smaller one: the 2-point
+        rule under-integrates its second moments.
+
+        Per-node emitted Ixx/Iyy/Izz are usually **negative** — they
+        are parallel-axis corrections, not standalone inertias.  The
         physical guarantee is on the assembled total, not per node.
 
         If ``gmsh_code`` is unknown (element type not in the catalog)
@@ -475,11 +488,16 @@ class MassResolver:
         weights = np.asarray(weights, dtype=float)
 
         qp, qw = reference_quadrature(gmsh_code)
+        # Everything below is measured from the element's reference point,
+        # not the global origin: about the origin, a non-affine element
+        # keeps a term proportional to its distance from it, and an affine
+        # one loses precision by subtracting two large numbers.
+        coords = coords - coords.mean(axis=0)
         N = N_fn(qp)                                   # (nq, n)
         detJ = compute_jacobian_dets(
             qp, coords[None, :, :], dN_fn, geom_kind,
         )[0]                                            # (nq,)
-        xq = N @ coords                                 # (nq, 3) phys IP
+        xq = N @ coords                                 # (nq, 3) IP from ref
         wJ = qw * detJ                                  # (nq,)
 
         # Second moments  S_ii^(I) = ρ ∫ N_I r_⊥² dΩ

@@ -105,6 +105,7 @@ place: ``writer`` is ``apeGmsh mpco->ladruno <version>`` and
 """
 from __future__ import annotations
 
+import glob
 import re
 import shutil
 from dataclasses import dataclass, field
@@ -419,7 +420,8 @@ def _refuse_existing(
     if m is not None:
         stem = m.group("stem")
         stray = sorted(
-            p for p in targets[0].parent.glob(f"{stem}.part-*.ladruno")
+            p for p in targets[0].parent.glob(
+                f"{glob.escape(stem)}.part-*.ladruno")
             if p not in targets
         )
         if stray:

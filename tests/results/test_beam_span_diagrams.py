@@ -4,9 +4,12 @@
 from __future__ import annotations
 
 import math
+import shutil
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
+import h5py
 import numpy as np
 import pytest
 
@@ -20,6 +23,7 @@ from apeGmsh.results import (
     BeamSpanSegmentLoad,
     ElementSlab,
     LineStationSlab,
+    Results,
     parse_ele_load_beam_uniform,
     parse_membrane_subsegment_loads,
     reconstruct_beam_element_diagram,
@@ -346,6 +350,10 @@ class _StubLineStationsComposite:
 
 
 class _StubResults:
+    # One stage, nothing to pick: the diagrams read it as it is.
+    _stage_id = None
+    stages = ("only",)
+
     def __init__(
         self,
         *,
@@ -1019,3 +1027,217 @@ class TestBeamDiagramsEdgeCases:
                 ("-ele", 1, "-type", "-beamUniform", -1.0, 0.0, 0.8, 0.2), ndm=2,
             )
 
+
+
+# ===========================================================================
+# Refusals reach the caller; an empty dict means "no beam end forces" (#2700)
+# ===========================================================================
+
+_LADRUNO = Path(__file__).parents[1] / "fixtures" / "ladruno"
+_VIEWER_FIXTURES = Path(__file__).parents[2] / "apeGmshViewer" / "fixtures"
+
+
+def _two_stages(source: Path, tmp_path: Path) -> Path:
+    """A copy of a real one-stage file with that stage recorded twice."""
+    path = tmp_path / "two.ladruno"
+    shutil.copy(source, path)
+    with h5py.File(path, "r+") as f:
+        f.copy("MODEL_STAGE[1]", "MODEL_STAGE[2]")
+    return path
+
+
+def _drop_steps(path: Path, stage: str) -> None:
+    """Leave ``stage`` as a run that stopped before its first recorded step."""
+    with h5py.File(path, "r+") as f:
+        results = f[stage]["RESULTS"]
+        names: list[str] = []
+        results.visititems(lambda n, _: names.append(n))
+        for name in names:
+            if name.rsplit("/", 1)[-1] in ("DATA", "STEP", "TIME"):
+                old = results[name]
+                shape, dtype = (0, *old.shape[1:]), old.dtype
+                del results[name]
+                results.create_dataset(name, shape=shape, dtype=dtype)
+
+
+class _Refused(Exception):
+    """A reader's named refusal."""
+
+
+def _refuse(*args: Any, **kwargs: Any) -> Any:
+    raise _Refused("run.ladruno: refused by name")
+
+
+class TestRefusalsReachTheCaller:
+    @pytest.mark.parametrize("where", ["elements", "line_stations"])
+    def test_a_component_listing_that_refuses(self, where: str) -> None:
+        results = _StubResults(fem=_single_beam_fem(), model=None, slabs={})
+        host: Any = results.elements
+        if where == "line_stations":
+            host = host.line_stations
+        host.available_components = _refuse
+        with pytest.raises(_Refused, match="refused by name"):
+            reconstruct_beam_span_diagrams(cast(Any, results))
+
+    def test_a_model_that_refuses(self) -> None:
+        class _ModelRefuses(_StubResults):
+            model = property(_refuse, lambda self, value: None)
+
+        results = _ModelRefuses(fem=_single_beam_fem(), model=None, slabs={})
+        with pytest.raises(_Refused, match="refused by name"):
+            reconstruct_beam_span_diagrams(cast(Any, results))
+        # A model= argument is used instead, so nothing asks the results.
+        model = cast(Any, SimpleNamespace(ndm=2))
+        assert reconstruct_beam_span_diagrams(cast(Any, results), model=model) == {}
+
+    @pytest.mark.parametrize("level", ["elements", "line_stations"])
+    def test_a_reader_refusal_under_a_real_results(
+        self, level: str, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """``fiberbeam`` lists no element forces, so both levels are asked."""
+        with Results.from_ladruno(_LADRUNO / "fiberbeam.ladruno") as results:
+            listing = results._reader.available_components
+
+            def refuse_at(stage_id: str, asked: Any) -> list[str]:
+                return _refuse() if asked.value == level else listing(stage_id, asked)
+
+            monkeypatch.setattr(results._reader, "available_components", refuse_at)
+            with pytest.raises(_Refused, match="refused by name"):
+                reconstruct_beam_span_diagrams(results)
+
+    def test_a_file_with_two_stages_asks_for_one(self, tmp_path: Path) -> None:
+        """A real file: two stages and none picked used to read as no beams."""
+        path = _two_stages(_LADRUNO / "beam3d.ladruno", tmp_path)
+        with Results.from_ladruno(path) as results:
+            with pytest.raises(RuntimeError, match="Multiple stages present"):
+                reconstruct_beam_span_diagrams(results)
+            picked = results.stage(results.stages[0].id)
+            assert list(reconstruct_beam_span_diagrams(picked)) == [1]
+
+    @pytest.mark.parametrize("components", [
+        ("elements", {"localForce"}),
+        ("elements", {"nodal_resisting_force_local_x",
+                      "nodal_resisting_force_local_y",
+                      "nodal_resisting_moment_local_z"}),
+        ("line_stations", {"axial_force", "shear_y", "bending_moment_z"}),
+    ], ids=["localForce", "nodal", "line_stations"])
+    def test_one_stage_of_several_with_beam_forces_asks_for_it(
+        self, components: "tuple[str, set[str]]", tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Only the last stage holds beam end forces, in each of the forms the
+        extraction reads. ``{}`` would hide it."""
+        level, names = components
+        path = _two_stages(_LADRUNO / "beam3d.ladruno", tmp_path)
+        with h5py.File(path, "r+") as f:
+            del f["MODEL_STAGE[1]/RESULTS/ON_ELEMENTS/localForce"]
+        with Results.from_ladruno(path) as results:
+            listing = results._reader.available_components
+            # One form at a time: the file lists all three. The reads are real.
+            monkeypatch.setattr(
+                results._reader, "available_components",
+                lambda sid, asked: sorted(names & set(listing(sid, asked)))
+                if asked.value == level else [])
+            first, last = (results.stage(s.id) for s in results.stages)
+            assert reconstruct_beam_span_diagrams(first) == {}
+            assert list(reconstruct_beam_span_diagrams(last)) == [1]
+            with pytest.raises(RuntimeError, match="Multiple stages present"):
+                reconstruct_beam_span_diagrams(results)
+
+    def test_a_step_one_stage_lacks_still_asks_for_a_stage(
+        self, tmp_path: Path,
+    ) -> None:
+        """Stages differ in length: neither a stage with no recorded step nor
+        a ``step`` past the end of one is the answer to "which stage?"."""
+        path = _two_stages(_LADRUNO / "beam3d.ladruno", tmp_path)
+        _drop_steps(path, "MODEL_STAGE[1]")
+        with Results.from_ladruno(path) as results:
+            assert [s.n_steps for s in results.stages] == [0, 1]
+            for step in (-1, 5):
+                with pytest.raises(RuntimeError, match="Multiple stages present"):
+                    reconstruct_beam_span_diagrams(results, step=step)
+
+    @pytest.mark.parametrize("name", [
+        "mpm/particles_two_stages_v1m2.ladruno",
+        "ladruno_killed/killed_swmr.ladruno",
+    ], ids=["no_steps", "steps"])
+    @pytest.mark.parametrize("level", ["elements", "line_stations"])
+    def test_a_refusal_in_one_stage_of_several(
+        self, level: str, name: str, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A stage that cannot be listed is not a stage with no beams, whether
+        or not it recorded a step."""
+        with Results.from_ladruno(_LADRUNO.parent / name) as results:
+            last = results.stages[-1].id
+            listing = results._reader.available_components
+
+            def refuse_at(stage_id: str, asked: Any) -> list[str]:
+                if stage_id == last and asked.value == level:
+                    return _refuse()
+                return listing(stage_id, asked)
+
+            monkeypatch.setattr(results._reader, "available_components", refuse_at)
+            with pytest.raises(_Refused, match="refused by name"):
+                reconstruct_beam_span_diagrams(results)
+
+
+class TestNothingToDrawIsEmpty:
+    @pytest.mark.parametrize("name", ["quad2d", "truss2d", "fiberbeam"])
+    def test_a_file_with_no_beam_end_forces(self, name: str) -> None:
+        with Results.from_ladruno(_LADRUNO / f"{name}.ladruno") as results:
+            assert reconstruct_beam_span_diagrams(results) == {}
+
+    @pytest.mark.parametrize("name", [
+        "mpm/particles_two_stages_v1m2.ladruno",
+        "ladruno_killed/killed_swmr.ladruno",
+    ])
+    def test_several_stages_with_no_beam_end_forces(self, name: str) -> None:
+        """Committed files with two and four stages, none picked: no stage has
+        a beam to draw, so there is nothing to pick."""
+        with Results.from_ladruno(_LADRUNO.parent / name) as results:
+            assert len(results.stages) > 1
+            assert reconstruct_beam_span_diagrams(results) == {}
+            for stage in results.stages:
+                assert reconstruct_beam_span_diagrams(results.stage(stage.id)) == {}
+
+    def test_several_stages_whose_only_line_elements_are_springs(
+        self, tmp_path: Path,
+    ) -> None:
+        """A ZeroLength records ``localForce`` too, two values and no beam."""
+        path = _two_stages(_VIEWER_FIXTURES / "ladruno_springs3d.ladruno", tmp_path)
+        with Results.from_ladruno(path) as results:
+            for stage in results.stages:
+                picked = results.stage(stage.id)
+                assert "localForce" in picked.elements.available_components()
+                assert reconstruct_beam_span_diagrams(picked) == {}
+            assert reconstruct_beam_span_diagrams(results) == {}
+
+        # The same when the run stopped before the second stage's first step.
+        _drop_steps(path, "MODEL_STAGE[2]")
+        with Results.from_ladruno(path) as results:
+            assert results.stages[-1].n_steps == 0
+            assert reconstruct_beam_span_diagrams(results) == {}
+
+    def test_a_file_with_no_stages(self, tmp_path: Path) -> None:
+        path = tmp_path / "none.results.h5"
+        shutil.copy(_VIEWER_FIXTURES / "contour_dense.results.h5", path)
+        with h5py.File(path, "r+") as f:
+            for name in list(f["stages"]):
+                del f["stages"][name]
+        with Results.from_native(path, model=OpenSeesModel.from_h5(path)) as results:
+            assert results.stages == []
+            assert reconstruct_beam_span_diagrams(results) == {}
+
+    def test_results_with_no_bound_model_draw_without_span_loads(self) -> None:
+        """No model: lengths come from the FEM and the only loads are the
+        caller's, so an unloaded span is constant shear, linear moment."""
+        local = np.array([[[0.0, 5.0, 10.0, 0.0, -5.0, 20.0]]])
+        slab = ElementSlab(
+            component="localForce", values=local,
+            element_ids=np.array([10], dtype=np.int64), time=np.array([1.0]),
+        )
+        results = _StubResults(
+            fem=_single_beam_fem(length=6.0), model=None, slabs={"localForce": slab})
+        diagram = reconstruct_beam_span_diagrams(cast(Any, results))[10]
+        np.testing.assert_allclose(diagram.Vy, 5.0)
+        np.testing.assert_allclose(diagram.Mz, -10.0 + 5.0 * diagram.x, atol=1e-12)
