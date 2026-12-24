@@ -85,6 +85,18 @@ _DISPATCH: dict[type, dict[tuple[str, str], str]] = {
 _LoadT = TypeVar("_LoadT", bound=LoadDef)
 
 
+class PressureDirectionWarning(UserWarning):
+    """The mesh does not say clearly which way a surface pressure pushes.
+
+    One per :meth:`g.loads.surface.pressure <_SurfaceLoads.pressure>` in
+    nodal form whose target has a face with a solid on both sides, has
+    faces with a solid behind them and others without, or has neighbouring
+    faces that are pushed from opposite sides.  The load is applied all the
+    same.  Once its direction is checked, silence it with
+    ``warnings.filterwarnings("ignore", category=PressureDirectionWarning)``.
+    """
+
+
 class LoadsComposite(_DeclarationsMixin):
     """Loads composite — define + resolve loads.
 
@@ -151,6 +163,9 @@ class LoadsComposite(_DeclarationsMixin):
     def __init__(self, parent: "_ApeGmshSession") -> None:
         self._parent = parent
         self.load_defs: list[LoadDef] = []
+        # What each resolved pressure was told about its direction
+        # (``None``: nothing), so that the same text is not repeated.
+        self._direction_said: list[tuple[LoadDef, str | None]] = []
         self.load_records: list[LoadRecord] = []
         self._active_case: str = "default"
         # Dimension-indexed verb namespaces (ADR 0050).
@@ -1099,6 +1114,163 @@ class LoadsComposite(_DeclarationsMixin):
 
         return outwards
 
+    def _pressure_outwards(self, resolver, defn) -> list[np.ndarray] | None:
+        """Unit normal of each target face that ``+P`` pushes against.
+
+        A target is *clear* when every face has an analysed solid behind
+        it, on one side only, and no two neighbouring faces are pushed from
+        opposite sides.  Its normals point away from those solids.  Any
+        other target keeps the normals it always had:
+        :meth:`_face_outward_normals` for the tributary reduction, and the
+        connectivity (``None``) for the consistent one.  A
+        :class:`PressureDirectionWarning` says so, except for a shell with
+        no solid behind it whose faces are all pushed the same way.
+
+        The autosave of ``end()`` takes every dimension, so a shell model
+        cut from CAD volumes has solids there that were not analysed.  It
+        does not warn about a pressure that an extraction of the user has
+        already resolved.
+        """
+        faces = self._target_faces(
+            defn.target, source=getattr(defn, "target_source", "auto"))
+        vector_areas, normals, sides = self._solid_sides(
+            faces, resolver.elem_tags)
+        n_both = sum(len(s) == 2 for s in sides)
+        n_none = sum(not s for s in sides)
+
+        if not n_both and not n_none:
+            outwards = [n * s for n, (s,) in zip(normals, sides)]
+            n_solids_turn = self._n_opposed(faces, vector_areas, outwards)
+            if not n_solids_turn:
+                self._direction_said.append((defn, None))
+                return outwards
+
+        used = (self._face_outward_normals(faces)
+                if defn.reduction == "tributary" else None)
+        n_turn = self._n_opposed(faces, vector_areas, used)
+
+        why = []
+        if n_both:
+            why.append(f"{n_both} have a solid on both sides")
+        if 0 < n_none < len(faces):
+            why.append(f"{n_none} have no solid behind them, and others do")
+        if n_turn:
+            why.append(f"{n_turn} are pushed from the opposite side to a "
+                       f"neighbouring face, so the load partly cancels")
+        elif not n_both and not n_none:
+            why.append(f"{n_solids_turn} have their solid on the opposite "
+                       f"side to that of a neighbouring face")
+        text = None
+        if why:
+            named = f" {defn.name!r}" if defn.name else ""
+            text = (
+                f"surface.pressure{named} of magnitude {defn.magnitude} on "
+                f"target {defn.target!r} in case {defn.pattern!r} "
+                f"({defn.reduction} reduction): the direction is not clear. "
+                f"Of its {len(faces)} faces, {'; '.join(why)}. The load is "
+                f"applied with the same result as in earlier versions. Check "
+                f"the direction of its resultant. If the target is flat, "
+                f"g.loads.surface.traction on the same target, with "
+                f"vector=(tx, ty, tz), lets you give the direction.")
+            said = [t for d, t in self._direction_said if d is defn]
+            if text not in said and not (said and self._parent._autosaving):
+                import warnings
+                # user -> get_fem_data -> from_gmsh -> _from_gmsh -> resolve
+                # -> _resolve_surface_* -> here
+                warnings.warn(text, PressureDirectionWarning, stacklevel=7)
+        self._direction_said.append((defn, text))
+        return used
+
+    @staticmethod
+    def _solid_sides(faces, elem_tags):
+        """Which sides of each corner-node face have a solid.
+
+        A solid is behind a face when one of the element's own faces has
+        all its corners among the corners of that face.  Three shared
+        corners are not enough: at a crack front, the hexahedron across the
+        crack has them.  *elem_tags* are the elements of the FEMData being
+        built; ``None`` stands for the whole mesh.
+
+        Returns the vector areas along the connectivity, the unit normals
+        of :meth:`_face_outward_normals`, and per face the set of signs
+        that turn that normal away from a solid: empty, ``{1.0}``,
+        ``{-1.0}`` or both.
+        """
+        import gmsh
+
+        tags, xyz, _ = gmsh.model.mesh.getNodes()
+        size = int(max(tags, default=0)) + 1
+        pos = np.zeros((size, 3))
+        pos[np.asarray(tags, dtype=np.int64)] = np.reshape(xyz, (-1, 3))
+
+        loaded = np.zeros(size, dtype=bool)
+        vector_areas, normals = [], []
+        sides: list[set[float]] = [set() for _ in faces]
+        # corners of a face, or of half of a quad -> the faces they lie on
+        users: dict[frozenset[int], list[int]] = {}
+        for k, face in enumerate(faces):
+            loaded[face] = True
+            corners = frozenset(face)
+            for part in {corners} | {corners - {n} for n in face
+                                     if len(corners) == 4}:
+                users.setdefault(part, []).append(k)
+            p = pos[face]
+            fan = np.cross(p[1:-1] - p[0], p[2:] - p[0])
+            vector_areas.append(0.5 * fan.sum(axis=0))
+            length = float(np.linalg.norm(fan[0]))
+            normals.append(fan[0] / length if length > 1e-12
+                           else np.array([0.0, 0.0, 1.0]))
+
+        for etype in gmsh.model.mesh.getElementTypes(3):
+            _, _, _, npe, _, n_corner = (
+                gmsh.model.mesh.getElementProperties(etype))
+            etags, conn = gmsh.model.mesh.getElementsByType(etype)
+            analysed = (np.ones(len(etags), dtype=bool) if elem_tags is None
+                        else np.isin(etags, elem_tags))
+            solids = np.reshape(conn, (-1, npe))[:, :n_corner].astype(np.int64)
+            for n in (3, 4):
+                own = np.reshape(
+                    gmsh.model.mesh.getElementFaceNodes(
+                        etype, n, primary=True), (-1, n)).astype(np.int64)
+                if not len(own):
+                    continue
+                per = len(own) // len(solids)
+                hits = np.flatnonzero(
+                    loaded[own].all(axis=1) & np.repeat(analysed, per))
+                for i in hits:
+                    for k in users.get(frozenset(own[i].tolist()), ()):
+                        p0 = pos[faces[k][0]]
+                        away = ((pos[own[i]] - p0).mean(axis=0)
+                                - (pos[solids[i // per]] - p0).mean(axis=0))
+                        sides[k].add(
+                            1.0 if float(normals[k] @ away) >= 0.0 else -1.0)
+        return vector_areas, normals, sides
+
+    @staticmethod
+    def _n_opposed(faces, vector_areas, outwards) -> int:
+        """How many faces are pushed from the opposite side to a neighbour.
+
+        Neighbours share an edge that exactly two of *faces* use, other
+        than one face that the target names twice.  They run
+        through it in opposite directions when their connectivity normals
+        are on the same side of the surface, also around a fold such as a
+        crack front.  *outwards* ``None`` is the connectivity.
+        """
+        along = [outwards is None or float(a @ outwards[k]) >= 0.0
+                 for k, a in enumerate(vector_areas)]
+        edges: dict[tuple[int, int], list[tuple[int, bool]]] = {}
+        for k, face in enumerate(faces):
+            for a, b in zip(face, face[1:] + face[:1]):
+                edges.setdefault((min(a, b), max(a, b)), []).append(
+                    (k, (a < b) == along[k]))
+        opposed: set[int] = set()
+        for pair in edges.values():
+            if len(pair) == 2 and pair[0][1] == pair[1][1]:
+                i, j = pair[0][0], pair[1][0]
+                if set(faces[i]) != set(faces[j]):
+                    opposed.update((i, j))
+        return len(opposed)
+
     def _target_elements(self, target, source: str = "auto"):
         """Resolve *target* to ``(element_ids, connectivity_rows, dim)``.
 
@@ -1602,7 +1774,7 @@ class LoadsComposite(_DeclarationsMixin):
         # projects against the (sign-independent) connectivity normal in
         # the resolver, and traction is orientation-free.
         outwards = (
-            self._face_outward_normals(faces)
+            self._pressure_outwards(resolver, defn)
             if defn.mode == "pressure" else None
         )
         return resolver.resolve_surface_tributary(
@@ -1612,7 +1784,13 @@ class LoadsComposite(_DeclarationsMixin):
     def _resolve_surface_consistent(self, resolver, defn, node_map, all_nodes):
         src = getattr(defn, 'target_source', 'auto')
         faces = self._target_faces_full(defn.target, source=src)
-        return resolver.resolve_surface_consistent(defn, faces)
+        outwards = (
+            self._pressure_outwards(resolver, defn)
+            if defn.mode == "pressure" else None
+        )
+        return resolver.resolve_surface_consistent(
+            defn, faces, outwards=outwards,
+        )
 
     def _resolve_surface_element(self, resolver, defn, node_map, all_nodes):
         src = getattr(defn, 'target_source', 'auto')
@@ -1825,9 +2003,27 @@ class _SurfaceLoads:
                  basis="lagrange", name=None) -> SurfaceLoadDef:
         """Scalar pressure normal to each face.
 
-        Positive ``magnitude`` pushes *into* the face (opposite the
-        outward normal).  The normal is computed from the mesh at
-        resolution time.
+        Positive ``magnitude`` pushes into the solid behind the face, in
+        both reductions.  The mesh gives the side at resolution time.
+
+        The direction is not clear when a face has a solid on both sides,
+        when only some of the faces have a solid behind them, or when
+        neighbouring faces are pushed from opposite sides (shells whose
+        normals disagree, for example).  The load is then applied with
+        the direction it always had, which depends on the mesh, and a
+        :class:`PressureDirectionWarning` asks you to check the resultant.
+        For a flat target, :meth:`traction` takes the direction from its
+        vector.
+
+        Only the solids in the analysis count.  A shell with none behind it
+        is pushed against the normal of its elements, with one exception:
+        if the shell is a face of a CAD volume that is meshed but not
+        analysed (``get_fem_data(dim=2)``), the tributary reduction pushes
+        into that volume.  The two reductions can then have opposite signs,
+        without a warning.
+
+        This holds for the nodal form.  ``target_form="element"`` records
+        the magnitude on each face element and does not look at the solids.
 
         With ``reduction="consistent"``, ``basis`` selects the shape
         functions the pressure is integrated against (ADR 0091): pass
