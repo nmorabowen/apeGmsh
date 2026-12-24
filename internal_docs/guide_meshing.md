@@ -888,8 +888,9 @@ fem = g.mesh.queries.get_fem_data(dim=3)
 several extra kwargs (`elem_tags`, `connectivity`, `node_map`, `face_map`)
 and is normally not invoked by users.
 
-- `build_node_map` returns a `dict[label, set[int]]` that assigns every mesh
-  node to the instance(s) whose bounding box contains it. This is the
+- `build_node_map` returns a `dict[label, set[int]]` with the nodes of the
+  elements on each instance's own entities, the same as a physical group of
+  them. Instances that share an interface both get its nodes. This is the
   geometry-to-mesh label lookup the resolver relies on.
 - `build_face_map` returns a `dict[label, ndarray]` of surface-element
   connectivity per instance, for surface-based constraints (`tie`, future

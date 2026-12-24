@@ -185,22 +185,24 @@ Both fragment variants also reap stale per-entity metadata for inputs OCC
 consumed, so a later pre-mesh validation doesn't trip over keys that no
 longer exist.
 
-## After the mesh: bbox partition
+## After the mesh: the nodes of a part
 
 The sidecar's anchors are spent once `parts.add()` returns, and the entity
 maps are geometry-time bookkeeping — neither survives into solver land.
-What carries instance identity across the mesh boundary is spatial:
-`build_node_map` partitions mesh nodes by each instance's axis-aligned
-bounding box, vectorized in numpy with a tolerance of 1e-6 times the box
-span to absorb OCC float jitter without letting neighbours bleed into each
-other. `build_face_map` then assigns a surface element to an instance iff
-all its nodes belong to it. `FEMData.from_gmsh` snapshots the node map into
+What carries instance identity across the mesh boundary is the mesh of the
+instance's own entities: `build_node_map` gives each instance the nodes of
+the elements on the shapes it is made of (the volumes of a solid, the
+curves of a frame), the same nodes as a physical group of those shapes.
+Two instances that share an interface after a fragment both get its nodes.
+`build_face_map` gives the surface elements on the surfaces that an
+instance is made of or that bound its solids. Where an instance stands
+plays no part: a node of another instance inside its bounding box is not
+its own. `FEMData.from_gmsh` snapshots the node map into
 the broker, which is why `fem.nodes.select(target="col_A")` still works after
 the Gmsh session is gone. The umbrella and prefixed labels take the other
 route — they are ordinary Tier 1 names, promoted and persisted like any
-label. Bbox containment is deliberately crude: it is exact for the
-disjoint-parts case it serves, and anything finer belongs to labels, which
-are exact by construction.
+label. An instance label names the whole instance; anything finer, such as
+one face of it, belongs to labels.
 
 ---
 
