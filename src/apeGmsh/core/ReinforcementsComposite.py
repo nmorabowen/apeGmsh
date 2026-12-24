@@ -42,6 +42,7 @@ from apeGmsh._kernel.records._constraints import ReinforceTieRecord
 from apeGmsh._kernel.resolvers._reinforce import resolve_reinforce
 
 from ._declarations import _DeclarationsMixin
+from ._target_mesh import TargetMesh
 
 
 # gmsh element-type code → inverse-map host kind.
@@ -212,6 +213,7 @@ class ReinforcementsComposite(_DeclarationsMixin):
             for i, t in enumerate(node_tags)
         }
 
+        mesh = TargetMesh()
         for defn in self.reinforce_defs:
             host_entities = (
                 defn.host_entities if defn.host_entities
@@ -223,9 +225,10 @@ class ReinforcementsComposite(_DeclarationsMixin):
             )
 
             host_node_ids, host_node_coords, host_kinds = \
-                self._collect_hosts(host_entities, coord_of, defn.master_label)
+                self._collect_hosts(
+                    host_entities, coord_of, defn.master_label, mesh)
             bar_node_ids, bar_segments = \
-                self._collect_bars(bars_entities, defn.slave_label)
+                self._collect_bars(bars_entities, defn.slave_label, mesh)
             bar_node_coords = np.vstack([coord_of[n] for n in bar_node_ids])
 
             records.extend(resolve_reinforce(
@@ -255,7 +258,7 @@ class ReinforcementsComposite(_DeclarationsMixin):
     # ------------------------------------------------------------------
     # Geometry extraction
     # ------------------------------------------------------------------
-    def _collect_hosts(self, entities, coord_of, label):
+    def _collect_hosts(self, entities, coord_of, label, mesh: TargetMesh):
         """Per host element: (node-id list, (n,3) coord array, host kind).
 
         Higher-order straight-sided hosts are reduced to their corner
@@ -263,44 +266,33 @@ class ReinforcementsComposite(_DeclarationsMixin):
         corner nodes). Unsupported host kinds (prism / pyramid in v1)
         fail loud.
         """
-        import gmsh
         from apeGmsh.mesh._element_types import element_topology
 
         host_node_ids: list[list[int]] = []
         host_node_coords: list[np.ndarray] = []
         host_kinds: list[str] = []
 
-        for dim, tag in entities:
-            try:
-                etypes, _, enodes = gmsh.model.mesh.getElements(
-                    dim=int(dim), tag=int(tag))
-            except Exception as exc:
+        for dim, _, code, nodes in mesh.elements(
+                entities, f"reinforce host {label!r}",
+                max(int(d) for d, _ in entities)):
+            if code not in _GMSH_HOST_KIND:
                 raise ValueError(
-                    f"reinforce: cannot get mesh elements for host entity "
-                    f"(dim={dim}, tag={tag}) of label {label!r}: {exc}"
-                ) from exc
-            for etype, nodes in zip(etypes, enodes):
-                if len(nodes) == 0:
-                    continue
-                code = int(etype)
-                if code not in _GMSH_HOST_KIND:
-                    raise ValueError(
-                        f"reinforce: host label {label!r} carries gmsh "
-                        f"element type {code}, which is not a supported "
-                        f"straight-sided host. v1 supports tri3/quad4 (2-D) "
-                        f"and tet4/hex8 (3-D), plus their straight-sided "
-                        f"higher-order forms (tri6/quad8/quad9/tet10/hex20). "
-                        f"Prism / pyramid hosts are deferred."
-                    )
-                kind = _GMSH_HOST_KIND[code]
-                topo = element_topology(code, dim=int(dim))
-                conn = np.asarray(nodes, dtype=int).reshape(-1, topo.npe)
-                for row in conn:
-                    corners = [int(n) for n in row[:topo.n_corner]]
-                    host_node_ids.append(corners)
-                    host_node_coords.append(
-                        np.vstack([coord_of[n] for n in corners]))
-                    host_kinds.append(kind)
+                    f"reinforce: host label {label!r} carries gmsh "
+                    f"element type {code}, which is not a supported "
+                    f"straight-sided host. v1 supports tri3/quad4 (2-D) "
+                    f"and tet4/hex8 (3-D), plus their straight-sided "
+                    f"higher-order forms (tri6/quad8/quad9/tet10/hex20). "
+                    f"Prism / pyramid hosts are deferred."
+                )
+            kind = _GMSH_HOST_KIND[code]
+            topo = element_topology(code, dim=int(dim))
+            conn = np.asarray(nodes, dtype=int).reshape(-1, topo.npe)
+            for row in conn:
+                corners = [int(n) for n in row[:topo.n_corner]]
+                host_node_ids.append(corners)
+                host_node_coords.append(
+                    np.vstack([coord_of[n] for n in corners]))
+                host_kinds.append(kind)
 
         if not host_node_ids:
             raise ValueError(
@@ -309,7 +301,7 @@ class ReinforcementsComposite(_DeclarationsMixin):
             )
         return host_node_ids, host_node_coords, host_kinds
 
-    def _collect_bars(self, entities, label):
+    def _collect_bars(self, entities, label, mesh: TargetMesh):
         """(rebar node-id list, list of (a, b) segment node pairs).
 
         Reads the 1-D Line2 / Line3 elements of the rebar PG. Line3 uses
@@ -324,9 +316,9 @@ class ReinforcementsComposite(_DeclarationsMixin):
         seen: dict[int, None] = {}
         segments: list[tuple[int, int]] = []
 
-        for dim, tag in entities:
-            if int(dim) != 1:
-                continue
+        for dim, tag in mesh.entities(
+                [e for e in entities if int(e[0]) == 1],
+                f"reinforce bars {label!r}", 1):
             try:
                 etypes, _, enodes = gmsh.model.mesh.getElements(
                     dim=1, tag=int(tag))

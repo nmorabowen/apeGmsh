@@ -37,6 +37,7 @@ import gmsh
 import numpy as np
 
 from ._parts_fragmentation import _PartsFragmentationMixin
+from ._target_mesh import TargetMesh
 
 if TYPE_CHECKING:
     from apeGmsh._session import _SessionBase
@@ -1718,13 +1719,34 @@ class PartsRegistry(_PartsFragmentationMixin):
     def _collect_surface_faces(
         self,
         entities: list[DimTag] | None = None,
+        mesh: TargetMesh | None = None,
+        what: str = "Surface faces",
     ) -> np.ndarray:
-        """Collect surface element connectivity as a rectangular array."""
+        """Collect surface element connectivity as a rectangular array.
+
+        A volume gives the surfaces that bound it.  Without *entities*,
+        every surface of the model.  Never the cuts between partitions,
+        which Gmsh meshes with faces of its own.  A surface of *entities*
+        without elements raises and names *what*.
+
+        A partitioned mesh gives the faces in the order of the plain one: a
+        tie takes the first of the faces that are equally near.
+        """
+        mesh = mesh or TargetMesh()
         if entities is None:
             surface_ents = list(gmsh.model.getEntities(2))
+            if gmsh.model.getNumberOfPartitions():
+                from apeGmsh.mesh._fem_extract import _is_partition_artifact
+                surface_ents = [e for e in surface_ents
+                                if not _is_partition_artifact(*e)]
         else:
             surface_ents = []
-            for dim, tag in entities:
+            # The volumes of the model, not their partitions, whose
+            # boundary has the cuts.
+            for dim, tag in (
+                    [e for e in entities if e[0] != 3]
+                    + mesh.sources([e for e in entities if e[0] == 3], what)
+                    if gmsh.model.getNumberOfPartitions() else entities):
                 if dim == 2:
                     surface_ents.append((2, tag))
                 elif dim == 3:
@@ -1733,12 +1755,16 @@ class PartsRegistry(_PartsFragmentationMixin):
                     ):
                         if bd == 2:
                             surface_ents.append((bd, bt))
+            surface_ents = mesh.entities(surface_ents, what, 2)
 
         blocks: list[np.ndarray] = []
+        ranks: list[np.ndarray] = []
+        elements: list[np.ndarray] = []
+        rank = {s: i for i, s in enumerate(mesh.sources(surface_ents, what))}
         npe: int | None = None
         for _, tag in surface_ents:
-            etypes, _, node_tags = gmsh.model.mesh.getElements(dim=2, tag=tag)
-            for etype, enodes in zip(etypes, node_tags):
+            etypes, etags, node_tags = gmsh.model.mesh.getElements(dim=2, tag=tag)
+            for etype, own, enodes in zip(etypes, etags, node_tags):
                 if len(enodes) == 0:
                     continue
                 _, _, _, n_nodes, _, _ = gmsh.model.mesh.getElementProperties(etype)
@@ -1750,10 +1776,17 @@ class PartsRegistry(_PartsFragmentationMixin):
                         "automatic face extraction."
                     )
                 blocks.append(np.array(enodes, dtype=int).reshape(-1, int(n_nodes)))
+                elements.append(own)
+                ranks.append(np.full(
+                    len(own), rank[mesh.sources([(2, tag)], what)[0]]))
 
         if not blocks:
             return np.empty((0, 0), dtype=int)
-        return np.vstack(blocks)
+        faces = np.vstack(blocks)
+        if gmsh.model.getNumberOfPartitions():
+            faces = faces[np.lexsort(
+                (np.concatenate(elements), np.concatenate(ranks)))]
+        return faces
 
     # ------------------------------------------------------------------
     # Repr

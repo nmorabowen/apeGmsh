@@ -25,6 +25,7 @@ Usage::
 from __future__ import annotations
 
 import math
+from itertools import groupby
 from typing import TYPE_CHECKING, Any, TypeVar
 
 import numpy as np
@@ -69,6 +70,7 @@ from apeGmsh._kernel.resolvers._interface_resolver import (
 )
 
 from ._declarations import _DeclarationsMixin
+from ._target_mesh import TargetMesh
 
 class _Unset:
     """``g.constraints.interface(thickness=...)`` sentinel.
@@ -367,7 +369,7 @@ def _surface_outward_sign(tag: int, vol: int, centres: np.ndarray,
 
 
 def _oriented_master_normals(entities, parts, node_tags, node_coords,
-                             outward, label: str):
+                             outward, label: str, mesh: TargetMesh):
     """Unit facet normals of the master surfaces, consistently oriented.
 
     A single-surface master keeps its winding, which is already consistent
@@ -391,8 +393,9 @@ def _oriented_master_normals(entities, parts, node_tags, node_coords,
     o = np.asarray(outward[:3], dtype=float)
     o = o / np.linalg.norm(o)
 
+    what = f"contact master{label}"
     surfaces: list[int] = []
-    for dim, tag in entities:
+    for dim, tag in mesh.sources(entities, what):
         if int(dim) == 2:
             surfaces.append(int(tag))
         elif int(dim) == 3:
@@ -415,7 +418,7 @@ def _oriented_master_normals(entities, parts, node_tags, node_coords,
     blocks: list[np.ndarray] = []
     n_facets = 0
     for tag in surfaces:
-        faces = parts._collect_surface_faces([(2, tag)])
+        faces = parts._collect_surface_faces([(2, tag)], mesh, what)
         if faces.size == 0:
             continue
         faces, _ = _drop_to_corner_facets(faces)
@@ -499,7 +502,8 @@ def _pair_beyond_90(units: np.ndarray) -> float | None:
 
 
 def _refuse_tie_on_non_flat_master(
-        defn, entities, parts, node_tags, node_coords, outward) -> None:
+        defn, entities, parts, node_tags, node_coords, outward,
+        mesh: TargetMesh) -> None:
     """Refuse a 3D mortar tie whose master facet normals span more than
     90°: some pair of consistently oriented facet normals points more
     than 90° apart (their dot product is negative).
@@ -517,7 +521,7 @@ def _refuse_tie_on_non_flat_master(
     """
     units, n_facets = _oriented_master_normals(
         entities, parts, node_tags, node_coords, outward,
-        _contact_label(defn))
+        _contact_label(defn), mesh)
     if len(units) == 0:
         raise ValueError(
             f"contact: tie{_contact_label(defn)} master surface has no "
@@ -1314,6 +1318,7 @@ class ConstraintsComposite(_DeclarationsMixin):
         # declaration order.
         claimed: dict[str, list[tuple[str, set[int], set[int]]]] = {}
         node_xyz = _NodeCoords(node_tags, node_coords)
+        mesh = TargetMesh()
 
         for defn in self.contact_defs:
             m_ents = (defn.master_entities
@@ -1348,9 +1353,10 @@ class ConstraintsComposite(_DeclarationsMixin):
                         role="master")
                 master_faces, master_nps = self._chain_2d_segments(
                     m_ents, defn.master_label, xyz, domain_tags, domain_conn,
-                    role="master", frames=frames)
+                    role="master", frames=frames, mesh=mesh)
             else:
-                master_faces = parts._collect_surface_faces(m_ents)
+                master_faces = parts._collect_surface_faces(
+                    m_ents, mesh, f"contact master {defn.master_label!r}")
                 if master_faces.size == 0:
                     raise ValueError(
                         f"contact: master label {defn.master_label!r} resolved to "
@@ -1359,7 +1365,8 @@ class ConstraintsComposite(_DeclarationsMixin):
 
             if defn.formulation == "nts":
                 slave_nodes = _claim_slave_nodes(
-                    defn, self._collect_node_set(s_ents, defn.slave_label),
+                    defn, self._collect_node_set(
+                        s_ents, defn.slave_label, mesh),
                     {int(t) for t in
                      np.asarray(master_faces, dtype=np.int64).ravel()},
                     claimed, node_xyz)
@@ -1375,10 +1382,11 @@ class ConstraintsComposite(_DeclarationsMixin):
                 # material costs nothing and keeps one code path.
                 slave_faces, slave_nps = self._chain_2d_segments(
                     s_ents, defn.slave_label, xyz, domain_tags, domain_conn,
-                    role="slave", frames=frames)
+                    role="slave", frames=frames, mesh=mesh)
                 slave_nodes = None
             else:  # mortar — faceted slave
-                slave_faces = parts._collect_surface_faces(s_ents)
+                slave_faces = parts._collect_surface_faces(
+                    s_ents, mesh, f"contact slave {defn.slave_label!r}")
                 if slave_faces.size == 0:
                     raise ValueError(
                         f"contact: mortar slave label {defn.slave_label!r} "
@@ -1438,7 +1446,8 @@ class ConstraintsComposite(_DeclarationsMixin):
                     # (ContactDef refuses tie without it); refuse it on a
                     # master whose normals it cannot sign-fix.
                     _refuse_tie_on_non_flat_master(
-                        defn, m_ents, parts, node_tags, node_coords, outward)
+                        defn, m_ents, parts, node_tags, node_coords, outward,
+                        mesh)
 
             if model_dim == 2:
                 # The two orientation guards apeGmsh owes a 2D deck, on
@@ -1577,6 +1586,7 @@ class ConstraintsComposite(_DeclarationsMixin):
 
         import gmsh
         model_dim = int(gmsh.model.getDimension())
+        mesh = TargetMesh()
 
         for defn in self.contact_plane_defs:
             s_ents = (defn.slave_entities
@@ -1586,7 +1596,8 @@ class ConstraintsComposite(_DeclarationsMixin):
                 role="slave", verb="contact_plane")
             if model_dim == 2:
                 _refuse_contact_plane_out_of_plane(defn)
-            slave_nodes = self._collect_node_set(s_ents, defn.slave_label)
+            slave_nodes = self._collect_node_set(
+                s_ents, defn.slave_label, mesh, kind="contact_plane")
             if not slave_nodes:
                 raise ValueError(
                     f"contact_plane: slave label {defn.slave_label!r} resolved "
@@ -1689,6 +1700,23 @@ class ConstraintsComposite(_DeclarationsMixin):
             slave_ndf=slave_ndf, name=name,
         )
         return self._declare(defn)
+
+    def _model_tags(self, ref, dim: int, what: str) -> list[int]:
+        """The tags of dimension *dim* that *ref* names.
+
+        A group of a partitioned mesh holds an entity and the partition
+        entities cut from it; it gives the entity only.
+        """
+        from ._helpers import resolve_to_tags
+        import gmsh
+        tags = resolve_to_tags(ref, dim=dim, session=self._parent)
+        # A from_h5 session has no live model; _add_def refuses there.
+        if not (gmsh.isInitialized() and gmsh.model.getNumberOfPartitions()):
+            return tags
+        sources = [t for _, t in TargetMesh().sources(
+            [(dim, t) for t in tags], what)]
+        # One partition entity named by its own tag stays what it is.
+        return sources if set(sources) <= set(tags) else tags
 
     @staticmethod
     def _live_model_dim() -> int | None:
@@ -1813,6 +1841,7 @@ class ConstraintsComposite(_DeclarationsMixin):
         next_phantom = int(np.max(np.asarray(node_tags, dtype=int))) + 1
         if self._phantom_tag_high_water is not None:
             next_phantom = max(next_phantom, int(self._phantom_tag_high_water))
+        mesh = TargetMesh()
 
         for defn in self.interface_defs:
             m_ents = (defn.master_entities
@@ -1830,15 +1859,18 @@ class ConstraintsComposite(_DeclarationsMixin):
                     f"/ TIMs A10 S2).")
 
             master_nodes = self._collect_node_set(
-                m_ents, defn.master_label, kind="interface", role="master")
+                m_ents, defn.master_label, mesh, kind="interface",
+                role="master")
             slave_nodes = self._collect_node_set(
-                s_ents, defn.slave_label, kind="interface", role="slave")
+                s_ents, defn.slave_label, mesh, kind="interface")
             cells: dict[str, Any] = (
                 {"master_edges":
-                    self._collect_master_edges(m_ents, defn.master_label)}
+                    self._collect_master_edges(
+                        m_ents, defn.master_label, mesh)}
                 if model_dim == 2 else
                 {"master_facets":
-                    self._collect_master_facets(m_ents, defn.master_label)}
+                    self._collect_master_facets(
+                        m_ents, defn.master_label, mesh)}
             )
 
             recs, next_phantom = resolve_interface_records(
@@ -1869,11 +1901,12 @@ class ConstraintsComposite(_DeclarationsMixin):
         return records
 
     @staticmethod
-    def _collect_master_edges(entities, label) -> np.ndarray:
+    def _collect_master_edges(entities, label, mesh: TargetMesh) -> np.ndarray:
         """The master curve's 2-node boundary segments, as ``(n, 2)`` tags."""
         import gmsh
         rows: list[list[int]] = []
-        for dim, tag in entities:
+        for dim, tag in mesh.entities(
+                entities, f"interface master {label!r}", 1):
             etypes, _, enodes = gmsh.model.mesh.getElements(int(dim), int(tag))
             for etype, conn in zip(etypes, enodes):
                 _, _, _, npe, *_ = gmsh.model.mesh.getElementProperties(
@@ -1904,7 +1937,8 @@ class ConstraintsComposite(_DeclarationsMixin):
         return np.asarray(rows, dtype=int)
 
     @staticmethod
-    def _collect_master_facets(entities, label) -> list[list[int]]:
+    def _collect_master_facets(
+            entities, label, mesh: TargetMesh) -> list[list[int]]:
         """The master surface's boundary facets, as a RAGGED node-tag list.
 
         The 3D sibling of :meth:`_collect_master_edges` (TIMs A10 S2).
@@ -1922,7 +1956,8 @@ class ConstraintsComposite(_DeclarationsMixin):
         """
         import gmsh
         rows: list[list[int]] = []
-        for dim, tag in entities:
+        for dim, tag in mesh.entities(
+                entities, f"interface master {label!r}", 2):
             etypes, _, enodes = gmsh.model.mesh.getElements(int(dim), int(tag))
             for etype, conn in zip(etypes, enodes):
                 _, _, _, npe, *_ = gmsh.model.mesh.getElementProperties(
@@ -1936,7 +1971,9 @@ class ConstraintsComposite(_DeclarationsMixin):
         return rows
 
     @staticmethod
-    def _collect_master_segments(entities, label, *, role="master") -> np.ndarray:
+    def _collect_master_segments(
+            entities, label, mesh: TargetMesh, *,
+            role="master") -> np.ndarray:
         """The 2D contact surface's line elements, as ``(n, npe)`` tags.
 
         The 2D sibling of ``PartsRegistry._collect_surface_faces``: a
@@ -1946,7 +1983,8 @@ class ConstraintsComposite(_DeclarationsMixin):
         """
         import gmsh
         blocks: list[tuple[int, Any]] = []
-        for dim, tag in entities:
+        for dim, tag in mesh.entities(
+                entities, f"contact {role} {label!r}", 1):
             etypes, _, enodes = gmsh.model.mesh.getElements(int(dim), int(tag))
             for etype, conn in zip(etypes, enodes):
                 if len(conn) == 0:
@@ -1964,7 +2002,7 @@ class ConstraintsComposite(_DeclarationsMixin):
     @staticmethod
     def _chain_2d_segments(
         entities, label, xyz, domain_tags, domain_conn, *, role,
-        frames=None,
+        mesh: TargetMesh, frames=None,
     ) -> tuple[np.ndarray, int]:
         """A 2D contact surface as the fork's CHAINED stride-2 pair list.
 
@@ -1985,7 +2023,7 @@ class ConstraintsComposite(_DeclarationsMixin):
             chain_edges, edge_frames,
         )
         segs = ConstraintsComposite._collect_master_segments(
-            entities, label, role=role)
+            entities, label, mesh, role=role)
         segs, nps = _drop_to_corner_segments(segs)
         m_set = {int(t) for t in segs.ravel()}
         missing = sorted(m_set - xyz.keys())
@@ -2031,46 +2069,35 @@ class ConstraintsComposite(_DeclarationsMixin):
                 "adjacent to the master face.")
         return tags, conn
 
-    def _collect_node_set(self, entities, label, *, kind="contact",
-                          role="slave") -> list[int]:
-        """The mesh-node tags of *entities* (unique, first-seen order).
+    def _collect_node_set(self, entities, label, mesh: TargetMesh, *,
+                          kind="contact", role="slave") -> list[int]:
+        """The mesh-node tags of *entities* (unique, in a stable order).
+
+        They are the nodes of the entities' own elements, except on a
+        slave curve:
 
         A discrete curve may ``addElements`` that cite nodes classified
         on another entity (so a FaceWalls sub-chain can be named as
         ``master_entities`` without ``addNodes`` duplicating those tags
         in the OpenSees deck). ``getNodes`` is empty on that host;
         the stretch is the unique connectivity of its line elements.
-        Only used when ``getNodes`` returned nothing — a classified
-        slave (Arch with feet/fuse omitted from ``addNodes``) must
-        NOT expand to element connectivity, or the omitted stations
-        would re-enter the slave set.
+        That is only used when ``getNodes`` returned nothing —
+        a classified slave (Arch with feet/fuse omitted from
+        ``addNodes``) must NOT expand to element connectivity, or the
+        omitted stations would re-enter the slave set.  Gmsh shows other
+        curves alike, so as a slave they miss a node that it puts on
+        another entity: an end, in a mesh that does not record the ends
+        (a ``.msh`` file of version 2.2, the STKO import), and a node
+        that ``remove_duplicate_nodes()`` merged or ``crack()`` added.
+        A master keeps them all, as the targets of the other verbs do.
         """
-        import gmsh
-        seen: dict[int, None] = {}
-        for dim, tag in entities:
-            try:
-                nt, _, _ = gmsh.model.mesh.getNodes(
-                    int(dim), int(tag),
-                    includeBoundary=True, returnParametricCoord=False)
-            except Exception as exc:
-                raise ValueError(
-                    f"{kind}: cannot get mesh nodes for {role} entity "
-                    f"(dim={dim}, tag={tag}) of label {label!r}: {exc}") from exc
-            for t in nt:
-                seen.setdefault(int(t), None)
-            if len(nt) > 0:
-                continue
-            etypes, _, enodes = gmsh.model.mesh.getElements(
-                int(dim), int(tag))
-            for conn in enodes:
-                for t in np.asarray(conn, dtype=int).ravel():
-                    if int(t) > 0:
-                        seen.setdefault(int(t), None)
-        if not seen:
+        nodes = mesh.nodes(entities, f"{kind} {role} {label!r}",
+                           own_curves=role == "slave").tolist()
+        if not nodes:
             raise ValueError(
                 f"{kind}: {role} label {label!r} resolved to entities but "
                 f"carries no mesh nodes (is it meshed?).")
-        return list(seen.keys())
+        return nodes
 
     def _add_def(self, defn: _ConstraintT) -> _ConstraintT:
         """Validate dispatch + labels and store a constraint definition.
@@ -2312,11 +2339,10 @@ class ConstraintsComposite(_DeclarationsMixin):
     def resolve_bcs(self, node_tags, *, node_map=None) -> list:
         """Resolve every :meth:`bc` def to homogeneous ``SPRecord``\\ s.
 
-        Mirrors the load/SP resolution path: each ``BCDef`` target is
-        run through the loads composite's dimension-agnostic
-        ``_target_nodes`` (label → PG → tag → mesh-selection, any
-        dim), then one ``SPRecord(value=0.0, is_homogeneous=True)`` is
-        emitted per restrained DOF per node.
+        Each ``BCDef`` target is resolved as the loads composite does
+        (label → PG → tag → mesh-selection, any dim), then one
+        ``SPRecord(value=0.0, is_homogeneous=True)`` is emitted per
+        restrained DOF per node.
 
         Fails loud — consistent with :meth:`_resolve_nodes` and the
         resolver contract — if a pattern resolves to zero mesh nodes:
@@ -2329,12 +2355,19 @@ class ConstraintsComposite(_DeclarationsMixin):
 
         loads = self._parent.loads
         all_nodes = {int(t) for t in node_tags}
+        node_map = node_map or {}
+        mesh = TargetMesh()
         out: list = []
         for defn in self._bc_defs:
-            nodes = loads._target_nodes(
-                defn.target, node_map or {}, all_nodes,
-                source=defn.target_source, expected_dim=None,
-            )
+            target, source = defn.target, defn.target_source
+            dts = loads._resolve_target(target, source=source)
+            if dts[0][0] == "__ms__" or (
+                    isinstance(target, str) and target in node_map):
+                # a mesh selection or a part: they hold their nodes
+                nodes = loads._target_nodes(
+                    target, node_map, all_nodes, source=source)
+            else:
+                nodes = set(mesh.nodes(dts, f"bc target {target!r}").tolist())
             if not nodes:
                 raise ValueError(
                     f"bc: target {defn.target!r} (source="
@@ -3470,9 +3503,8 @@ class ConstraintsComposite(_DeclarationsMixin):
         NodeToSurfaceDef
             A single def covering all resolved surface entities.
         """
-        from ._helpers import resolve_to_tags
-        m_tags = resolve_to_tags(master, dim=0, session=self._parent)
-        s_tags = resolve_to_tags(slave,  dim=2, session=self._parent)
+        m_tags = self._model_tags(master, 0, "node_to_surface master")
+        s_tags = self._model_tags(slave, 2, "node_to_surface slave")
         if len(m_tags) != 1:
             raise ValueError(
                 f"node_to_surface master {master!r} resolved to "
@@ -3547,9 +3579,8 @@ class ConstraintsComposite(_DeclarationsMixin):
         -------
         NodeToSurfaceSpringDef
         """
-        from ._helpers import resolve_to_tags
-        m_tags = resolve_to_tags(master, dim=0, session=self._parent)
-        s_tags = resolve_to_tags(slave,  dim=2, session=self._parent)
+        m_tags = self._model_tags(master, 0, "node_to_surface_spring master")
+        s_tags = self._model_tags(slave, 2, "node_to_surface_spring slave")
         if len(m_tags) != 1:
             raise ValueError(
                 f"node_to_surface_spring master {master!r} resolved "
@@ -3688,6 +3719,7 @@ class ConstraintsComposite(_DeclarationsMixin):
         all_nodes = set(int(t) for t in node_tags)
         records: list[ConstraintRecord] = []
         periodic: list = []
+        mesh = TargetMesh()
 
         for defn in self.constraint_defs:
             dispatch = _DISPATCH.get(type(defn))
@@ -3699,7 +3731,8 @@ class ConstraintsComposite(_DeclarationsMixin):
                     f"_add_def)."
                 )
             result = getattr(self, dispatch)(
-                resolver, defn, node_map or {}, face_map or {}, all_nodes)
+                resolver, defn, node_map or {}, face_map or {}, all_nodes,
+                mesh)
             if isinstance(defn, EqualDOFDef) and defn.axis is not None:
                 periodic.extend(result)
             elif isinstance(result, list):
@@ -3736,27 +3769,15 @@ class ConstraintsComposite(_DeclarationsMixin):
             or getattr(p, "physical", None) is not None
         )
 
-    def _nodes_from_dimtags(self, selected, kind, role, *, source):
+    def _nodes_from_dimtags(self, selected, kind, role, mesh, *, source):
         """Union the mesh nodes of the given ``(dim, tag)`` entities.
 
         Shared by the ``{role}_entities`` path and the physical-group /
-        label fallback in :meth:`_resolve_nodes` — a Gmsh failure or a
-        zero-node result raises (a stale/wrong-dim reference must not be
-        swallowed).
+        label fallback in :meth:`_resolve_nodes` — an entity that is not
+        in the model or a zero-node result raises (a stale/wrong-dim
+        reference must not be swallowed).
         """
-        import gmsh
-        tags: set[int] = set()
-        for dim, tag in selected:
-            try:
-                nt, _, _ = gmsh.model.mesh.getNodes(
-                    dim=int(dim), tag=int(tag),
-                    includeBoundary=True, returnParametricCoord=False)
-            except Exception as exc:
-                raise ValueError(
-                    f"{kind} {role}: cannot get mesh nodes for "
-                    f"entity (dim={dim}, tag={tag}) from {source}: "
-                    f"{exc}") from exc
-            tags.update(int(t) for t in nt)
+        tags = set(mesh.nodes(selected, f"{kind} {role}, {source}").tolist())
         if not tags:
             raise ValueError(
                 f"{kind} {role}: {source} resolved to zero mesh nodes "
@@ -3764,7 +3785,7 @@ class ConstraintsComposite(_DeclarationsMixin):
                 f"dimension.")
         return tags
 
-    def _resolve_nodes(self, label, role, defn, node_map, all_nodes):
+    def _resolve_nodes(self, label, role, defn, node_map, all_nodes, mesh):
         """Resolve a constraint role to its mesh-node set — fail loud.
 
         Explicit ``{role}_entities`` win.  A labelled ``g.decouple_node``
@@ -3781,7 +3802,7 @@ class ConstraintsComposite(_DeclarationsMixin):
         selected = getattr(defn, f"{role}_entities", None)
         if selected:
             return self._nodes_from_dimtags(
-                selected, kind, role, source=f"{role}_entities={selected!r}")
+                selected, kind, role, mesh, source=f"{role}_entities={selected!r}")
         dn = self._decoupled_def_for(label)
         if dn is not None:
             if dn.tag is None:
@@ -3823,9 +3844,9 @@ class ConstraintsComposite(_DeclarationsMixin):
                 f"(g.physical / .to_physical) or pass {role}_entities=."
             ) from None
         return self._nodes_from_dimtags(
-            dimtags, kind, role, source=f"label {label!r}")
+            dimtags, kind, role, mesh, source=f"label {label!r}")
 
-    def _faces_from_dimtags(self, selected, kind, role, *, source):
+    def _faces_from_dimtags(self, selected, kind, role, mesh, *, source):
         """Collect surface faces for the given ``(dim, tag)`` entities.
 
         Shared by the ``{role}_entities`` path and the physical-group /
@@ -3847,14 +3868,15 @@ class ConstraintsComposite(_DeclarationsMixin):
             raise ValueError(
                 f"{kind} {role}: cannot resolve surface faces from "
                 f"{source} — g.parts is unavailable.")
-        faces = parts._collect_surface_faces(selected)
+        faces = parts._collect_surface_faces(
+            selected, mesh, f"{kind} {role}, {source}")
         if faces.size == 0:
             raise ValueError(
                 f"{kind} {role}: {source} produced no surface mesh "
                 f"faces — are the entities meshed?")
         return faces
 
-    def _resolve_faces(self, label, role, defn, face_map):
+    def _resolve_faces(self, label, role, defn, face_map, mesh):
         """Resolve a face-constraint role to its surface connectivity
         — fail loud.
 
@@ -3868,7 +3890,7 @@ class ConstraintsComposite(_DeclarationsMixin):
         selected = getattr(defn, f"{role}_entities", None)
         if selected:
             return self._faces_from_dimtags(
-                selected, kind, role, source=f"{role}_entities={selected!r}")
+                selected, kind, role, mesh, source=f"{role}_entities={selected!r}")
         faces = face_map.get(label)
         if faces is not None and faces.size:
             return faces
@@ -3890,68 +3912,62 @@ class ConstraintsComposite(_DeclarationsMixin):
                 f"surface (g.physical / .to_physical) or pass "
                 f"{role}_entities=.") from None
         return self._faces_from_dimtags(
-            dimtags, kind, role, source=f"label {label!r}")
+            dimtags, kind, role, mesh, source=f"label {label!r}")
 
-    def _resolve_node_pair(self, resolver, defn, node_map, face_map, all_nodes):
-        m = self._resolve_nodes(defn.master_label, "master", defn, node_map, all_nodes)
-        s = self._resolve_nodes(defn.slave_label, "slave", defn, node_map, all_nodes)
+    def _resolve_node_pair(self, resolver, defn, node_map, face_map, all_nodes, mesh):
+        m = self._resolve_nodes(defn.master_label, "master", defn, node_map, all_nodes, mesh)
+        s = self._resolve_nodes(defn.slave_label, "slave", defn, node_map, all_nodes, mesh)
         method = getattr(resolver, _RESOLVER_METHOD[type(defn)])
         return method(defn, m, s)
 
-    def _resolve_diaphragm(self, resolver, defn, node_map, face_map, all_nodes):
-        m = self._resolve_nodes(defn.master_label, "master", defn, node_map, all_nodes)
-        s = self._resolve_nodes(defn.slave_label, "slave", defn, node_map, all_nodes)
+    def _resolve_diaphragm(self, resolver, defn, node_map, face_map, all_nodes, mesh):
+        m = self._resolve_nodes(defn.master_label, "master", defn, node_map, all_nodes, mesh)
+        s = self._resolve_nodes(defn.slave_label, "slave", defn, node_map, all_nodes, mesh)
         return resolver.resolve_rigid_diaphragm(defn, m | s, master_nodes=m)
 
-    def _resolve_kinematic(self, resolver, defn, node_map, face_map, all_nodes):
-        m = self._resolve_nodes(defn.master_label, "master", defn, node_map, all_nodes)
-        s = self._resolve_nodes(defn.slave_label, "slave", defn, node_map, all_nodes)
+    def _resolve_kinematic(self, resolver, defn, node_map, face_map, all_nodes, mesh):
+        m = self._resolve_nodes(defn.master_label, "master", defn, node_map, all_nodes, mesh)
+        s = self._resolve_nodes(defn.slave_label, "slave", defn, node_map, all_nodes, mesh)
         method = getattr(resolver, _RESOLVER_METHOD[type(defn)])
         return method(defn, m, s)
 
-    def _resolve_distributing(self, resolver, defn, node_map, face_map, all_nodes):
-        m = self._resolve_nodes(defn.master_label, "master", defn, node_map, all_nodes)
-        s = self._resolve_nodes(defn.slave_label, "slave", defn, node_map, all_nodes)
+    def _resolve_distributing(self, resolver, defn, node_map, face_map, all_nodes, mesh):
+        m = self._resolve_nodes(defn.master_label, "master", defn, node_map, all_nodes, mesh)
+        s = self._resolve_nodes(defn.slave_label, "slave", defn, node_map, all_nodes, mesh)
         # weighting="area" additionally needs the slave surface's face
         # connectivity for the tributary-area accumulation; "uniform"
         # stays node-set-only (no face_map requirement).
         s_faces = None
         if getattr(defn, "weighting", "uniform") in _FACE_WEIGHTINGS:
-            s_faces = self._resolve_faces(defn.slave_label, "slave", defn, face_map)
+            s_faces = self._resolve_faces(defn.slave_label, "slave", defn, face_map, mesh)
         return resolver.resolve_distributing(defn, m, s, slave_face_conn=s_faces)
 
-    def _resolve_face_slave(self, resolver, defn, node_map, face_map, all_nodes):
-        m_faces = self._resolve_faces(defn.master_label, "master", defn, face_map)
+    def _resolve_face_slave(self, resolver, defn, node_map, face_map, all_nodes, mesh):
+        m_faces = self._resolve_faces(defn.master_label, "master", defn, face_map, mesh)
         # ADR 0086 — method="mortar" integrates over BOTH facet sets
         # (segment-to-segment) instead of projecting slave nodes.
         if getattr(defn, "method", "collocation") == "mortar":
-            s_faces = self._resolve_faces(defn.slave_label, "slave", defn, face_map)
+            s_faces = self._resolve_faces(defn.slave_label, "slave", defn, face_map, mesh)
             return resolver.resolve_tie_mortar(defn, m_faces, s_faces)
-        s_nodes = self._resolve_nodes(defn.slave_label, "slave", defn, node_map, all_nodes)
+        s_nodes = self._resolve_nodes(defn.slave_label, "slave", defn, node_map, all_nodes, mesh)
         return resolver.resolve_tie(defn, m_faces, s_nodes)
 
-    def _resolve_face_both(self, resolver, defn, node_map, face_map, all_nodes):
-        m_faces = self._resolve_faces(defn.master_label, "master", defn, face_map)
-        s_faces = self._resolve_faces(defn.slave_label, "slave", defn, face_map)
-        m_nodes = self._resolve_nodes(defn.master_label, "master", defn, node_map, all_nodes)
-        s_nodes = self._resolve_nodes(defn.slave_label, "slave", defn, node_map, all_nodes)
+    def _resolve_face_both(self, resolver, defn, node_map, face_map, all_nodes, mesh):
+        m_faces = self._resolve_faces(defn.master_label, "master", defn, face_map, mesh)
+        s_faces = self._resolve_faces(defn.slave_label, "slave", defn, face_map, mesh)
+        m_nodes = self._resolve_nodes(defn.master_label, "master", defn, node_map, all_nodes, mesh)
+        s_nodes = self._resolve_nodes(defn.slave_label, "slave", defn, node_map, all_nodes, mesh)
         method = getattr(resolver, _RESOLVER_METHOD[type(defn)])
         return method(defn, m_faces, s_faces, m_nodes, s_nodes)
 
-    def _resolve_node_to_surface(self, resolver, defn, node_map, face_map, all_nodes):
-        import gmsh
+    def _resolve_node_to_surface(self, resolver, defn, node_map, face_map, all_nodes, mesh):
         # master_label stores a geometry entity tag (dim=0), NOT a mesh
         # node tag.  Query Gmsh for the mesh node on that entity.
         master_entity_tag = int(defn.master_label)
         try:
-            nt, _, _ = gmsh.model.mesh.getNodes(
-                dim=0, tag=master_entity_tag,
-                includeBoundary=False, returnParametricCoord=False)
-            if len(nt) == 0:
-                raise ValueError(
-                    f"node_to_surface: geometry point entity "
-                    f"(dim=0, tag={master_entity_tag}) has no mesh node.")
-            master_node = int(nt[0])
+            master_node = int(mesh.nodes(
+                [(0, master_entity_tag)],
+                f"node_to_surface {defn.name!r} master")[0])
         except Exception as exc:
             raise ValueError(
                 f"node_to_surface: cannot get mesh node from point "
@@ -3968,17 +3984,9 @@ class ConstraintsComposite(_DeclarationsMixin):
         # nodes are naturally deduplicated by the set.
         slave_entity_tags = [
             int(s) for s in defn.slave_label.split(",") if s]
-        slave_nodes: set[int] = set()
-        for s_tag in slave_entity_tags:
-            try:
-                nt, _, _ = gmsh.model.mesh.getNodes(
-                    dim=2, tag=s_tag,
-                    includeBoundary=True, returnParametricCoord=False)
-                slave_nodes.update(int(t) for t in nt)
-            except Exception as exc:
-                raise ValueError(
-                    f"node_to_surface: cannot get nodes from surface "
-                    f"entity (dim=2, tag={s_tag}): {exc}") from exc
+        slave_nodes = set(mesh.nodes(
+            [(2, t) for t in slave_entity_tags],
+            f"node_to_surface {defn.name!r} slave").tolist())
         if not slave_nodes:
             raise ValueError(
                 f"node_to_surface: surface entities "
@@ -3990,7 +3998,7 @@ class ConstraintsComposite(_DeclarationsMixin):
             resolver, _RESOLVER_METHOD[type(defn)])
         return resolver_fn(defn, master_node, slave_nodes)
 
-    def _resolve_embedded(self, resolver, defn, node_map, face_map, all_nodes):
+    def _resolve_embedded(self, resolver, defn, node_map, face_map, all_nodes, mesh):
         """Resolve an embedded constraint.
 
         Host elements are the tet4 (dim=3) or tri3 (dim=2) elements
@@ -3998,8 +4006,6 @@ class ConstraintsComposite(_DeclarationsMixin):
         the ``defn.slave_label`` part (all nodes of that part's
         entities, typically the mesh nodes along a rebar curve).
         """
-        import gmsh
-
         host_entities = (
             defn.host_entities if defn.host_entities
             else self._entities_for_label(defn.master_label)
@@ -4009,7 +4015,8 @@ class ConstraintsComposite(_DeclarationsMixin):
             else self._entities_for_label(defn.slave_label)
         )
 
-        host_elems = self._collect_host_subelements(host_entities)
+        host_elems = self._collect_host_subelements(
+            host_entities, mesh, f"embedded host {defn.master_label!r}")
         if host_elems.size == 0:
             raise ValueError(
                 f"embedded: host label {defn.master_label!r} resolved "
@@ -4023,18 +4030,9 @@ class ConstraintsComposite(_DeclarationsMixin):
                 f"interpolation order.  The constraint cannot be "
                 f"built; fix the host mesh rather than skipping it.")
 
-        embedded_nodes: set[int] = set()
-        for dim, tag in embedded_entities:
-            try:
-                nt, _, _ = gmsh.model.mesh.getNodes(
-                    dim=int(dim), tag=int(tag),
-                    includeBoundary=True, returnParametricCoord=False)
-            except Exception as exc:
-                raise ValueError(
-                    f"embedded: cannot get mesh nodes for embedded "
-                    f"entity (dim={dim}, tag={tag}) of label "
-                    f"{defn.slave_label!r}: {exc}") from exc
-            embedded_nodes.update(int(t) for t in nt)
+        embedded_nodes = set(mesh.nodes(
+            embedded_entities,
+            f"embedded label {defn.slave_label!r}").tolist())
         if not embedded_nodes:
             raise ValueError(
                 f"embedded: embedded label {defn.slave_label!r} "
@@ -4099,6 +4097,8 @@ class ConstraintsComposite(_DeclarationsMixin):
     @staticmethod
     def _collect_host_subelements(
         entities: list[tuple[int, int]],
+        mesh: TargetMesh | None = None,
+        what: str = "embedded host",
     ) -> np.ndarray:
         """Gather virtual tri3 / tet4 sub-element rows from *entities*.
 
@@ -4125,7 +4125,6 @@ class ConstraintsComposite(_DeclarationsMixin):
         per ``(etype, target-label)`` since entity tags don't exist in
         chain phase (ADR 0041 §"Decision 8").
         """
-        import gmsh
         import warnings as _warnings
 
         # Dispatch one decomposition call per entity so the
@@ -4140,22 +4139,12 @@ class ConstraintsComposite(_DeclarationsMixin):
         sub_arrays: list[np.ndarray] = []
         had_tri = False
         had_tet = False
-        for dim, tag in entities:
-            try:
-                etypes, _, enodes = gmsh.model.mesh.getElements(
-                    dim=int(dim), tag=int(tag))
-            except Exception:
-                continue
-            d, t = int(dim), int(tag)
-            entity_groups: list[tuple[int, np.ndarray]] = []
-            for etype, nodes in zip(etypes, enodes):
-                if len(nodes) == 0:
-                    continue
-                entity_groups.append(
-                    (int(etype), np.asarray(nodes, dtype=int))
-                )
-            if not entity_groups:
-                continue
+        blocks = (mesh or TargetMesh()).elements(
+            entities, what, max((int(d) for d, _ in entities), default=0))
+        for (d, t), rows in groupby(blocks, key=lambda b: b[:2]):
+            entity_groups = [
+                (etype, np.asarray(nodes, dtype=int))
+                for _, _, etype, nodes in rows]
 
             def _warn_for_entity(
                 code: int, name: str, *, _d: int = d, _t: int = t,
