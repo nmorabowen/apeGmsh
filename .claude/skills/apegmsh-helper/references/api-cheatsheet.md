@@ -581,6 +581,13 @@ for `embedded`) — **except** `node_to_surface*`, which take bare
 `master`/`slave`. These now EMIT (see note below), so declare them once —
 don't hand-write the deck.
 
+A target gives the nodes of its own elements, embedded lines, walls and points
+included, before and after `partition()`. This holds for `g.constraints`,
+`g.embed` and `g.reinforce`. An entity without elements warns
+(`TargetWithoutElementsWarning`) where nodes are needed, and raises where
+elements are needed or the mesh is partitioned.
+<!-- verified: tests/test_target_nodes_constraints.py::test_a_verb_binds_the_nodes_of_the_targets_elements -->
+
 ```
 equal_dof(master_label, slave_label, *, master_entities=None, slave_entities=None, dofs=None)
 periodic(master_label, slave_label, *, axis="x"|"y"|"z", dofs=None, tolerance=1e-6)

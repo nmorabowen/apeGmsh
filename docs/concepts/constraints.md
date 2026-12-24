@@ -51,6 +51,14 @@ the projections, computes the interpolation weights, and lands concrete records
 on the snapshot — node-level constraints on `fem.nodes.constraints`,
 surface-coupling records on `fem.elements.constraints`.
 
+A target gives **the nodes of its own elements**, with or without partitions.
+That includes the nodes of a line, wall or point embedded in it: a support on a
+slab face also holds the foot of a wall embedded in that face. If an entity of
+the target has no elements, because it was never meshed or its `.msh` file does
+not have them, nodes may be missing. A verb that needs nodes then warns with
+`TargetWithoutElementsWarning`, and raises on a partitioned mesh. A verb that
+needs faces or segments, such as `tie` for its master, always raises.
+
 Then the third stage happens without you: the typed `apeSees(fem)` bridge reads
 those records and **emits the solver commands automatically** — `equalDOF`,
 `rigidLink`, `rigidDiaphragm`, the `ASDEmbeddedNodeElement` penalty elements,
