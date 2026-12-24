@@ -34,7 +34,7 @@ BASELINE: dict[str, int] = {
     "ground_motions": 979,
     "from_recorders": 1237,
     "section_gui": 0,
-    "rebar": 1924,
+    "rebar": 1918,
 }
 
 _DIRS = {
