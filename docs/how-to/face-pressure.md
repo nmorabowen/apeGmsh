@@ -19,8 +19,10 @@ g.begin()
 with g.loads.case("snow"):
     # Pressure: scalar, perpendicular to each face. Positive magnitude
     # pushes INTO the face, so it follows a sloped/curved surface without
-    # you resolving components by hand.
-    g.loads.surface.pressure("Roof", -3.0e3)
+    # you resolving components by hand. On a solid roof this acts downwards.
+    # On a shell the sign follows the element normals: with normals up, it
+    # acts downwards; with normals down, upwards.
+    g.loads.surface.pressure("Roof", 3.0e3)
 
 with g.loads.case("wind_X"):
     # Traction: a vector applied the same way on every face regardless of

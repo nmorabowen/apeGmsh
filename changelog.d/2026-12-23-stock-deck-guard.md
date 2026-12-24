@@ -8,7 +8,8 @@ replaced by another one in stock openseespy, after a printed warning; stock
 Now the decks do too.
 
 - A deck with one of these types starts by checking that the running binary is
-  the Ladruno fork, and stops with the message if it is not. This covers
+  the Ladruno fork, and stops with the message if it is not. A streamed deck
+  checks a fork-only integrator just before its `integrator` line. This covers
   `ops.tcl`, `ops.py`, `ops.modal_deck`, partitioned, per-rank, streamed and
   staged decks, and `OpenSeesModel.from_h5(...).build("tcl" | "py")`.
 - A stopped py deck exits with code 1. A stopped Tcl deck still exits with

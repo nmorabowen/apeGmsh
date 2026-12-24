@@ -38,10 +38,11 @@ context manager (geometry-side **case** vs bridge-side OpenSees
 ```python
 with g.loads.case("Dead"):
     g.loads.gravity("Slab", density=2400)
-    g.loads.line("BeamEdge", magnitude=-15e3)
+    g.loads.line("BeamEdge", magnitude=15e3)    # default direction is -z
 
 with g.loads.case("Live"):
-    g.loads.surface.pressure("Slab", -2.5e3)
+    g.loads.surface.pressure("Slab", 2.5e3)     # into the face; on a shell
+                                                # the sign follows its normals
 ```
 
 Defs declared outside any `case` block belong to the implicit
@@ -88,7 +89,7 @@ with apeGmsh(model_name="frame") as g:
 
     with g.loads.case("Dead"):
         g.loads.gravity("Slab", density=2400)            # body load
-        g.loads.line("BeamEdge", magnitude=-15e3,        # distributed
+        g.loads.line("BeamEdge", magnitude=15e3,         # distributed
                      direction=(0, 0, -1),               # line load
                      reduction="tributary")
 
