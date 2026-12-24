@@ -523,11 +523,11 @@ class GmshSource:
         return np.asarray(coords, dtype=np.float64).reshape(-1, 3)
 
     def nodes_for(self, target: str) -> np.ndarray:
-        """Use the central :func:`resolve_to_dimtags` helper + gmsh mesh
-        queries to collect node tags.
+        """The nodes of the target's own elements, ascending, through the
+        central :func:`resolve_to_dimtags` and ``TargetMesh``.
         """
-        import gmsh
         from apeGmsh.core._helpers import resolve_to_dimtags
+        from apeGmsh.core._target_mesh import TargetMesh
 
         dts = resolve_to_dimtags(
             target, default_dim=3, session=self._session,
@@ -537,14 +537,7 @@ class GmshSource:
                 f"GmshSource: target {target!r} resolves to no entities."
             )
 
-        out: set[int] = set()
-        for d, t in dts:
-            tags, _coords = gmsh.model.mesh.getNodesForPhysicalGroup(d, t) \
-                if False else (np.array([], dtype=np.int64), None)
-            # Use getNodes on the dim/tag (covers entity nodes, not PG):
-            ntags, _ = gmsh.model.mesh.getNodes(dim=d, tag=t, includeBoundary=True)[:2]
-            out.update(int(n) for n in ntags)
-        return np.array(sorted(out), dtype=np.int64)
+        return np.sort(TargetMesh().nodes(dts, f"Target {target!r}"))
 
     def has_target(self, target: str) -> bool:
         try:
