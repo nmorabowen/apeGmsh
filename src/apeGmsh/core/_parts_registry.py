@@ -1395,13 +1395,16 @@ class PartsRegistry(_PartsFragmentationMixin):
                                    for t in ts)})
 
     @staticmethod
-    def _cuts(entities: Iterable[DimTag]) -> list[DimTag]:
-        """Those of *entities* that ``partition()`` made."""
+    def _cuts(entities: Iterable[DimTag],
+              known: set[DimTag] | None = None) -> list[DimTag]:
+        """Those of *entities* that ``partition()`` made.  *known* are all
+        entities of the model, for a caller that has read them."""
         from apeGmsh.mesh._fem_extract import _source_entity
 
         if not gmsh.model.getNumberOfPartitions():
             return []
-        known = set(gmsh.model.getEntities())
+        if known is None:
+            known = set(gmsh.model.getEntities())
         return [(d, t) for d, t in entities
                 if (d, t) in known and _source_entity(d, t) != t]
 
@@ -1442,7 +1445,8 @@ class PartsRegistry(_PartsFragmentationMixin):
         return any(all(own[i] >= box[i] - tol and own[i + 3] <= box[i + 3] + tol
                        for i in range(3)) for box in boxes)
 
-    def _found(self, inst: Instance) -> list[DimTag]:
+    def _found(self, inst: Instance,
+               known: set[DimTag] | None = None) -> list[DimTag]:
         """:meth:`_made_of`, or ``ValueError`` when ``partition()`` gave the
         tag of a shape that the part has lost to an entity of its own.
 
@@ -1453,7 +1457,7 @@ class PartsRegistry(_PartsFragmentationMixin):
         if not made_of:
             raise ValueError(f"Target {inst.label!r}: the part has no entities.")
         cut = set() if inst._shapes is None else inst._shapes.cut
-        other = [e for e in self._cuts(made_of) if e not in cut]
+        other = [e for e in self._cuts(made_of, known) if e not in cut]
         if other:
             raise ValueError(
                 f"Target {inst.label!r}: the entities {other} (dim, tag) come "
@@ -1530,12 +1534,14 @@ class PartsRegistry(_PartsFragmentationMixin):
         )
         tags = np.asarray(node_tags)
         mesh = TargetMesh()
+        known = set(gmsh.model.getEntities())
         out = _PartMap()
         for label, inst in self._instances.items():
             try:
                 with warnings.catch_warnings(record=True) as doubts:
                     warnings.simplefilter("always")
-                    own = mesh.nodes(self._found(inst), f"Target {label!r}")
+                    own = mesh.nodes(
+                        self._found(inst, known), f"Target {label!r}")
             except ValueError as why:
                 out.refused[label] = str(why)
                 continue
