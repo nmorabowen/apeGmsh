@@ -4027,7 +4027,9 @@ an <code>sp</code> history on the control node (not monotonic <code>Displacement
 </span></code></pre></div></p>
 <blockquote>
 <p>⚠️ <code>LadrunoRCConcrete</code>'s aggregate-interlock block is <strong>SI-only</strong> (<code>fc</code> in MPa, <code>w</code>/<code>a_g</code> in mm) — a
-US-units model silently mis-scales the crack-shear cap.</p>
+US-units model silently mis-scales the crack-shear cap. It also needs a crack spacing:
+<code>interlock=True</code> without <code>crack_spacing=</code> (or <code>lch=</code>) raises <code>ValueError</code>, because the fork
+would assume 1.0 length unit.</p>
 </blockquote>
 <hr />
 <h2 id="7-convergence-troubleshooting">7. Convergence troubleshooting<a class="headerlink" href="#7-convergence-troubleshooting" title="Permanent link">&para;</a></h2>
