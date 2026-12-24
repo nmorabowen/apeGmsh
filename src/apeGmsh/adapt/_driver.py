@@ -16,12 +16,15 @@ Per iteration ``k`` the driver
    What the rescale warned is passed on unchanged (the same instance),
    also when the rebuild raises, and a measured count that still misses
    the budget is always warned as :class:`AdaptMeasuredBudgetWarning`.
-   With ``r_max <= 1`` (refine only) a count above the budget is warned and
-   not rescaled: that rescale would enlarge every element;
+   The rescale is held to ``r_max``: no size goes past the one the field
+   asks for where every ratio is ``r_max``. When every size is there
+   already (a budget below what ``r_max`` can reach) nothing is left to
+   rescale, so the mesh is kept and the miss is warned;
 5. checks INV-2 (every constraint, displacement, load and mass resolves to
    a non-empty set on the same geometric entities as at ``k - 1``, every
-   load and mass total stays within ``load_rtol`` of iteration 0's gross
-   magnitude, and ``g.building`` declares the same levels and grid lines)
+   constraint and displacement declares the same values, every load and mass
+   total stays within ``load_rtol`` of iteration 0's gross magnitude, and
+   ``g.building`` declares the same levels and grid lines)
    and writes the model archive ``<study>-k<k>.h5``;
 6. calls ``run(fem, k)``. An exception propagates;
 7. unless the run returned :class:`RunFailed`, calls
@@ -48,7 +51,7 @@ from __future__ import annotations
 import math
 import time
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
@@ -58,7 +61,7 @@ import numpy as np
 from apeGmsh._core import apeGmsh
 from apeGmsh.core._compose_errors import chain_phase_guard
 from apeGmsh.mesh._mesh_adapt import _OTHER_SIZE_SOURCES as SIZING_OPTIONS
-from apeGmsh.mesh._mesh_adapt import AdaptBudgetWarning
+from apeGmsh.mesh._mesh_adapt import AdaptBudgetWarning, SizeField
 from apeGmsh.results.user import VariantDef, write_variants
 from apeGmsh.results.user._names import name_problem
 from apeGmsh.results.user._variants import path_problem
@@ -97,8 +100,8 @@ class AdaptMeasuredBudgetWarning(AdaptBudgetWarning):
     not rescale (again).
 
     Warned whenever the rebuild on the rescaled field measures a count off
-    the budget by more than ``budget_tol``, or ``r_max <= 1`` rules out the
-    rescale because it would coarsen, whether or not the field warned:
+    the budget by more than ``budget_tol``, or ``r_max`` leaves the rescale
+    no size to change, whether or not the field warned:
     ``g.mesh.adapt`` promises no count, and an estimate that varies strongly
     between elements can miss the budget by a third with no other warning.
     The :class:`AdaptBudgetWarning` of ``g.mesh.adapt`` carries the count it
@@ -172,7 +175,11 @@ class MeshAdaptHook:
     """The size-field operations the driver calls, on ``g.mesh.adapt``.
 
     A replacement implements the same four methods; each takes the session
-    ``g`` of the iteration first.
+    ``g`` of the iteration first. When its ``size_field`` returns a
+    :class:`~apeGmsh.mesh._mesh_adapt.SizeField`, the driver calls it a second
+    time with an all-zero estimate, for the sizes at ``r_max``, and holds the
+    budget rescale to them. Any other field must hold its own ``rescaled`` to
+    the ``r_max`` that ``size_field`` was given.
     """
 
     def size_field(self, g: Any, eta: np.ndarray, **kwargs: Any) -> Any:
@@ -210,9 +217,10 @@ def _checked_eta(eta: Any, n: int, k: int) -> np.ndarray:
     """R1: one finite, non-negative float per broker element, else raise."""
     try:
         raw = np.asarray(eta)
-        # numpy drops an imaginary part with only a warning.
+        # numpy drops an imaginary part with only a warning. An object array
+        # may hold it in a Python, a numpy or a 0-d array entry.
         if np.iscomplexobj(raw) or (raw.dtype == object and any(
-                isinstance(v, (complex, np.complexfloating)) for v in raw.flat)):
+                np.iscomplexobj(v) for v in raw.flat)):
             raise AdaptRefused(
                 "eta-complex", f"iteration {k}: estimate returned complex values; "
                                f"eta is one real number per element (take the "
@@ -386,9 +394,11 @@ def converge(
     max_iter
         The iteration limit (``>= 1``), required.
     budget, h_min, h_max, r_min, r_max, p, grade
-        Passed to ``size_field`` (INV-5, R6). ``r_max = 1`` refines only: a
-        mesh above the budget is then kept and warned, never rescaled, as
-        the rescale would coarsen it.
+        Passed to ``size_field`` (INV-5, R6). ``r_max = 1`` refines only.
+        The budget rescale is held to ``r_max`` too: it asks no element for
+        more than ``r_max`` times its size in the previous mesh, so a mesh
+        above the budget can stay above it (warned). When every element is
+        at ``r_max`` already, the mesh is kept and not rescaled.
     load_rtol
         INV-2's bound on how far a load's total force (and moment) may move
         from iteration 0's, relative to iteration 0's gross magnitude
@@ -405,13 +415,22 @@ def converge(
         displacement and load must also resolve, on every iteration, to a
         non-empty set on the same geometric entities as the previous one
         (:class:`~apeGmsh.adapt.InvariantBroken`); its pair or record count
-        may change. Contact, ``g.embed``, ``g.reinforce`` and ``g.rebar``
-        declarations are refused (``unchecked-declaration``). A mass
+        may change. A constraint and a prescribed displacement must also
+        declare the same values: ``dofs``, ``master_point``, the prescribed
+        displacement, and every other argument, a stiffness or a
+        ``tolerance`` included, compared exactly. An entity is its gmsh
+        ``(dim, tag)``: geometry that changes under an unchanged tag (a face
+        that grows between two builds) is not detected, except through a
+        load's or a mass's total. A load whose net total is zero (a pressure
+        on a closed surface) hides a changed magnitude in the same way.
+        Contact, ``g.embed``, ``g.reinforce`` and ``g.rebar`` declarations
+        are refused (``unchecked-declaration``). A mass
         (``g.masses``) is held as a load is, its total mass and its summed
         nodal rotary inertia in place of the force and moment: a point mass
         on a target that gains nodes, or a fixed ``rotational=`` on a
-        distributed mass, grows with the node count and fails. ``g.building`` must declare the same levels and grid
-        lines on every iteration.
+        distributed mass, grows with the node count and fails.
+        ``g.building`` must declare the same levels and grid lines on every
+        iteration.
     target, stop
         ``stop(history) -> bool`` ends the loop (R3). Without ``stop`` the
         loop ends when the global estimate reaches ``target``. One of the two
@@ -478,6 +497,7 @@ def converge(
     loop = _Loop(build, hook, study=study, units=units, quality_floor=quality_floor)
     history: list[Iteration] = []
     size_field: Any = None
+    ceiling: Optional[SizeField] = None
     previous: Optional[DeclarationCensus] = None
     first: Optional[DeclarationCensus] = None
     reason = MAX_ITER
@@ -491,27 +511,30 @@ def converge(
             rescaled = False
             if size_field is not None:
                 ratio = n / budget
-                if ratio - 1.0 > budget_tol and r_max <= 1.0:
-                    # The rescale would multiply every size by more than 1,
-                    # past the study's own bound: r_max = 1 refines only.
-                    _warn_miss(k, n, budget, budget_tol,
-                               f"the rescale that would meet the budget coarsens "
-                               f"the mesh, and r_max={r_max} refines only, so the "
-                               f"mesh is kept")
-                elif abs(ratio - 1.0) > budget_tol:
-                    loop.end(g)
+                if abs(ratio - 1.0) > budget_tol:
                     said: list[warnings.WarningMessage] = []
                     try:
                         with warnings.catch_warnings(record=True) as said:
                             warnings.simplefilter("always")
-                            field = size_field.rescaled(n)
-                        g, fem = loop.rebuild(k, field)
+                            field = _held(size_field.rescaled(n), ceiling)
+                        rescaled = ceiling is None or not np.array_equal(
+                            field.sizes, size_field.sizes)
+                        if rescaled:
+                            loop.end(g)
+                            g, fem = loop.rebuild(k, field)
                     except BaseException:
                         _pass_on(said)  # a failed rebuild keeps the field's report
                         raise
-                    n, rescaled = _domain_count(fem), True
-                    ratio = n / budget
-                    _report_rescale(said, k, n, budget, budget_tol)
+                    if rescaled:
+                        n = _domain_count(fem)
+                        ratio = n / budget
+                        _report_rescale(said, k, n, budget, budget_tol)
+                    else:
+                        _pass_on(said)
+                        _warn_miss(k, n, budget, budget_tol,
+                                   f"every size is already at its bound "
+                                   f"(r_max={r_max}, h_min={h_min}, h_max={h_max}), "
+                                   f"so a rescale changes nothing and the mesh is kept")
 
             current = census(g, fem)
             compare(previous, current, k, load_rtol=load_rtol, base=first)
@@ -554,13 +577,45 @@ def converge(
                 break
             if eta is None:
                 continue  # a failed run: one more iteration, on the same size field
-            size_field = hook.size_field(
-                g, eta, p=p, budget=budget, h_min=h_min, h_max=h_max,
-                r_min=r_min, r_max=r_max, grade=grade)
+            law = dict(p=p, budget=budget, h_min=h_min, h_max=h_max,
+                       r_min=r_min, r_max=r_max, grade=grade)
+            size_field = hook.size_field(g, eta, **law)
+            ceiling = _ceiling(hook, g, size_field, len(eta), law)
         finally:
             loop.end(g)
 
     return Study(history=tuple(history), stop_reason=reason, manifest=manifest)
+
+
+def _ceiling(hook: Any, g: Any, field: Any, n: int,
+             law: dict[str, Any]) -> Optional[SizeField]:
+    """The largest sizes ``r_max`` allows on the mesh ``field`` was read from:
+    the field of an all-zero estimate, whose every ratio is ``r_max``.
+    ``None`` for a hook's own field, which holds its own rescale."""
+    if not isinstance(field, SizeField):
+        return None
+    with warnings.catch_warnings():
+        # Its count is not a mesh anybody asked for.
+        warnings.simplefilter("ignore", AdaptBudgetWarning)
+        top = hook.size_field(g, np.zeros(n), **law)
+    if not isinstance(top, SizeField) or top.sizes.shape != field.sizes.shape:
+        raise AdaptRefused(
+            "size-field", f"size_field returned a SizeField for the estimate and "
+                          f"{top!r} for an all-zero one on the same mesh, so the "
+                          f"rescale cannot be held to r_max")
+    return top
+
+
+def _held(field: Any, ceiling: Optional[SizeField]) -> Any:
+    """``field`` with no size above ``ceiling``'s (R6). The smaller of two
+    graded fields is graded."""
+    if ceiling is None or not (np.any(field.sizes > ceiling.sizes)
+                               or np.any(field.element_sizes > ceiling.element_sizes)):
+        return field
+    held = replace(field, sizes=np.minimum(field.sizes, ceiling.sizes),
+                   element_sizes=np.minimum(field.element_sizes, ceiling.element_sizes))
+    # A rescale by 1 keeps the sizes and recomputes predicted_count from them.
+    return held.rescaled(held.budget)
 
 
 def _pass_on(said: Sequence[warnings.WarningMessage]) -> None:

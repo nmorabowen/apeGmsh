@@ -29,9 +29,10 @@ remeshed, so every load, constraint and label resolves again on each mesh.
   estimate varies strongly between elements. The driver always warns that, with
   the count it measured, as `AdaptMeasuredBudgetWarning(message,
   measured_count, budget)`, a subclass of `g.mesh.adapt`'s
-  `AdaptBudgetWarning`, whose own warnings reach you unchanged. With
-  `r_max <= 1` (refine only) a mesh above the budget is kept and warned, not
-  rescaled, because the rescale would coarsen it. The gmsh sizing options that
+  `AdaptBudgetWarning`, whose own warnings reach you unchanged. The rescale
+  asks no element for more than `r_max` times its size in the previous mesh,
+  so with `r_max = 1` (refine only) it never coarsens; when every element is
+  at `r_max` already, the mesh is kept and the miss is warned. The gmsh sizing options that
   `g.mesh.adapt.apply` switches off are restored before each session ends.
 - On every iteration each constraint (every `g.constraints` kind: interface,
   tie, `tied_contact`, `equal_dof`, `bc` and the rest), prescribed
@@ -44,7 +45,12 @@ remeshed, so every load, constraint and label resolves again on each mesh.
   (INV-2); otherwise `InvariantBroken` names the declaration. A point load
   or a point mass on a target that gains nodes as the mesh refines, and a
   fixed `rotational=` on a distributed mass, grow with the node count and
-  fail this check. The levels and grid lines of `g.building`
+  fail this check. A constraint and a prescribed displacement must also
+  declare the same values on every iteration (`dofs`, `master_point`, the
+  prescribed displacement and every other argument, a stiffness or a
+  `tolerance` included). An entity is its gmsh `(dim, tag)`: geometry that
+  changes under an unchanged tag is not detected, except through a load's or
+  a mass's total. The levels and grid lines of `g.building`
   must stay as they were declared.
   Contact, `g.embed`, `g.reinforce` and `g.rebar` declarations, which INV-2
   cannot check, are refused by name.

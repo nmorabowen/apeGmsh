@@ -4,8 +4,8 @@ INV-2 is entity-level (owner ruling 2, #3211). After each iteration the driver
 takes a :class:`DeclarationCensus` of the session and its broker: for every
 constraint (each ``g.constraints`` kind: interfaces, ties, ``bc`` and the
 rest), prescribed displacement and nodal load, the geometric entities it
-resolves to, the number of records it produced, and, for a load, its total
-force and moment. Each mass declaration (``g.masses``) is held the same way
+resolves to, the number of records it produced, the values it declares (for
+a constraint or a displacement), and, for a load, its total force and moment. Each mass declaration (``g.masses``) is held the same way
 as a load, its total mass and rotary inertia in place of the force and moment
 (owner ruling on masses, #3211). The levels and grid lines of ``g.building``
 name no gmsh entity; the census holds their declared numbers instead.
@@ -14,6 +14,9 @@ name no gmsh entity; the census holds their declared numbers instead.
 - a declaration resolves to no geometric entity or to no record (empty);
 - a declaration appears or disappears between two iterations;
 - its entities differ from the previous iteration's;
+- a constraint or a prescribed displacement declares another value:
+  ``master_point``, ``dofs``, the prescribed displacement, or any other
+  field of its def (:func:`_declared_values`), compared exactly;
 - a load's or a mass's total moves from iteration 0's by more than
   ``load_rtol`` times iteration 0's gross magnitude ``sum |f_i|``. A point
   load or a point mass on a target whose node count grows with the mesh
@@ -25,7 +28,11 @@ A pair or record count may change: refining an interface surface turns 9
 pairs into 16, and that is the point of refining it. The entities are
 ``(dim, tag)`` sets of the gmsh model and the totals are sums, so the census
 compares no mesh coordinates and adds no point-coincidence tolerance (a
-declared point, elevation or grid line is compared as declared, exactly).
+declared value, point, elevation or grid line is compared as declared,
+exactly). An entity is its ``(dim, tag)``, so geometry that changes under an
+unchanged tag shows only through a load's or a mass's total. A load or a mass
+is held by its total alone: a changed magnitude of a load whose net total is
+zero does not show.
 ``load_rtol`` bounds how far a mesh may change a total: it is a
 discretisation bound (a chord on a curved loaded boundary is shorter than the
 arc), not a coincidence tolerance. It is relative to the gross magnitude,
@@ -55,7 +62,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
 import gmsh
@@ -63,6 +70,7 @@ import numpy as np
 
 from apeGmsh._kernel.building import GridLine, Levels
 from apeGmsh._kernel.defs.constraints import (
+    BCDef,
     DistributingCouplingDef,
     EmbeddedDef,
     EqualDOFDef,
@@ -78,6 +86,7 @@ from apeGmsh._kernel.defs.constraints import (
     TieDef,
     TiedContactDef,
 )
+from apeGmsh._kernel.defs.loads import FaceSPDef, PointSPDef
 from apeGmsh._kernel.defs.masses import MassDef
 from apeGmsh._kernel.records._kinds import ConstraintKind, NodalLoadSource
 from apeGmsh._kernel.resolvers._mass_resolver import MassResolver
@@ -163,6 +172,14 @@ _ROLES: dict[type, tuple[Optional[str], Optional[str], str]] = {
     InterfaceDef: ("master_entities", "slave_entities", "pg"),
 }
 
+#: The def fields that say which declaration it is or where it acts: the key
+#: and the resolved entities already hold them.
+_WHERE = frozenset({
+    "kind", "name", "pattern", "master_label", "slave_label", "target",
+    "target_source", "master_entities", "slave_entities", "host_entities",
+    "embedded_entities",
+})
+
 #: A record kind whose def has another kind: ``rigid_link`` resolves to a
 #: ``rigid_beam`` or a ``rigid_rod`` record. Every other kind is the def's.
 _DEF_KIND_OF_RECORD = {
@@ -196,8 +213,9 @@ class InvariantBroken(AdaptError):
         super().__init__(
             f"INV-2 broken at iteration {k}: every constraint, displacement, "
             f"load and mass must resolve, on every iteration, to a non-empty "
-            f"set on the same geometric entities, and g.building must declare "
-            f"the same levels and grid lines: {listed}")
+            f"set on the same geometric entities, every constraint and "
+            f"displacement must declare the same values, and g.building must "
+            f"declare the same levels and grid lines: {listed}")
         self.k = k
         self.changes = tuple(changes)
 
@@ -222,7 +240,11 @@ class Declaration:
     - ``gross``: the sums of the per-node magnitudes of those two, the
       scale ``load_rtol`` is relative to;
     - ``declared``: ``False`` for a record group of the broker that no
-      declaration of the session owns.
+      declaration of the session owns;
+    - ``values``: a constraint's or a displacement's other declared fields,
+      ``(field, value)`` each (``dofs``, ``master_point``, ``disp_xyz``, ...).
+      Empty for a load and a mass, whose totals are held instead, and for
+      ``g.building``, whose numbers are its ``entities``.
     """
 
     kind: str
@@ -234,6 +256,7 @@ class Declaration:
     moment: tuple[float, float, float] = (0.0, 0.0, 0.0)
     gross: tuple[float, float] = (0.0, 0.0)
     declared: bool = True
+    values: tuple[tuple[str, Any], ...] = ()
 
     @property
     def is_load(self) -> bool:
@@ -364,6 +387,22 @@ def _constraint_entities(g: Any, defn: Any) -> frozenset[tuple[Any, ...]]:
     master_field, slave_field, lookup = _ROLES[type(defn)]
     return frozenset(_role_entities(g, defn, "master", master_field, lookup)
                      | _role_entities(g, defn, "slave", slave_field, lookup))
+
+
+def _plain(value: Any) -> Any:
+    """``value`` with every list and array turned into a tuple: a copy that a
+    later build cannot change, and that ``==`` compares."""
+    if isinstance(value, np.ndarray):
+        value = value.tolist()
+    return tuple(_plain(v) for v in value) if isinstance(value, (list, tuple)) else value
+
+
+def _declared_values(defn: Any) -> tuple[tuple[str, Any], ...]:
+    """What a constraint or a displacement declares besides its target."""
+    if type(defn) not in _ROLES and not isinstance(defn, (BCDef, FaceSPDef, PointSPDef)):
+        return ()
+    return tuple((f.name, _plain(getattr(defn, f.name)))
+                 for f in fields(defn) if f.name not in _WHERE)
 
 
 def _building_entities(defn: Any) -> frozenset[tuple[Any, ...]]:
@@ -587,7 +626,8 @@ def census(g: Any, fem: Any) -> DeclarationCensus:
         declarations[key] = Declaration(
             kind=key[0], pattern=key[1], name=key[2], entities=entities,
             records=counts.get(key, 0), force=(s[0], s[1], s[2]),
-            moment=(s[3], s[4], s[5]), gross=(s[6], s[7]), declared=defn is not None)
+            moment=(s[3], s[4], s[5]), gross=(s[6], s[7]), declared=defn is not None,
+            values=() if defn is None else _declared_values(defn))
 
     decoupled: Counter[tuple[str, Optional[str]]] = Counter()
     for ndef in g.decoupled_nodes.node_defs:
@@ -625,8 +665,8 @@ def compare(prev: Optional[DeclarationCensus], cur: DeclarationCensus, k: int, *
     """Raise :class:`InvariantBroken` when ``cur`` breaks INV-2.
 
     ``prev`` is iteration ``k - 1``'s census (``None`` at ``k = 0``, where
-    only emptiness is checked). Entities are compared with ``prev``; load
-    totals with ``base``, iteration 0's census (``prev`` when omitted), so a
+    only emptiness is checked). Entities and declared values are compared
+    with ``prev``; load totals with ``base``, iteration 0's census (``prev`` when omitted), so a
     total cannot drift by ``load_rtol`` per iteration, and relative to the
     reference's gross magnitude.
     """
@@ -651,11 +691,16 @@ def compare(prev: Optional[DeclarationCensus], cur: DeclarationCensus, k: int, *
             elif was is None:
                 changes.append(f"{now.label}: not declared at iteration {k - 1}, "
                                f"declared now")
-            elif was.entities != now.entities:
-                changes.append(
-                    f"{now.label}: resolves on different entities than at iteration "
-                    f"{k - 1}: lost {_entity_list(was.entities - now.entities)}; "
-                    f"gained {_entity_list(now.entities - was.entities)}")
+            else:
+                if was.entities != now.entities:
+                    changes.append(
+                        f"{now.label}: resolves on different entities than at iteration "
+                        f"{k - 1}: lost {_entity_list(was.entities - now.entities)}; "
+                        f"gained {_entity_list(now.entities - was.entities)}")
+                changes += [
+                    f"{now.label}: declares {field}={b!r}, but {field}={a!r} at "
+                    f"iteration {k - 1}"
+                    for (field, a), (_, b) in zip(was.values, now.values) if a != b]
         ref, at = (prev, k - 1) if base is None else (base, 0)
         for key in sorted(set(ref.declarations) & set(cur.declarations), key=repr):
             first, now = ref.declarations[key], cur.declarations[key]

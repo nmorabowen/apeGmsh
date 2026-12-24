@@ -144,7 +144,8 @@ def gate_build(damage: Optional[str] = None):
     return build
 
 
-def drive(tmp_path, build, *, max_iter: int = 3, load_rtol: float = 1e-6, study: str = "gate"):
+def drive(tmp_path, build, *, max_iter: int = 3, load_rtol: float = 1e-6,
+          study: str = "gate", budget: int = 200):
     seen: list = []
 
     def run(fem: Any, k: int) -> Any:
@@ -152,7 +153,7 @@ def drive(tmp_path, build, *, max_iter: int = 3, load_rtol: float = 1e-6, study:
         return k
 
     result = converge(build, run, lambda product, fem, k: np.ones(len(fem.elements)),
-                      study=study, folder=tmp_path, max_iter=max_iter, budget=200,
+                      study=study, folder=tmp_path, max_iter=max_iter, budget=budget,
                       budget_tol=0.99, h_min=0.01, h_max=1.0, r_min=0.25, r_max=1.0,
                       p=1.0, grade=1.5, load_rtol=load_rtol, stop=lambda h: False,
                       size_field_hook=KeepHook())
@@ -457,7 +458,8 @@ def test_a_pressure_on_a_closed_surface_passes_a_mesh_change(tmp_path, taken) ->
     hole-wall pressure from round-off to about 1 % of the gross, so a bound
     of any legal load_rtol (< 1) times the net refuses it, while 5 % of the
     gross, p x the chordal wall area (about 100 x 4 pi), holds it."""
-    drive(tmp_path, hole_build((0.5, 0.2)), max_iter=2, load_rtol=0.05, study="hole")
+    drive(tmp_path, hole_build((0.5, 0.2)), max_iter=2, load_rtol=0.05, study="hole",
+          budget=4000)
     first, graded = (c.declarations[_key("surface", "P", "default")] for c in taken)
     assert first.gross[0] == pytest.approx(100 * 4 * math.pi, rel=0.05)
     assert math.hypot(*first.force) < 1e-9 * first.gross[0]
@@ -546,6 +548,96 @@ def test_every_constraint_kind_dropped_or_moved_breaks_inv2(tmp_path, label, dam
                 else "resolves on different entities than at iteration 0")
     (named,) = info.value.changes
     assert named.startswith(f"{label}: {expected}"), named
+
+
+def _once(verb: str, *args: Any, **values: Any):
+    """``declare(g, k)``: ``g.constraints.<verb>(*args, name="C")`` whose one
+    keyword in ``values`` takes its first value at k = 0 and its second after."""
+    ((field, (first, then)),) = values.items()
+
+    def declare(g: Any, k: int) -> None:
+        composite = g.displacements if verb in ("surface", "point") else g.constraints
+        kw = {"dofs": [1, 1, 1]} if verb in ("surface", "point") and field != "dofs" else {}
+        getattr(composite, verb)(*args, name="C", **kw, **{field: then if k else first})
+    return declare
+
+
+SIDES = ("soil_side", "cap_side")
+
+#: id -> (declare, the change INV-2 names). The entities never change.
+VALUES: dict[str, tuple[Any, str]] = {
+    "bc-dofs": (_once("bc", "base", dofs=([1, 1, 1], [0, 0, 1])),
+                "bc 'C': declares dofs=(0, 0, 1), but dofs=(1, 1, 1) at iteration 0"),
+    "coupling-master": (
+        _once("kinematic_coupling", *SIDES, master_point=((1, 0, 0), (1, 0.5, 0.5))),
+        "kinematic_coupling 'C': declares master_point=(1, 0.5, 0.5), but "
+        "master_point=(1, 0, 0) at iteration 0"),
+    "distributing-master": (
+        _once("distributing_coupling", *SIDES, master_point=((1, 0, 0), (1, 0.5, 0.5))),
+        "distributing 'C': declares master_point="),
+    "body-master": (_once("rigid_body", *SIDES, master_point=((1, 0, 0), (1, 0.5, 0.5))),
+                    "rigid_body 'C': declares master_point="),
+    "diaphragm-master": (
+        _once("rigid_diaphragm", "base", "cap_base", master_point=((0, 0, 0), (0.5, 0.5, 0))),
+        "rigid_diaphragm 'C': declares master_point="),
+    "link-type": (_once("rigid_link", *SIDES, link_type=("beam", "rod")),
+                  "rigid_link 'C': declares link_type='rod'"),
+    "equal-dofs": (_once("equal_dof", *SIDES, dofs=([1, 2, 3], [1])),
+                   "equal_dof 'C': declares dofs=(1,), but dofs=(1, 2, 3) at iteration 0"),
+    "mixed-pairs": (_once("equal_dof_mixed", *SIDES, dof_pairs=([(1, 1)], [(1, 2)])),
+                    "equal_dof_mixed 'C': declares dof_pairs=((1, 2),), but"),
+    "tie-dofs": (_once("tie", *SIDES, dofs=([1, 2, 3], [1])), "tie 'C': declares dofs=(1,)"),
+    "penalty-stiffness": (_once("penalty", *SIDES, stiffness=(1e10, 1e6)),
+                          "penalty 'C': declares stiffness=1000000.0"),
+    "surface-value": (
+        _once("surface", "cap_end", disp_xyz=((0.1, 0, 0), (0.3, 0, 0))),
+        "face_sp 'C' (pattern 'default'): declares disp_xyz=(0.3, 0, 0), but "
+        "disp_xyz=(0.1, 0, 0) at iteration 0"),
+    "surface-dofs": (_once("surface", "cap_end", dofs=([1, 1, 1], [1, 0, 0])),
+                     "face_sp 'C' (pattern 'default'): declares dofs=(1, 0, 0)"),
+    "point-value": (_once("point", "cap_end", values=((0.1, 0, 0), (0.3, 0, 0))),
+                    "point_sp 'C' (pattern 'default'): declares values=(0.3, 0, 0)"),
+}
+
+
+@pytest.mark.parametrize("label", sorted(VALUES))
+def test_a_declared_value_that_changes_breaks_inv2(tmp_path, label) -> None:
+    """ADR 0136 INV-2: any difference but a pair or node count fails. A
+    support that loses degrees of freedom, a coupling moved to another master
+    node and another prescribed displacement keep their entities, so only the
+    declared values show them."""
+    declare, named = VALUES[label]
+    with pytest.raises(InvariantBroken) as info:
+        drive(tmp_path, kinds_build(declare), max_iter=2, study="kinds")
+    (change,) = info.value.changes
+    assert info.value.k == 1 and change.startswith(named), change
+
+
+def test_an_interface_law_that_changes_breaks_inv2(tmp_path) -> None:
+    def declare(g: Any, k: int) -> None:
+        g.constraints.interface(
+            *SIDES, normal=NormalLaw(kind="ent", k_per_area=1e6 if k else 1e9),
+            tangential=TangentialLaw(kind="epp", k_per_area=1e8, tau_b=2.5e5), name="C")
+    with pytest.raises(InvariantBroken, match=r"interface 'C': declares normal=NormalLaw"):
+        drive(tmp_path, kinds_build(declare), max_iter=2, study="kinds")
+
+
+def test_declared_values_are_copies_compared_by_value(tmp_path) -> None:
+    """An array declared again with the same numbers passes, and a list the
+    build changes in place between two sessions is still caught."""
+    def arrays(g: Any, k: int) -> None:
+        g.constraints.kinematic_coupling(*SIDES, dofs=[1, 2, 3], name="C",
+                                         master_point=np.array([1.0, 0.0, 0.0]))
+    drive(tmp_path, kinds_build(arrays), max_iter=2, study="arrays")
+
+    shared = [1, 2, 3]
+
+    def mutated(g: Any, k: int) -> None:
+        if k:
+            shared.remove(3)
+        g.constraints.kinematic_coupling(*SIDES, dofs=shared, name="C")
+    with pytest.raises(InvariantBroken, match=r"'C': declares dofs=\(1, 2\), but"):
+        drive(tmp_path, kinds_build(mutated), max_iter=2, study="mutated")
 
 
 def test_every_declaration_store_has_an_inv2_policy() -> None:
@@ -999,7 +1091,8 @@ def test_a_partitioned_build_is_refused_by_name(tmp_path, parts) -> None:
 def test_a_build_that_undoes_its_partitions_loads_every_node(tmp_path, taken) -> None:
     """The cure the refusal names: after ``unpartition()`` every node of the
     box carries its mass and its load again."""
-    _, fems = drive(tmp_path, partitioned_build(4, undo=True), max_iter=2, study="parts")
+    _, fems = drive(tmp_path, partitioned_build(4, undo=True), max_iter=2, study="parts",
+                    budget=1000)
     n = len(fems[0].nodes.ids)
     for c in taken:
         mass, load = c.declarations[_key("point_mass", "M")], c.declarations[

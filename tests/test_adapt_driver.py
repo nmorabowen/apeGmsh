@@ -161,6 +161,7 @@ def test_prescribed_eta_reaches_the_size_field_unchanged(tmp_path) -> None:
     (lambda n: np.ones(n, dtype=complex), "eta-complex"),
     (lambda n: [1.0] * (n - 1) + [1j], "eta-complex"),
     (lambda n: np.array([1.0] * (n - 1) + [np.complex128(1j)], dtype=object), "eta-complex"),
+    (lambda n: np.array([np.array(1j)] + [1.0] * (n - 1), dtype=object), "eta-complex"),
 ])
 def test_a_bad_eta_raises_before_meshing(tmp_path, bad, reason) -> None:
     """Gate (Amendment 1): wrong length, negative, NaN or inf raises before
@@ -474,25 +475,19 @@ def test_a_rebuild_that_raises_keeps_the_fields_warning(tmp_path) -> None:
     assert type(only) is AdaptBudgetWarning and only.expected_count == 40.0
 
 
-def test_a_refine_only_study_above_its_budget_is_not_rescaled(tmp_path) -> None:
-    """R6: 64 elements against a budget of 27 with r_max = 1. The rescale
-    would coarsen, so the mesh is kept, the row says so, and the miss is
-    warned; a mesh below the budget is still rescaled (it refines)."""
-    hook, log = StubHook(next_n=5, rescale_n=4), []
-    with pytest.warns(AdaptMeasuredBudgetWarning, match="r_max=1.0 refines only") as got:
-        study = converge(box_build(log), lambda fem, k: k, ones,
-                         **kwargs(tmp_path, hook, max_iter=2, r_max=1.0))
-    assert [w.message.measured_count for w in got] == [64]
-    assert [f.n if f else None for _, f in log] == [None, 5]
-    assert study.history[1].n_elements == 64 and not study.history[1].rescaled
-    params = rows(tmp_path)[1]["params"]
-    assert params["rescaled"] is False and params["budget_ratio"] == pytest.approx(64 / 27)
-
-    below, log = StubHook(next_n=3, rescale_n=4), []  # 8 elements, then 27
+@pytest.mark.parametrize("next_n", [3, 5])  # 8 or 64 elements against 27
+def test_a_refine_only_study_is_rescaled_on_either_side_of_its_budget(
+        tmp_path, next_n) -> None:
+    """r_max = 1 does not switch the one rescale off. A field that is not a
+    ``SizeField`` holds its own rescale to r_max, so the driver calls its
+    ``size_field`` once and takes ``rescaled`` as it comes."""
+    hook, log = StubHook(next_n=next_n, rescale_n=4), []
     with warnings_as_errors():
         study = converge(box_build(log), lambda fem, k: k, ones,
-                         **kwargs(tmp_path, below, max_iter=2, r_max=1.0, study="below"))
+                         **kwargs(tmp_path, hook, max_iter=2, r_max=1.0))
+    assert [f.n if f else None for _, f in log] == [None, next_n, 4]
     assert study.history[1].rescaled and study.history[1].n_elements == 27
+    assert len(hook.size_field_args) == 1
 
 
 def test_a_silent_rescale_that_hits_reports_nothing(tmp_path) -> None:
@@ -975,6 +970,125 @@ def test_r_max_1_only_refines(tmp_path, budget) -> None:
         assert asked.max() <= 1.0 + 1e-9
         assert growth(fems[k - 1], fems[k]).max() <= 2.0
     assert at == len(log) - 1
+
+
+def plate_build(log: list):
+    """A unit square of tri3: size 0.1 at k = 0, then the applied field."""
+    import gmsh
+
+    def build(g: Any, field: Any) -> None:
+        log.append(field)
+        g.model.geometry.add_rectangle(0, 0, 0, 1, 1)
+        g.model.sync()
+        gmsh.option.setNumber("General.NumThreads", 1)
+        gmsh.option.setNumber("Mesh.RandomSeed", 1)
+        if field is None:
+            gmsh.option.setNumber("Mesh.MeshSizeMax", 0.1)
+        else:
+            g.mesh.adapt.apply(field)
+        g.mesh.generation.generate(2)
+
+    return build
+
+
+def tri_sizes(field: Any) -> np.ndarray:
+    """The old triangles of ``field``: their equivalent edges
+    ``(4 A / sqrt(3))^(1/2)``, from the shoelace formula."""
+    (x0, y0), (x1, y1), (x2, y2) = np.moveaxis(field.points[field.simplices][..., :2], 0, 2)
+    area = 0.5 * np.abs((x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0))
+    return np.sqrt(4.0 * area / math.sqrt(3.0))
+
+
+@pytest.mark.parametrize("budget", [3000, 6000])
+def test_a_refining_study_that_overshoots_is_rescaled_within_r_max_1(tmp_path, budget) -> None:
+    """A uniform estimate and r_max = 1: the first mesh refines and
+    overshoots (measured 1.37 and 1.27 times the budget). The rescale then
+    only refines less, so it runs, meets the budget, warns nothing, and still
+    asks every element for less than its old size (gate R6)."""
+    fems: list = []
+    log: list = []
+    with warnings_as_errors():
+        study = converge(tet_build(0.2, log), lambda fem, k: fems.append(fem), ones,
+                         **real(tmp_path, budget=budget, grade=2.0))
+    last = study.history[1]
+    assert last.rescaled and len(log) == 3
+    assert last.budget_ratio == pytest.approx(1.0, abs=0.1)
+    assert (log[2].element_sizes / tets(fems[0])[1]).max() < 0.7
+    assert growth(*fems).max() <= 2.0
+
+
+@pytest.mark.parametrize("budget", [1000, 3000])
+def test_a_refine_only_study_in_2d_meets_its_budget_on_every_iteration(tmp_path, budget) -> None:
+    """The driver does not pass ``f``, whose default is the 3-D value, so a
+    2-D field gives about 2.3 times the budget before its rescale. At k = 1
+    the rescale leaves every size far below the old one. At k = 2 the mesh is
+    at its budget already: the rescale brings the sizes back to the old ones
+    and is held there, at r_max = 1."""
+    log: list = []
+    study = converge(plate_build(log), lambda fem, k: k, ones,
+                     **real(tmp_path, budget=budget, max_iter=3))
+    assert [h.rescaled for h in study.history] == [False, True, True]
+    assert len(log) == 5
+    for k, (first, final) in enumerate((log[1:3], log[3:5]), start=1):
+        assert study.history[k].budget_ratio == pytest.approx(1.0, abs=0.1)
+        before, asked = (f.element_sizes / tri_sizes(f) for f in (first, final))
+        assert before.max() < (0.4 if k == 1 else 0.7)
+        assert asked.max() < 0.6 if k == 1 else asked.max() == pytest.approx(1.0, abs=1e-9)
+        # predicted_count is that of the sizes the field ended with.
+        assert final.predicted_count == pytest.approx(
+            final.f * np.sum((tri_sizes(final) / final.element_sizes) ** 2))
+
+
+@pytest.mark.parametrize("r_max", [1.0, 1.5])
+def test_the_rescale_holds_the_elements_at_r_max_and_rescales_the_others(
+        tmp_path, r_max) -> None:
+    """An estimate of 1 where x < 0.8 and 1e-6 beyond: the law leaves the
+    right strip at r_max times its size. The mesh overshoots, the rescale
+    enlarges the elements at the left only (by about 1.34), the budget is
+    met, and the vertex sizes stay graded."""
+    def strip(product: Any, fem: Any, k: int) -> np.ndarray:
+        ids = np.asarray(fem.nodes.ids)
+        order = np.argsort(ids)
+        (grp,) = [e for e in fem.elements if e.dim == 2]
+        at = order[np.searchsorted(ids[order], np.asarray(grp.connectivity))]
+        x = np.asarray(fem.nodes.coords)[at].mean(axis=1)[:, 0]
+        eta = np.zeros(len(fem.elements))
+        eta[-len(x):] = np.where(x < 0.8, 1.0, 1e-6)
+        return eta
+
+    log: list = []
+    study = converge(plate_build(log), lambda fem, k: k, strip,
+                     **real(tmp_path, budget=1000, r_max=r_max))
+    first, final = log[1:]
+    assert study.history[1].rescaled
+    assert study.history[1].budget_ratio == pytest.approx(1.0, abs=0.1)
+    left = first.points[first.simplices].mean(axis=1)[:, 0] < 0.8
+    asked = final.element_sizes / tri_sizes(final)
+    np.testing.assert_allclose(asked[~left], r_max, rtol=1e-9)
+    grown = final.element_sizes[left] / first.element_sizes[left]
+    assert grown.min() > 1.3 and np.ptp(grown) < 1e-9 and asked[left].max() < r_max
+    for i, j in ((0, 1), (1, 2), (2, 0)):
+        a, b = final.sizes[final.simplices[:, i]], final.sizes[final.simplices[:, j]]
+        assert np.maximum(a / b, b / a).max() <= final.grade * (1 + 1e-12)
+
+
+@pytest.mark.filterwarnings("ignore::apeGmsh.mesh._mesh_adapt.AdaptBudgetWarning")
+@pytest.mark.parametrize("r_max", [1.0, 1.1])
+def test_a_field_already_at_r_max_is_kept_and_warned(tmp_path, r_max) -> None:
+    """A budget of 300 is below what r_max reaches from about 1100 tets:
+    every size sits at r_max times the old one, a rescale could only pass it,
+    and the mesh is kept, not built again. The row says so."""
+    log: list = []
+    with pytest.warns(AdaptMeasuredBudgetWarning, match=f"r_max={r_max}.*the mesh is kept") as got:
+        study = converge(tet_build(0.2, log), lambda fem, k: k, ones,
+                         **real(tmp_path, budget=300, r_max=r_max, grade=2.0))
+    last = study.history[1]
+    assert len(log) == 2 and not last.rescaled
+    (only,) = [w.message for w in got if isinstance(w.message, AdaptMeasuredBudgetWarning)]
+    assert only.measured_count == last.n_elements > 1.2 * 300
+    params = rows(tmp_path)[1]["params"]
+    assert params["rescaled"] is False
+    assert params["budget_ratio"] == pytest.approx(last.n_elements / 300)
 
 
 @pytest.mark.filterwarnings("ignore::apeGmsh.mesh._mesh_adapt.AdaptBudgetWarning")
