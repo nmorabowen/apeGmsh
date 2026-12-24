@@ -1485,6 +1485,14 @@ class PartsRegistry(_PartsFragmentationMixin):
         items of the map; ``map[label]`` raises ``ValueError`` with the
         reason.
         """
+        from ._compose_errors import raise_if_no_live_kernel
+        raise_if_no_live_kernel(
+            self._parent, "g.parts.build_node_map()",
+            alternative=(
+                "fem.nodes.select(<part>), where fem = "
+                "g.mesh.queries.get_fem_data()"
+            ),
+        )
         tags = np.asarray(node_tags)
         mesh = TargetMesh()
         out = _PartMap()
