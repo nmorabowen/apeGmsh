@@ -759,8 +759,9 @@ def test_nodes_left_out_of_a_slave_curve_stay_out(g, n_parts):
 
 def _chain(g):
     """A curve built by hand inside a plate, whose ends the mesh records.
-    The middle node of its elements is on another curve, to leave it out.
-    ``Side`` is the edge of a second plate that faces it."""
+    The middle node of its elements is on another curve, which leaves it out
+    of the slave set of a contact, and of nothing else.  ``Side`` is the edge
+    of a second plate that faces it.  Returns all nodes and that set."""
     g.model.geometry.add_rectangle(0, 0, 0, 1, 1)
     below = g.model.geometry.add_rectangle(0, -1, 0, 1, .9)
     side, = _side((2, int(below)), 1, -.1)
@@ -781,7 +782,7 @@ def _chain(g):
     g.physical.add_surface([1], name="Plate")
     g.physical.add_curve([side[1]], name="Side")
     g.physical.add_curve([50], name="Chain")
-    return nodes, {n for n in nodes if n != nodes[3]}
+    return set(nodes), {n for n in nodes if n != nodes[3]}
 
 
 #: verb -> declare(g), with the chain as the side that gives nodes.
@@ -790,50 +791,68 @@ CHAIN_VERBS = {
     "bc tag": lambda c, g: c.bc(tag=[(1, 50)]),
     "rigid_link": lambda c, g: c.rigid_link(
         "Side", "Chain", slave_entities=[(1, 50)]),
+    "embedded": lambda c, g: c.embedded("Plate", "Chain"),
+    "embed": lambda c, g: g.embed.embed("Plate", "Chain", k=1e6),
+}
+#: The slave side of these keeps such a node out.
+CHAIN_CONTACTS = {
     "contact": lambda c, g: c.contact(
         "Side", "Chain", kn=1e6, outward="winding"),
     "contact_plane": lambda c, g: c.contact_plane(
         "Chain", normal=(0., 1.), point=(0., 0.), kn=1e6),
-    "embedded": lambda c, g: c.embedded("Plate", "Chain"),
-    "embed": lambda c, g: g.embed.embed("Plate", "Chain", k=1e6),
 }
 
 
-@pytest.mark.parametrize("n_parts", (0, 1, 2))
-@pytest.mark.parametrize("verb", CHAIN_VERBS)
-def test_a_node_left_out_of_a_curve_with_ends_stays_out(g, verb, n_parts):
-    """For every verb, as on a mesh without partitions before #3525."""
-    _, want = _chain(g)
-    if n_parts:
-        g.mesh.partitioning.partition(n_parts)
-    CHAIN_VERBS[verb](g.constraints, g)
+def _slaves_and_warnings(g, dim=2):
+    """The slave nodes that were bound, and the warnings of left-out nodes."""
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        assert _bound(g.mesh.queries.get_fem_data(dim=2))[0] == want
+        slaves = _bound(g.mesh.queries.get_fem_data(dim=dim))[0]
+    return slaves, [text for text in (str(w.message) for w in caught)
+                    if "so they are left out" in text]
+
+
+@pytest.mark.parametrize("n_parts", (0, 1, 2))
+@pytest.mark.parametrize("verb", (*CHAIN_VERBS, *CHAIN_CONTACTS))
+def test_only_a_contact_slave_leaves_out_a_node_of_a_curve_with_ends(
+        g, verb, n_parts):
+    """The other verbs take all nodes of its elements, without a warning."""
+    nodes, left = _chain(g)
+    if n_parts:
+        g.mesh.partitioning.partition(n_parts)
+    {**CHAIN_VERBS, **CHAIN_CONTACTS}[verb](g.constraints, g)
+    slaves, warned = _slaves_and_warnings(g)
+    if verb in CHAIN_VERBS:
+        assert slaves == nodes and not warned
+        return
+    assert slaves == left
     # Gmsh may have moved the node, so it says what it leaves out.
-    assert sum("of Curve 50 on another entity, so they are left out (1 in"
-               in str(w.message) for w in caught) == bool(n_parts)
+    assert len(warned) == bool(n_parts)
+    assert all("of Curve 50 on another entity, so they are left out (1 in"
+               in text for text in warned)
 
 
 @pytest.mark.parametrize("n_parts", (0, 2))
-def test_a_master_curve_with_ends_leaves_the_node_out_too(g, n_parts):
-    """And its elements, which other callers read, still have it."""
-    nodes, want = _chain(g)
+def test_a_master_curve_with_ends_takes_all_its_nodes(g, n_parts):
+    nodes, left = _chain(g)
     if n_parts:
         g.mesh.partitioning.partition(n_parts)
+    collect, chain = g.constraints._collect_node_set, [(1, 50)]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert set(collect(chain, "C", TargetMesh(), role="master")) == nodes
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
-        assert set(g.constraints._collect_node_set(
-            [(1, 50)], "Chain", TargetMesh(), role="master")) == want
-    assert sorted(TargetMesh().nodes([(1, 50)], "Chain")) == nodes
+        assert set(collect(chain, "C", TargetMesh())) == left
 
 
 @pytest.mark.parametrize("partition", (_metis(2), _metis(7), _scattered(3)),
                          ids=("2", "7", "scattered"))
 @pytest.mark.parametrize("build", (_hexahedra, _embedded, _plates),
                          ids=("hexahedra", "embedded", "plates"))
-def test_no_node_of_a_geometry_curve_looks_left_out(g, build, partition):
-    """partition() moves nodes, but none off a curve of the geometry."""
+def test_no_node_of_a_generated_curve_looks_left_out(g, build, partition):
+    """partition() moves nodes, but none off a curve of the geometry, while
+    nothing else has changed the mesh since it was generated."""
     build(g)
     curves = gmsh.model.getEntities(1)
     want = [_own_nodes([c]) for c in curves]
@@ -841,9 +860,165 @@ def test_no_node_of_a_geometry_curve_looks_left_out(g, build, partition):
     mesh = TargetMesh()
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        for own_curves in ("bounded", "all"):
+        for own_curves in (False, True):
             assert [set(mesh.nodes([c], "Curve", own_curves=own_curves))
                     for c in curves] == want
+
+
+# ---------------------------------------------------------------------
+# Meshes changed by remove_duplicate_nodes() and crack()
+# ---------------------------------------------------------------------
+
+def _merged_plates(g):
+    """The shared corners are on points of the left plate only, so the mesh
+    has no node on an end of ``Foot``, an edge of the right plate."""
+    m = _plates(g)
+    g.mesh.editing.remove_duplicate_nodes()
+    return {"Foot": _side((2, 2), 1, 0), "Side": m.targets["S"],
+                    "Host": [(2, 2)], "Away": _side((2, 1), 0, 0)}
+
+
+def _merged_solids(g):
+    """``Foot`` is the face of the upper block that it now shares."""
+    m = _hexahedra(g)
+    g.mesh.editing.remove_duplicate_nodes()
+    return {"Foot": m.targets["Bot"], "Side": _side((3, 2), 0, 0),
+                    "Host": [(3, 2)], "Away": _side((3, 2), 2, 2)}
+
+
+def _cut(g, solid, tool, away):
+    """Open a crack at height 1 from x = 0.  ``Foot`` is the side above it,
+    ``Side`` the one below it and ``Away`` the side with centre *away*."""
+    dim = solid[0]
+    g.model.boolean.fragment([solid], [tool], dim=dim)
+    at = {dt: _centre(*dt) for dt in gmsh.model.getEntities(dim - 1)}
+    lip, = (dt for dt, x in at.items() if abs(x[0] - .5) + abs(
+        x[dim - 1] - 1) < 1e-6)
+    ends = gmsh.model.getBoundary([lip], oriented=False)
+    # all of the lip's boundary opens but the tip at x = 1
+    mouth = [t for d, t in ends if gmsh.model.getBoundingBox(d, t)[0] < .9]
+    g.physical.add(dim - 1, [lip[1]], name="Crack")
+    g.physical.add(dim - 2, mouth, name="Mouth")
+    g.mesh.sizing.set_global_size(.25)
+    g.mesh.generation.generate(dim=dim)
+    g.mesh.editing.crack("Crack", dim=dim - 1, open_boundary="Mouth")
+    side = {x[dim - 1] > 1: dt for dt, x in at.items() if abs(x[0]) < 1e-6}
+    far, = (dt for dt, x in at.items() if np.allclose(x, away))
+    return {"Foot": [side[True]], "Side": [side[False]], "Away": [far],
+            "Host": gmsh.model.getEntities(dim)}
+
+
+def _cracked_plate(g):
+    add = g.model.geometry
+    plate = add.add_rectangle(0, 0, 0, 2, 2)
+    line = add.add_line(add.add_point(0, 1, 0), add.add_point(1, 1, 0))
+    return _cut(g, (2, plate), (1, line), (2, 1, 0))
+
+
+def _cracked_solid(g):
+    add = g.model.geometry
+    box, sheet = add.add_box(0, 0, 0, 2, 1, 2), add.add_rectangle(0, 0, 1, 1, 1)
+    return _cut(g, (3, box), (2, sheet), (2, .5, 1))
+
+
+CHANGED = pytest.mark.parametrize(
+    "build", (_merged_plates, _merged_solids, _cracked_plate, _cracked_solid),
+    ids=("merged plates", "merged solids", "cracked plate", "cracked solid"))
+CHANGED_PARTITIONS = pytest.mark.parametrize(
+    "partition", (None, _metis(1), _metis(2), _scattered(3)),
+    ids=("plain", "1", "2", "scattered"))
+
+
+def _changed(g, build, partition):
+    """``(dim, targets, the nodes of their elements)`` after *partition*."""
+    targets = build(g)
+    dim = targets["Host"][0][0]
+    for name in ("Foot", "Side", "Away"):
+        g.physical.add(dim - 1, [t for _, t in targets[name]], name=f"c{name}")
+    g.physical.add(dim, [t for _, t in targets["Host"]], name="cHost")
+    nodes = {k: _own_nodes(v) for k, v in targets.items()}
+    if partition:
+        partition(g)
+    return dim, targets, nodes
+
+
+@CHANGED_PARTITIONS
+@CHANGED
+def test_every_entity_of_a_changed_mesh_gives_the_nodes_of_its_elements(
+        g, build, partition):
+    """And no others: beside a crack, none of the other lip."""
+    build(g)
+    entities = [e for e in gmsh.model.getEntities()
+                if gmsh.model.mesh.getElementTypes(*e).size]
+    want = {e: _own_nodes([e]) for e in entities}
+    asked = {e: {int(n) for n in gmsh.model.mesh.getNodes(
+        *e, includeBoundary=True)[0]} for e in entities}
+    assert asked != want  # Gmsh alone gives others
+    if partition:
+        partition(g)
+    mesh = TargetMesh()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for nodes in (mesh.nodes, lambda dts, what: (
+                g.constraints._collect_node_set(
+                    dts, what, mesh, role="master"))):
+            assert {e: _ints(nodes([e], "T")) for e in entities} == want
+
+
+#: verb -> declare(c, g, targets), with ``Foot`` as the side that gives nodes.
+#: ``embedded`` drops the nodes that its host shares: see the chain above.
+CHANGED_VERBS = {
+    "bc": lambda c, g, t: c.bc(pg="cFoot"),
+    "bc tag": lambda c, g, t: c.bc(tag=t["Foot"]),
+    "rigid_link": lambda c, g, t: c.rigid_link("cAway", "cFoot"),
+    "rigid_link tag": lambda c, g, t: c.rigid_link(
+        "cAway", "cSide", slave_entities=t["Foot"]),
+    "embed": lambda c, g, t: g.embed.embed("cHost", "cFoot", k=1e6),
+}
+
+
+@CHANGED_PARTITIONS
+@pytest.mark.parametrize("verb", CHANGED_VERBS)
+@CHANGED
+def test_a_verb_on_a_changed_mesh_binds_the_nodes_of_the_elements(
+        g, build, verb, partition):
+    dim, targets, nodes = _changed(g, build, partition)
+    CHANGED_VERBS[verb](g.constraints, g, targets)
+    slaves, warned = _slaves_and_warnings(g, dim)
+    assert slaves == nodes["Foot"] and not warned
+
+
+@CHANGED
+def test_a_changed_mesh_keeps_the_order_of_gmsh(g, build):
+    """Then come the nodes that Gmsh leaves out."""
+    foot = build(g)["Foot"]
+    own = _own_nodes(foot)
+    asked = [int(n) for n in gmsh.model.mesh.getNodes(
+        *foot[0], includeBoundary=True)[0] if n in own]
+    got = TargetMesh().nodes(foot, "Foot").tolist()
+    assert got[:len(asked)] == asked
+    assert len(got) == len(own) and set(got) == own
+
+
+@CHANGED_PARTITIONS
+@CHANGED
+def test_a_contact_slave_on_a_changed_mesh(g, build, partition):
+    """A face gives the nodes of its elements.  A curve leaves out the one
+    that Gmsh puts on another entity, and never takes one of the other lip."""
+    dim, targets, nodes = _changed(g, build, partition)
+    normal = (0., 1., 0.)[:dim] if dim == 2 else (0., 0., 1.)
+    g.constraints.contact_plane("cFoot", normal=normal, point=(0.,) * dim,
+                                kn=1e6)
+    slaves, warned = _slaves_and_warnings(g, dim)
+    left = nodes["Foot"] - slaves
+    assert slaves <= nodes["Foot"]
+    if dim == 3:
+        assert not left and not warned
+    elif build is _cracked_plate and partition:
+        # partition() moved the node of the crack onto the curve
+        assert not left and not warned
+    else:
+        assert len(left) == 1 and len(warned) == bool(partition)
 
 
 def test_a_slave_curve_without_own_nodes_gives_those_of_its_elements(g):

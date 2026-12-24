@@ -343,8 +343,7 @@ class EmbedmentsComposite(_DeclarationsMixin):
         Reads the mesh nodes of the ``nodes`` label's entities (any
         dimension — a 0-D point PG, a face PG, a refined-block boundary).
         """
-        nodes = mesh.nodes(entities, f"embed nodes {label!r}",
-                           own_curves="bounded").tolist()
+        nodes = mesh.nodes(entities, f"embed nodes {label!r}").tolist()
         if not nodes:
             raise ValueError(
                 f"embed: nodes label {label!r} resolved to entities but "

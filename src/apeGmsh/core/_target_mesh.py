@@ -2,12 +2,16 @@
 
 One rule: **the nodes of a target are the nodes of its own elements**, on a
 plain mesh and on a partitioned one.  Asking Gmsh with
-``getNodes(includeBoundary=True)`` breaks it in three ways:
+``getNodes(includeBoundary=True)`` breaks it in four ways:
 
 * It leaves out the nodes of entities *embedded* in the target, such as a wall
   foot in a slab, although the target's elements use them.
 * It leaves out the ends of a curve when the mesh does not record which points
   bound it: a ``.msh`` file of version 2.2, or a mesh of discrete entities.
+* It goes by the entity a node is on, not by the elements that use it.
+  ``remove_duplicate_nodes()`` keeps one node on one of the entities that
+  touch, and ``crack()`` gives elements new nodes: the target then misses
+  nodes, or gets those of the other lip.
 * ``partition()`` moves the mesh to new partition entities.  Physical groups
   and labels follow it, but a raw ``(dim, tag)`` or a part does not.  And a
   node where partitions meet can be on the boundary of none of them.
@@ -22,7 +26,6 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Iterable, Sequence
-from typing import Literal
 
 import gmsh
 import numpy as np
@@ -110,35 +113,31 @@ class TargetMesh:
         return rows
 
     def nodes(self, dts: Iterable[Sequence[int]], what: str, *,
-              own_curves: Literal["none", "bounded", "all"] = "none",
-              ) -> np.ndarray:
+              own_curves: bool = False) -> np.ndarray:
         """The mesh nodes of *dts*, boundary and embedded ones too, each once.
 
-        In first-seen order without partitions, and ascending with them.
-        An entity without elements raises with partitions and warns without
-        them; for a point see the module docstring.  A curve without length
-        gives its end node.
+        Without partitions they come in the order that Gmsh gives them, then
+        those that Gmsh leaves out; with partitions they are ascending.  An
+        entity without elements raises with partitions and warns without them;
+        for a point see the module docstring.  A curve without length gives
+        its end node.
 
-        Someone who builds a curve by hand can leave out a node that its
-        elements use, by putting it on another entity.  *own_curves* says
-        which curves of *dts* then give only the nodes that Gmsh puts on them
-        and on their ends, if there are any: with ``"bounded"`` those whose
-        ends the mesh records, and with ``"all"`` the others too, although an
-        end of those can look left out when it is not.  See
+        *own_curves* is for the slave side of a contact.  Someone who builds a
+        curve by hand can keep a node of its elements out of the slave set, by
+        putting it on another entity.  With *own_curves* a curve of *dts* so
+        gives only those nodes of its elements that Gmsh puts on it and on its
+        ends, if there are any.  Gmsh shows other curves alike, and they miss
+        a node too: one whose ends the mesh does not record, and one that
+        ``remove_duplicate_nodes()`` or ``crack()`` changed.  See
         :meth:`_own_nodes` for a partitioned mesh.
         """
         named = self._named(dts, what)
-        # A volume of a 2-D mesh has no elements, and its faces do.
         top = _mesh_dim()
-        meshed: dict[DimTag, None] = {}
-        layer = named
-        while layer:
-            meshed.update(dict.fromkeys(e for e in layer if e[0] <= top))
-            above = [e for e in layer if e[0] > top]
-            layer = _boundary(above) if above else []
+        parts = {e: _with_elements(e, top) for e in named}
         if gmsh.model.getNumberOfPartitions():
-            loose = [e for e in dict.fromkeys(named)
-                     if e in meshed and self._gives_own(e, own_curves)]
+            meshed = dict.fromkeys(p for ps in parts.values() for p in ps)
+            loose = [e for e in parts
+                     if own_curves and e[0] == 1 and e in meshed]
             for e in loose:
                 del meshed[e]
             # a curve covers the partition entities cut from it
@@ -146,33 +145,37 @@ class TargetMesh:
                      if e not in self._source or self._source[e] not in loose]
             ids = np.unique(_joined(self._partitioned(meshed, what)))
             return self._own_nodes(loose, ids, what) if loose else ids
-        blocks = []
-        own: set[DimTag] = set()
-        for d, t in named:
+        blocks: list[np.ndarray] = []
+        rest: list[np.ndarray] = []
+        bare: dict[DimTag, None] = {}
+        for (d, t), ps in parts.items():
             found = gmsh.model.mesh.getNodes(
                 d, t, includeBoundary=True, returnParametricCoord=False)[0]
+            read = [gmsh.model.mesh.getElements(*p)[2] for p in ps]
+            conn = [nodes for types in read for nodes in types]
+            if read and all(read):
+                found = found[np.isin(found, _joined(conn))]
+                if own_curves and d == 1 and len(found):
+                    conn = []
+            for (pd, pt), types in zip(ps, read):
+                if types:
+                    continue
+                if pd == 0:
+                    if not len(gmsh.model.mesh.getNodes(
+                            0, pt, returnParametricCoord=False)[0]):
+                        raise _refusal(what, pd, pt)
+                elif not _no_length(pd, pt):
+                    bare[pd, pt] = None
             if len(found):
                 blocks.append(found)
-                if self._gives_own((d, t), own_curves):
-                    own.add((d, t))
+                rest.extend(conn)
             else:
-                blocks.extend(gmsh.model.mesh.getElements(d, t)[2])
-        bare: list[DimTag] = []
-        for d, t in meshed:
-            if _meshed(d, t):
-                if (d, t) not in own:
-                    blocks.extend(gmsh.model.mesh.getElements(d, t)[2])
-            elif d == 0:
-                if not len(gmsh.model.mesh.getNodes(
-                        0, t, returnParametricCoord=False)[0]):
-                    raise _refusal(what, d, t)
-            elif not _no_length(d, t):
-                bare.append((d, t))
+                blocks.extend(conn)
         if bare:
             warnings.warn(
-                _message(what, bare, "nodes may be missing"),
+                _message(what, list(bare), "nodes may be missing"),
                 TargetWithoutElementsWarning, stacklevel=2)
-        ids, first = np.unique(_joined(blocks), return_index=True)
+        ids, first = np.unique(_joined(blocks + rest), return_index=True)
         return ids[np.argsort(first)]
 
     def _own(self, entity: DimTag) -> tuple[DimTag, ...]:
@@ -202,12 +205,6 @@ class TargetMesh:
                     self._pieces.setdefault((d, source), []).append((d, t))
                     self._source[d, t] = (d, source)
         return set(entities)
-
-    def _gives_own(self, entity: DimTag, own_curves: str) -> bool:
-        """Whether *own_curves* of :meth:`nodes` holds for *entity*."""
-        return entity[0] == 1 and (own_curves == "all" or (
-            own_curves == "bounded"
-            and bool(_boundary([self._source.get(entity, entity)]))))
 
     def _own_nodes(self, curves: list[DimTag], others: np.ndarray,
                    what: str) -> np.ndarray:
@@ -281,6 +278,15 @@ def _mesh_dim() -> int:
     """The highest dimension that has elements, 0 without a mesh."""
     return max((d for d in range(4)
                 if len(gmsh.model.mesh.getElementTypes(d))), default=0)
+
+
+def _with_elements(entity: DimTag, top: int) -> list[DimTag]:
+    """*entity*, or what bounds it if the mesh stops at dimension *top*: a
+    volume of a 2-D mesh has no elements, and its faces do."""
+    layer = [entity]
+    while layer and layer[0][0] > top:
+        layer = list(dict.fromkeys(_boundary(layer)))
+    return layer
 
 
 def _meshed(dim: int, tag: int) -> bool:
