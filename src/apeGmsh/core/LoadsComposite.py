@@ -1217,8 +1217,9 @@ class LoadsComposite(_DeclarationsMixin):
             np.array(rows, dtype=np.int64).reshape(-1, 4),
             np.hstack([centres, np.reshape(directions, (-1, 3))]),
             # As in the resolvers, so that what they accept (one value in
-            # an array, a bool) is accepted here too.
-            np.asarray(-defn.magnitude * np.ones(3)))
+            # an array, a bool) is accepted here too.  Without faces they
+            # do not read it.
+            np.asarray(-defn.magnitude * np.ones(3)) if faces else np.ones(3))
 
     def _settle_directions(self, pressed: _Pressed | None = None) -> None:
         """Remember *pressed* as the user's last extraction.
