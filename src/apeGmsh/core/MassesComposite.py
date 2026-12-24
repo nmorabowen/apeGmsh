@@ -736,7 +736,8 @@ class MassesComposite(_DeclarationsMixin):
             accepts="g.masses.point accepts a mesh selection, and puts "
                     "its whole mass at every node.",
         )
-        return (mesh or TargetMesh()).entities(dts, f"Mass target {target!r}")
+        return (mesh or TargetMesh()).entities(
+            dts, f"Mass target {target!r}", expected_dim)
 
     def _target_nodes(self, target, node_map, all_nodes,
                       source: str = "auto", *,
