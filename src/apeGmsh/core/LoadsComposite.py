@@ -129,6 +129,11 @@ class LoadsComposite(_DeclarationsMixin):
     keyword form: ``pg=`` skips straight to step 4, ``label=`` to step
     3, ``tag=`` to step 1.
 
+    Line, surface and body loads, and any normal magnitude, do not read
+    mesh selections, neither node sets nor element sets: a target that
+    matches at step 2 raises a ``ValueError``.  Point loads, and face
+    resultants without a normal magnitude, accept one.
+
     A ``KeyError`` is raised if auto resolution exhausts all five
     sources without finding the name.
 
@@ -798,21 +803,24 @@ class LoadsComposite(_DeclarationsMixin):
                           expected_dim: int | None = None) -> list:
         """:meth:`_resolve_target`, refusing a mesh selection.
 
-        For the loads that integrate over elements: a selection stores
-        node ids only, so there is nothing to integrate.
+        For the loads that integrate over elements.  They read the mesh
+        of geometric entities and do not read selections, whether node
+        sets or element sets (which do store connectivity).
         """
         dts = self._resolve_target(target, source=source,
                                    expected_dim=expected_dim)
         if dts and dts[0][0] == "__ms__":
+            _, dim, tag = dts[0]
             raise ValueError(
-                f"Target {target!r} is a mesh selection, which stores "
-                f"nodes and no element connectivity, so a line, surface "
-                f"or body load (or a normal magnitude) has nothing to "
-                f"integrate over. Target a physical group (pg=...), a "
-                f"label (label=...) or a part; if {target!r} names one "
-                f"of those too, the selection shadows it and pg= or "
-                f"label= reaches it. g.loads.point accepts a mesh "
-                f"selection."
+                f"Target {target!r} is a mesh selection. Line, surface "
+                f"and body loads (and normal magnitudes) do not read "
+                f"mesh selections, neither node sets nor element sets. "
+                f"Target a physical group, a label or a part. If "
+                f"{target!r} also names one of those, the selection "
+                f"shadows it: reach a physical group with pg={target!r} "
+                f"and a label with label={target!r}; for a part, rename "
+                f"the selection with g.mesh_selection.set_name({dim}, "
+                f"{tag}, ...). g.loads.point accepts a mesh selection."
             )
         return dts
 
