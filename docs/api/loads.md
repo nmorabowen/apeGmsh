@@ -126,9 +126,9 @@ three, use a physical group or a label made after the boolean, as above:
   that no other part shares**, such as the base or the sides of a slab under a
   smaller block, and it can hold one of another part. A line or surface load on
   the part is then much too small, or acts partly on the other part, even if its
-  total is right. The default `fragment_all()` never raises here. With `dim=` or
-  another boolean, the load raises only if the part names an entity that is no
-  longer in the model.
+  total is right. After the default `fragment_all()` there is no error. With
+  `dim=` or another boolean, the load raises only if the part names an entity
+  that is no longer in the model.
 - On a partitioned mesh, a lost face can lie inside the bounding box of the
   faces that the part still has. An example is a part of the wall and an end
   face of a cylinder, when another cylinder replaced that end face. The load

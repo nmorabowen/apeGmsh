@@ -39,7 +39,7 @@ same order, except for the loads below that now raise.
   - `g.parts.fragment_all()` and the other booleans can leave a part of touching solids or surfaces with the wrong faces
     or curves, as before. **It can lack outer ones that no other part shares**, such as the base or the sides of a slab
     under a smaller block, and it can hold one of another part. A line or surface load on the part is then much too small,
-    or acts partly on the other part, even if its total is right. The default `fragment_all()` never raises here. With
+    or acts partly on the other part, even if its total is right. After the default `fragment_all()` there is no error. With
     `dim=` or another boolean, the load raises only if the part names an entity that is no longer in the model.
   - On a partitioned mesh, a lost face can be inside the bounding box of the faces that the part still has. The load
     can then leave it out.
