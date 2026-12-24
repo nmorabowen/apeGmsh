@@ -9,7 +9,10 @@ a constraint or a displacement), and, for a load, its total force and moment.
 Each mass declaration (``g.masses``) is held the same way as a load, its total
 mass and rotary inertia in place of the force and moment (owner ruling on
 masses, #3211). The levels and grid lines of ``g.building``
-name no gmsh entity; the census holds their declared numbers instead.
+name no gmsh entity; the census holds their declared numbers instead. A
+``g.decouple_node`` is held by its coordinates, and a ``g.decouple_node_set``
+by its source entities, its offset and its ``tie_dofs``
+(:class:`DecoupledNodes`).
 :func:`compare` raises :class:`InvariantBroken`, naming the declaration, when
 
 - a declaration resolves to no geometric entity or to no record (empty);
@@ -18,6 +21,8 @@ name no gmsh entity; the census holds their declared numbers instead.
 - a constraint or a prescribed displacement declares another value:
   ``master_point``, ``dofs``, the prescribed displacement, or any other
   field of its def (:func:`_declared_values`), compared exactly;
+- a decoupled node or node set appears, disappears, moves, or ties other
+  dofs;
 - a load's or a mass's total moves from iteration 0's by more than
   ``load_rtol`` times iteration 0's gross magnitude ``sum |f_i|``. A point
   load or a point mass on a target whose node count grows with the mesh
@@ -31,9 +36,12 @@ pairs into 16, and that is the point of refining it. The entities are
 compares no mesh coordinates and adds no point-coincidence tolerance (a
 declared value, point, elevation or grid line is compared as declared,
 exactly). An entity is its ``(dim, tag)``, so geometry that changes under an
-unchanged tag shows only through a load's or a mass's total. A load or a mass
+unchanged tag shows only through a load's or a mass's total, or through a
+decoupled node at a ``point=`` that moves. A load or a mass
 is held by its total alone: a changed magnitude of a load whose net total is
-zero does not show.
+zero does not show. The moment of a load is the sum of its nodal moments, not
+the moment of its nodal forces, so a moment that a face carries as nodal
+forces (``force_resultant_center_mass(moment=...)``) is such a load.
 ``load_rtol`` bounds how far a mesh may change a total: it is a
 discretisation bound (a chord on a curved loaded boundary is shorter than the
 arc), not a coincidence tolerance. It is relative to the gross magnitude,
@@ -63,8 +71,8 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from dataclasses import dataclass, fields
-from typing import Any, Iterable, Mapping, Optional, Sequence
+from dataclasses import dataclass, field, fields
+from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
 import gmsh
 import numpy as np
@@ -90,6 +98,7 @@ from apeGmsh._kernel.defs.masses import MassDef
 from apeGmsh._kernel.records._kinds import ConstraintKind, NodalLoadSource
 from apeGmsh._kernel.resolvers._mass_resolver import MassResolver
 from apeGmsh.core.MassesComposite import _DISPATCH as _MASS_DISPATCH
+from apeGmsh.core.Labels import add_prefix
 from apeGmsh.core._helpers import resolve_to_dimtags
 from apeGmsh.core._resolution import resolve_target
 
@@ -116,7 +125,7 @@ DeclKey = tuple[str, Optional[str], Optional[str]]
 #: Every declaration store of a session (the keys of
 #: ``core/_declarations.py``'s ``_PROVENANCE_FAMILY``; a test holds the two
 #: equal, and another pins each policy) -> ``(composite, policy)``.
-#: ``checked``: in the census; ``counted``: the decoupled-node counts;
+#: ``checked``: in the census;
 #: ``refused``: INV-2 cannot check it, so a declaration there is refused.
 STORES: dict[str, tuple[str, str]] = {
     "constraint_defs": ("constraints", "checked"),
@@ -126,8 +135,8 @@ STORES: dict[str, tuple[str, str]] = {
     "contact_plane_defs": ("constraints", "refused"),
     "load_defs": ("loads", "checked"),
     "disp_defs": ("displacements", "checked"),
-    "node_defs": ("decoupled_nodes", "counted"),
-    "node_set_defs": ("decoupled_nodes", "counted"),
+    "node_defs": ("decoupled_nodes", "checked"),
+    "node_set_defs": ("decoupled_nodes", "checked"),
     "embed_defs": ("embed", "refused"),
     "reinforce_defs": ("reinforce", "refused"),
     "placements": ("rebar", "refused"),
@@ -213,8 +222,9 @@ class InvariantBroken(AdaptError):
             f"INV-2 broken at iteration {k}: every constraint, displacement, "
             f"load and mass must resolve, on every iteration, to a non-empty "
             f"set on the same geometric entities, every constraint and "
-            f"displacement must declare the same values, and g.building must "
-            f"declare the same levels and grid lines: {listed}")
+            f"displacement must declare the same values, every decoupled node "
+            f"must stay where it was, and g.building must declare the same "
+            f"levels and grid lines: {listed}")
         self.k = k
         self.changes = tuple(changes)
 
@@ -226,7 +236,7 @@ class Declaration:
     - ``entities``: ``(role, dim, tag)`` for every geometric entity the
       declaration names; the role is ``master`` / ``slave`` for a
       constraint with two sides and ``target`` / ``within`` otherwise. A
-      ``g.decouple_node`` side is ``(role, "decoupled", label)``, and a
+      ``g.decouple_node`` side is ``(role, "decoupled", label, x, y, z)``, and a
       ``force_closest`` / ``moment_closest`` load also holds
       ``("xyz", x, y, z)``, its declared point. For ``g.building`` they are
       the declared numbers: ``("level", name, elevation)`` per level (and
@@ -280,6 +290,51 @@ class Declaration:
 
 
 @dataclass(frozen=True)
+class DecoupledNodes:
+    """One ``g.decouple_node`` or ``g.decouple_node_set``, by what it declares.
+
+    - ``source``: the set's source name, ``""`` for a single node;
+    - ``entities``: the ``(dim, tag)`` entities of the source;
+    - ``at``: a single node's coordinates in the broker (a ``point=`` as it
+      resolved), or a set's offset triple; ``None`` for a callable offset,
+      which :class:`CallableOffset` holds;
+    - ``tie_dofs``: the dofs of the set's ``equal_dof`` ties, or ``None``.
+    """
+
+    source: str
+    label: Optional[str]
+    entities: frozenset[tuple[int, int]]
+    at: Optional[tuple[float, ...]]
+    tie_dofs: Optional[tuple[int, ...]]
+
+    @property
+    def name(self) -> str:
+        """How a message names the declaration."""
+        verb = f"g.decouple_node_set({self.source!r})" if self.source else "g.decouple_node"
+        return f"{verb} labelled {self.label!r}"
+
+    @property
+    def declared(self) -> str:
+        """What a message says it declares."""
+        if not self.source:
+            return f"coords={self.at}"
+        return (f"offset={'<callable>' if self.at is None else self.at}, "
+                f"tie_dofs={self.tie_dofs} on {_entity_list(self.entities)}")
+
+
+@dataclass(frozen=True)
+class CallableOffset:
+    """A set's callable offset: the source coordinates of this iteration and
+    what ``fn`` returned there. ``==`` on ``fn`` would refuse a lambda written
+    inside ``build``, a new object on every session, so :func:`compare` calls
+    this iteration's ``fn`` on the previous iteration's ``points`` instead."""
+
+    points: tuple[tuple[float, ...], ...]
+    offsets: tuple[tuple[float, ...], ...]
+    fn: Callable[[Any], Any] = field(compare=False, repr=False)
+
+
+@dataclass(frozen=True)
 class DeclarationCensus:
     """What INV-2 compares between two iterations.
 
@@ -289,13 +344,17 @@ class DeclarationCensus:
       nodal load (``g.loads``), mass (``g.masses``), level ladder and grid
       line (``g.building``), and for any record group of the broker that no
       declaration owns (it holds no entity, so it fails as empty);
-    - ``decoupled``: ``(source, label) -> count`` of the session's
-      ``g.decouple_node`` (source ``""``) and ``g.decouple_node_set``
-      declarations.
+    - ``decoupled``: how many times the session declares each
+      :class:`DecoupledNodes`. A count, because two unlabelled declarations
+      may be equal;
+    - ``offsets``: the callable offsets of the sets in ``decoupled`` that
+      have one, in declaration order.
     """
 
     declarations: Mapping[DeclKey, Declaration]
-    decoupled: Mapping[tuple[str, Optional[str]], int]
+    decoupled: Mapping[DecoupledNodes, int]
+    offsets: Mapping[DecoupledNodes, tuple[CallableOffset, ...]] = field(
+        default_factory=dict)
 
 
 def refuse_build_state(g: Any, k: int, seen_decoupled: Sequence[Any]) -> None:
@@ -362,7 +421,8 @@ def _physical_group_entities(name: str) -> list[tuple[int, int]]:
 
 
 def _role_entities(g: Any, defn: Any, role: str, explicit_field: Optional[str],
-                   lookup: str) -> set[tuple[Any, ...]]:
+                   lookup: str, xyz_of: Mapping[int, tuple[float, ...]]
+                   ) -> set[tuple[Any, ...]]:
     if explicit_field is not None:
         explicit = getattr(defn, explicit_field)
         if explicit:
@@ -372,8 +432,10 @@ def _role_entities(g: Any, defn: Any, role: str, explicit_field: Optional[str],
         if role == "master":
             return {(role, 0, int(label))}
         return {(role, 2, int(t)) for t in str(label).split(",") if t}
-    if lookup == "label" and label in {d.label for d in g.decoupled_nodes.node_defs}:
-        return {(role, "decoupled", label)}
+    if lookup == "label":
+        at = {xyz_of[d.tag] for d in g.decoupled_nodes.node_defs if d.label == label}
+        if at:
+            return {(role, "decoupled", label, *xyz) for xyz in at}
     part = _part_entities(g, label)
     if part is not None:
         return _tagged(role, part)
@@ -382,10 +444,11 @@ def _role_entities(g: Any, defn: Any, role: str, explicit_field: Optional[str],
     return _tagged(role, resolve_to_dimtags(label, default_dim=2, session=g))
 
 
-def _constraint_entities(g: Any, defn: Any) -> frozenset[tuple[Any, ...]]:
+def _constraint_entities(g: Any, defn: Any, xyz_of: Mapping[int, tuple[float, ...]]
+                         ) -> frozenset[tuple[Any, ...]]:
     master_field, slave_field, lookup = _ROLES[type(defn)]
-    return frozenset(_role_entities(g, defn, "master", master_field, lookup)
-                     | _role_entities(g, defn, "slave", slave_field, lookup))
+    return frozenset(_role_entities(g, defn, "master", master_field, lookup, xyz_of)
+                     | _role_entities(g, defn, "slave", slave_field, lookup, xyz_of))
 
 
 def _plain(value: Any) -> Any:
@@ -523,6 +586,38 @@ def _mass_terms(g: Any, fem: Any) -> dict[DeclKey, tuple[int, list[float]]]:
     return out
 
 
+def _decoupled(g: Any, xyz_of: Mapping[int, tuple[float, ...]]) -> tuple[
+        dict[DecoupledNodes, int], dict[DecoupledNodes, tuple[CallableOffset, ...]]]:
+    """:attr:`DeclarationCensus.decoupled` and ``offsets`` of session ``g``."""
+    counts: Counter[DecoupledNodes] = Counter()
+    offsets: dict[DecoupledNodes, tuple[CallableOffset, ...]] = {}
+    for ndef in g.decoupled_nodes.node_defs:
+        counts[DecoupledNodes("", ndef.label, frozenset(), xyz_of[ndef.tag], None)] += 1
+    for sdef in g.decoupled_nodes.node_set_defs:
+        # The factory's order (_decoupled_set_source): a label, else a group.
+        ents = (_physical_group_entities(add_prefix(sdef.source))
+                or _physical_group_entities(sdef.source))
+        fn = sdef.offset if callable(sdef.offset) else None
+        decl = DecoupledNodes(sdef.source, sdef.label, frozenset(ents),
+                              None if fn is not None else sdef.offset, sdef.tie_dofs)
+        counts[decl] += 1
+        if fn is not None:
+            points = tuple(xyz_of[t] for t in sdef.source_ids)
+            values = _plain(np.asarray(fn(np.array(points)), dtype=float))
+            offsets[decl] = (*offsets.get(decl, ()), CallableOffset(points, values, fn))
+    return dict(counts), offsets
+
+
+def _set_ties(g: Any) -> dict[tuple[int, int, tuple[int, ...]], str]:
+    """The ``equal_dof`` pairs ``g.decouple_node_set(tie_dofs=...)`` declares:
+    ``(source node, new node, dofs) -> source name``. Their records carry the
+    set's label for a name, which a constraint may have too, so they are told
+    apart by their nodes: a set's new nodes are its own."""
+    return {(old, new, tuple(sdef.tie_dofs)): sdef.source
+            for sdef in g.decoupled_nodes.node_set_defs if sdef.tie_dofs
+            for old, new in sdef.pairs().items()}
+
+
 def census(g: Any, fem: Any) -> DeclarationCensus:
     """Take the INV-2 census of session ``g`` and its broker ``fem``."""
     _refuse_unchecked(g)
@@ -575,11 +670,23 @@ def census(g: Any, fem: Any) -> DeclarationCensus:
     for line in g.building.grid_defs:
         _declare(defs, ("grid", None, line.name), line, "g.building grid line")
 
+    xyz_of = {int(t): tuple(float(v) for v in row)
+              for t, row in zip(fem.nodes.ids, fem.nodes.coords)}
+    ties = _set_ties(g)
     counts: Counter[DeclKey] = Counter()
     for irec in fem.elements.interfaces:
         counts[(ConstraintKind.INTERFACE, None, irec.name)] += 1
     for crec in [*fem.nodes.constraints, *fem.elements.constraints]:
+        if crec.kind == ConstraintKind.EQUAL_DOF and ties.pop(
+                (crec.master_node, crec.slave_node, tuple(crec.dofs)), None) is not None:
+            continue
         counts[(_DEF_KIND_OF_RECORD.get(crec.kind, crec.kind), None, crec.name)] += 1
+    if ties:
+        raise AdaptRefused(
+            "decoupled-census",
+            f"g.decouple_node_set({next(iter(ties.values()))!r}) declares "
+            f"tie_dofs, but {len(ties)} of the equal_dof record(s) they stand "
+            f"for are not in the broker")
     for sp in fem.nodes.sp:
         owner = sps.get((sp.pattern, sp.name)) or bcs.get(sp.name)
         counts[owner if owner is not None else (sp.kind, sp.pattern, sp.name)] += 1
@@ -612,7 +719,7 @@ def census(g: Any, fem: Any) -> DeclarationCensus:
         if defn is None:
             entities: frozenset[tuple[Any, ...]] = frozenset()
         elif type(defn) in _ROLES:
-            entities = _constraint_entities(g, defn)
+            entities = _constraint_entities(g, defn, xyz_of)
         elif isinstance(defn, (Levels, GridLine)):
             entities = _building_entities(defn)
         else:
@@ -629,13 +736,9 @@ def census(g: Any, fem: Any) -> DeclarationCensus:
             moment=(s[3], s[4], s[5]), gross=(s[6], s[7]), declared=defn is not None,
             values=() if defn is None else _declared_values(defn))
 
-    decoupled: Counter[tuple[str, Optional[str]]] = Counter()
-    for ndef in g.decoupled_nodes.node_defs:
-        decoupled[("", ndef.label)] += 1
-    for sdef in g.decoupled_nodes.node_set_defs:
-        decoupled[(sdef.source, sdef.label)] += 1
-
-    return DeclarationCensus(declarations=declarations, decoupled=dict(decoupled))
+    decoupled, offsets = _decoupled(g, xyz_of)
+    return DeclarationCensus(declarations=declarations, decoupled=decoupled,
+                             offsets=offsets)
 
 
 # -- comparison ----------------------------------------------------------------
@@ -658,6 +761,54 @@ def _total_moved(what: str, a: tuple[float, ...], b: tuple[float, ...],
     rel = delta / gross if gross else math.inf
     return (f"total {what} {a} at iteration {at}, now {b} (change {rel:.3g} "
             f"of the gross {gross:.6g} > load_rtol {load_rtol:g})")
+
+
+#: Round-off allowed between two calls of one offset callable on the same
+#: points, relative to its largest offset (a threaded matrix product need not
+#: repeat its last bit).
+_OFFSET_RTOL = 1e-9
+
+
+def _offset_change(was: CallableOffset, now: CallableOffset, k: int) -> Optional[str]:
+    """``None`` when ``now.fn`` returns on ``was.points`` what ``was`` holds."""
+    try:
+        again = np.asarray(now.fn(np.array(was.points)), dtype=float)
+    except Exception as exc:
+        return (f"the offset callable raised {type(exc).__name__} ({exc}) on the "
+                f"source coordinates of iteration {k - 1}; it must be a function "
+                f"of the coordinates it is given")
+    old = np.array(was.offsets)
+    if again.shape == old.shape:
+        # Written so that a NaN is a change.
+        off = ~(np.abs(again - old) <= _OFFSET_RTOL * np.abs(old).max()).all(axis=1)
+        if not off.any():
+            return None
+        i = int(np.flatnonzero(off)[0])
+        return (f"the offset callable returns {_plain(again[i])} at {was.points[i]}, "
+                f"but returned {was.offsets[i]} there at iteration {k - 1}")
+    return (f"the offset callable returns shape {again.shape} on the source "
+            f"coordinates of iteration {k - 1}, not {old.shape}")
+
+
+def _decoupled_changes(prev: DeclarationCensus, cur: DeclarationCensus, k: int) -> list[str]:
+    """What changed among the decoupled nodes and node sets, per name."""
+    by_name: dict[str, tuple[Counter[DecoupledNodes], Counter[DecoupledNodes]]] = {}
+    for i, taken in enumerate((prev, cur)):
+        for decl, n in taken.decoupled.items():
+            by_name.setdefault(decl.name, (Counter(), Counter()))[i][decl] += n
+    out: list[str] = []
+    for name, (was, now) in sorted(by_name.items()):
+        if was != now:
+            lost, gained = ("; ".join(sorted(d.declared for d in (a - b).elements()))
+                            or "none" for a, b in ((was, now), (now, was)))
+            count = (f"{was.total()} declared, now {now.total()}: "
+                     if was.total() != now.total() else "")
+            out.append(f"{name}: {count}lost {lost}; gained {gained}")
+    for decl in prev.offsets.keys() & cur.offsets.keys():
+        for a, b in zip(prev.offsets[decl], cur.offsets[decl]):
+            if (change := _offset_change(a, b, k)) is not None:
+                out.append(f"{decl.name}: {change}")
+    return out
 
 
 def compare(prev: Optional[DeclarationCensus], cur: DeclarationCensus, k: int, *,
@@ -712,11 +863,6 @@ def compare(prev: Optional[DeclarationCensus], cur: DeclarationCensus, k: int, *
                      _total_moved(what[1], first.moment, now.moment, first.gross[1],
                                   load_rtol, at))
             changes += [f"{now.label}: {moved}" for moved in found if moved is not None]
-        for dkey in sorted(set(prev.decoupled) | set(cur.decoupled), key=repr):
-            da, db = prev.decoupled.get(dkey, 0), cur.decoupled.get(dkey, 0)
-            if da != db:
-                verb = ("g.decouple_node" if not dkey[0]
-                        else f"g.decouple_node_set({dkey[0]!r})")
-                changes.append(f"{verb} labelled {dkey[1]!r}: {da} declared, now {db}")
+        changes += _decoupled_changes(prev, cur, k)
     if changes:
         raise InvariantBroken(k, changes)

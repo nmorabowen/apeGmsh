@@ -22,7 +22,8 @@ Per iteration ``k`` the driver
    rescale, so the mesh is kept and the miss is warned;
 5. checks INV-2 (every constraint, displacement, load and mass resolves to
    a non-empty set on the same geometric entities as at ``k - 1``, every
-   constraint and displacement declares the same values, every load and mass
+   constraint and displacement declares the same values, every decoupled
+   node stays where it was, every load and mass
    total stays within ``load_rtol`` of iteration 0's gross magnitude, and
    ``g.building`` declares the same levels and grid lines)
    and writes the model archive ``<study>-k<k>.h5``;
@@ -400,8 +401,8 @@ def converge(
         above the budget can stay above it (warned). When every element is
         at ``r_max`` already, the mesh is kept and not rescaled.
     load_rtol
-        INV-2's bound on how far a load's total force (and moment) may move
-        from iteration 0's, relative to iteration 0's gross magnitude
+        INV-2's bound on how far a load's total force (and the sum of its
+        nodal moments) may move from iteration 0's, relative to iteration 0's gross magnitude
         ``sum |f_i|`` (never the net total, which a pressure on a closed
         surface makes about zero); required, in ``(0, 1)``.
         It is a **discretisation bound**, not a coincidence tolerance: a
@@ -421,8 +422,20 @@ def converge(
         ``tolerance`` included, compared exactly. An entity is its gmsh
         ``(dim, tag)``: geometry that changes under an unchanged tag (a face
         that grows between two builds) is not detected, except through a
-        load's or a mass's total. A load whose net total is zero (a pressure
-        on a closed surface) hides a changed magnitude in the same way.
+        load's or a mass's total. A load whose net total is zero hides a
+        changed magnitude in the same way: a pressure on a closed surface,
+        and a moment applied to a face or a volume
+        (``force_resultant_center_mass(moment=...)``), which resolves to
+        nodal forces that sum to zero and to no nodal moment. The moment
+        compared is the sum of the nodal moments, not the moment of the
+        nodal forces, so such a moment can triple and pass.
+        A ``g.decouple_node`` must keep its coordinates (a ``point=``, the
+        coordinates it resolves to), and a ``g.decouple_node_set`` its
+        source entities, ``offset`` and ``tie_dofs``. A callable ``offset``
+        is called again on the previous iteration's source coordinates and
+        must return the same offsets there, so it must be a function of the
+        coordinates it is given; a change that shows only at other
+        coordinates is not detected.
         Contact, ``g.embed``, ``g.reinforce`` and ``g.rebar`` declarations
         are refused (``unchecked-declaration``). A mass
         (``g.masses``) is held as a load is, its total mass and its summed

@@ -39,8 +39,8 @@ remeshed, so every load, constraint and label resolves again on each mesh.
   tie, `tied_contact`, `equal_dof`, `bc` and the rest), prescribed
   displacement, nodal load and mass (`g.masses`) must resolve to a non-empty
   set on the same geometric entities as on the previous iteration, and each
-  load's total force and moment, and each mass's total mass and rotary
-  inertia, must stay within `load_rtol` times iteration 0's gross magnitude
+  load's total force and the sum of its nodal moments, and each mass's total
+  mass and rotary inertia, must stay within `load_rtol` times iteration 0's gross magnitude
   (the sum of the nodal force magnitudes, so a pressure on a closed surface,
   whose net is about zero, is held to its own scale) of iteration 0's total
   (INV-2); otherwise `InvariantBroken` names the declaration. A point load
@@ -52,7 +52,14 @@ remeshed, so every load, constraint and label resolves again on each mesh.
   `tolerance` included). An entity is its gmsh `(dim, tag)`: geometry that
   changes under an unchanged tag is not detected, except through a load's or
   a mass's total, and neither is a changed magnitude of a load whose net
-  total is zero. The levels and grid lines of `g.building`
+  total is zero. A moment applied to a face or a volume
+  (`force_resultant_center_mass(moment=...)`) is such a load: it resolves to
+  nodal forces that sum to zero, with no nodal moment, so it can triple and
+  pass. Every `g.decouple_node` must keep its coordinates (a `point=`, the
+  coordinates it resolves to), and every `g.decouple_node_set` its source
+  entities, `offset` and `tie_dofs`. A callable `offset` must return the same
+  offsets on the previous iteration's source coordinates; a change that shows
+  only at other coordinates is not detected. The levels and grid lines of `g.building`
   must stay as they were declared.
   Contact, `g.embed`, `g.reinforce` and `g.rebar` declarations, which INV-2
   cannot check, are refused by name.

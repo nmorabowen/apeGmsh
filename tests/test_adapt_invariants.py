@@ -41,6 +41,7 @@ from apeGmsh.adapt._invariants import (
     STORES,
     Declaration,
     DeclarationCensus,
+    DecoupledNodes,
     census,
     compare,
 )
@@ -200,7 +201,8 @@ def test_inv2_gate_one_interface_and_one_tie_pass(tmp_path, taken) -> None:
     snapped = first[_key("point_closest", "F", "dead")]
     assert snapped.records == 1 and snapped.force == pytest.approx((0.0, 0.0, -5.0))
     assert sorted(e[0] for e in snapped.entities) == ["within", "xyz"]
-    assert counts[0].decoupled == {("", "anchor"): 1}
+    assert counts[0].decoupled == {
+        DecoupledNodes("", "anchor", frozenset(), (5.0, 5.0, 0.0), None): 1}
     assert all(c == counts[0] for c in counts[1:])
 
 
@@ -641,7 +643,7 @@ def test_declared_values_are_copies_compared_by_value(tmp_path) -> None:
 
 
 def test_every_declaration_store_has_an_inv2_policy() -> None:
-    """The census reads, refuses, or counts every store a
+    """The census reads or refuses every store a
     session declares into, and knows every constraint def type; a new store
     or type fails here until it is placed."""
     from apeGmsh.core._declarations import _PROVENANCE_FAMILY
@@ -665,8 +667,8 @@ def test_each_store_keeps_its_inv2_policy() -> None:
         "contact_plane_defs": ("constraints", "refused"),
         "load_defs": ("loads", "checked"),
         "disp_defs": ("displacements", "checked"),
-        "node_defs": ("decoupled_nodes", "counted"),
-        "node_set_defs": ("decoupled_nodes", "counted"),
+        "node_defs": ("decoupled_nodes", "checked"),
+        "node_set_defs": ("decoupled_nodes", "checked"),
         "embed_defs": ("embed", "refused"),
         "reinforce_defs": ("reinforce", "refused"),
         "placements": ("rebar", "refused"),
@@ -750,15 +752,16 @@ def test_explicit_entities_win_over_the_label(session) -> None:
 
 
 def test_a_decoupled_node_side_is_named_by_its_label(session) -> None:
-    """A g.decouple_node label is no geometric entity: the census names it,
-    as the resolver binds that node before any part or label lookup."""
+    """A g.decouple_node label is no geometric entity: the census names it
+    and says where it is, as the resolver binds that node before any part or label lookup."""
     soil, cap = _two_boxes(session)
     session.physical.add(2, [_face(cap, 0, 2.0)], name="cap_end")
     session.decouple_node(coords=(3, 0.5, 0.5), label="anchor")
     session.constraints.kinematic_coupling("anchor", "cap_end", name="K")
     decl = census(session, session.mesh.queries.get_fem_data()).declarations[
         _key("kinematic_coupling", "K")]
-    assert ("master", "decoupled", "anchor") in decl.entities and decl.records == 1
+    assert ("master", "decoupled", "anchor", 3.0, 0.5, 0.5) in decl.entities
+    assert decl.records == 1
 
 
 def test_broker_records_no_declaration_owns_fail_by_name(session) -> None:
@@ -820,6 +823,218 @@ def test_compare_lists_every_change() -> None:
                               entities=frozenset({("master", 2, 2)}))), 3, load_rtol=1e-6)
     assert info.value.k == 3 and len(info.value.changes) == 2
     assert "at iteration 2" in str(info.value)
+
+
+# -- decoupled nodes and node sets (fix round 2) --------------------------------
+#
+# The closed forms: a set on a face of an n-node transfinite grid has n x n
+# nodes, and with tie_dofs as many equal_dof records.
+
+def _outward(p: np.ndarray) -> np.ndarray:
+    """Offsets of 0.1 away from the mean of the squared coordinates: a value
+    that depends on the whole array, so on the mesh."""
+    d = p - (p ** 2).mean(axis=0) + np.array([0.0, 0.0, 1.0])
+    return 0.1 * d / np.linalg.norm(d, axis=1)[:, None]
+
+
+def _anchored(verb: str, **at: Any):
+    """A coupling whose master is a g.decouple_node placed by ``at``."""
+    ((field, (first, then)),) = at.items()
+
+    def declare(g: Any, k: int) -> None:
+        for x in (2.0, 9.0):
+            g.model.geometry.add_point(x, 5.0, 5.0, label=f"p{x:.0f}")
+        g.decouple_node(label="anchor", **{field: then if k else first})
+        getattr(g.constraints, verb)("anchor", "cap_side", name="C")
+    return declare
+
+
+def _node_set(source: Any = ("base", "base"), **values: Any):
+    """A labelled node set on ``source[k]``; each value is a (k = 0, after) pair."""
+    def declare(g: Any, k: int) -> None:
+        g.decouple_node_set(source[k > 0], label="gnd",
+                            **{f: pair[k > 0] for f, pair in values.items()})
+    return declare
+
+
+@pytest.mark.parametrize("verb, kind", [("kinematic_coupling", "kinematic_coupling"),
+                                        ("distributing_coupling", "distributing")])
+@pytest.mark.parametrize("at", [{"coords": ((2, 5, 5), (9, 5, 5))},
+                                {"point": ("p2", "p9")}], ids=["coords", "point"])
+def test_a_coupling_moved_to_another_decoupled_master_breaks_inv2(
+        tmp_path, verb, kind, at) -> None:
+    """The reviewer's reproducer: g.decouple_node is the other way to give a
+    coupling its reference node, so moving it is moving the constraint. Both
+    are named, with both places."""
+    with pytest.raises(InvariantBroken) as info:
+        drive(tmp_path, kinds_build(_anchored(verb, **at)), max_iter=2, study="kinds")
+    side, node = info.value.changes
+    assert side == (
+        f"{kind} 'C': resolves on different entities than at iteration 0: "
+        f"lost ('master', 'decoupled', 'anchor', 2.0, 5.0, 5.0); "
+        f"gained ('master', 'decoupled', 'anchor', 9.0, 5.0, 5.0)")
+    assert node == ("g.decouple_node labelled 'anchor': lost coords=(2.0, 5.0, 5.0); "
+                    "gained coords=(9.0, 5.0, 5.0)")
+
+
+def test_a_point_that_moves_under_its_tag_moves_its_decoupled_node(tmp_path) -> None:
+    def declare(g: Any, k: int) -> None:
+        g.model.geometry.add_point(9.0 if k else 2.0, 5.0, 5.0, label="p")
+        g.decouple_node(point="p", label="anchor")
+    with pytest.raises(InvariantBroken, match=r"'anchor': lost coords=\(2\.0, 5\.0, 5\.0\)"):
+        drive(tmp_path, kinds_build(declare), max_iter=2, study="kinds")
+
+
+SET = "g.decouple_node_set('base') labelled 'gnd': "
+
+
+@pytest.mark.parametrize("declare, named", [
+    (_node_set(offset=((0, 0, 0), (0, 0, -5))),
+     SET + "lost offset=(0.0, 0.0, 0.0), tie_dofs=None on (2, "),
+    (_node_set(tie_dofs=([1, 2, 3], [1])),
+     SET + "lost offset=(0.0, 0.0, 0.0), tie_dofs=(1, 2, 3) on (2, "),
+    (_node_set(tie_dofs=([1, 2, 3], None)),
+     SET + "lost offset=(0.0, 0.0, 0.0), tie_dofs=(1, 2, 3) on (2, "),
+    (_node_set(source=("base", "cap_base")), SET + "1 declared, now 0: lost offset="),
+    (_node_set(offset=(_outward, lambda p: 2 * _outward(p))),
+     SET + "the offset callable returns ("),
+    (_node_set(offset=(_outward, (0, 0, -1))), SET + "lost offset=<callable>, "),
+    (_node_set(offset=(_outward, lambda p: _outward(p) if len(p) == 16 else p[:1])),
+     SET + "the offset callable returns shape (1, 3) on the source coordinates of "
+           "iteration 0, not (9, 3)"),
+    (_node_set(offset=(_outward, lambda p: _outward(p) + np.zeros((16, 3)))),
+     SET + "the offset callable raised ValueError"),
+], ids=["offset", "tie_dofs", "untied", "source", "callable", "callable-to-triple",
+        "callable-shape", "callable-raises"])
+def test_a_decoupled_node_set_that_changes_breaks_inv2(tmp_path, declare, named) -> None:
+    with pytest.raises(InvariantBroken) as info:
+        drive(tmp_path, kinds_build(declare, n=lambda k: 4 if k else 3), max_iter=2,
+              study="kinds")
+    assert info.value.k == 1 and info.value.changes[0].startswith(named), info.value.changes
+
+
+def test_a_node_set_whose_source_name_moves_to_another_face_breaks_inv2(tmp_path) -> None:
+    def declare(g: Any, k: int) -> None:
+        soil = min(t for _, t in gmsh.model.getEntities(3))
+        g.physical.add(2, [_face(soil, 1, 1.0 if k else 0.0)], name="springs")
+        g.decouple_node_set("springs", label="gnd")
+    with pytest.raises(InvariantBroken) as info:
+        drive(tmp_path, kinds_build(declare), max_iter=2, study="kinds")
+    (change,) = info.value.changes
+    assert change.startswith("g.decouple_node_set('springs') labelled 'gnd': lost offset=")
+
+
+def test_an_offset_callable_that_reads_a_changed_variable_breaks_inv2(tmp_path) -> None:
+    """The callable of iteration 0 is never asked again: it would read the
+    variable's new value and agree. Its recorded offsets are compared."""
+    depth = {}
+
+    def declare(g: Any, k: int) -> None:
+        depth["z"] = -5.0 if k else -1.0
+        g.decouple_node_set("base", label="gnd",
+                            offset=lambda p: np.full_like(p, depth["z"]))
+    with pytest.raises(InvariantBroken, match="the offset callable returns"):
+        drive(tmp_path, kinds_build(declare), max_iter=2, study="kinds")
+
+
+@pytest.mark.parametrize("label", ["gnd", None, "C"])
+def test_a_tied_node_set_passes_a_refinement(tmp_path, taken, label) -> None:
+    """The reviewer's reproducer: the equal_dof records of tie_dofs belong to
+    their set, whatever its label, also when an equal_dof constraint has the
+    set's label for a name. That constraint counts its own records only."""
+    def declare(g: Any, k: int) -> None:
+        g.decouple_node_set("base", offset=(0, 0, -0.1), label=label, tie_dofs=[1, 2, 3])
+        g.constraints.equal_dof(*SIDES, dofs=[1, 2, 3], name="C")
+    _, fems = drive(tmp_path, kinds_build(declare, n=lambda k: 4 if k else 3), max_iter=2,
+                    study="kinds")
+    for fem, census_k, n in zip(fems, taken, (3, 4)):
+        assert len(list(fem.nodes.constraints)) == 2 * n * n
+        assert set(census_k.declarations) == {_key("equal_dof", "C")}
+        assert census_k.declarations[_key("equal_dof", "C")].records == n * n
+        ((decl, count),) = census_k.decoupled.items()
+        assert (decl.source, decl.label, decl.at, decl.tie_dofs, count) == (
+            "base", label, (0.0, 0.0, -0.1), (1, 2, 3), 1)
+        assert [dim for dim, _ in decl.entities] == [2]
+
+
+def test_correct_decoupled_declarations_pass_a_refinement(tmp_path) -> None:
+    """A lambda written inside build is a new object on every session, and its
+    offsets may depend on the mesh through the array it gets; unlabelled nodes
+    may come in another order; equal unlabelled sets may repeat."""
+    def declare(g: Any, k: int) -> None:
+        g.decouple_node_set("base", offset=lambda p: _outward(p), label="gnd")
+        g.decouple_node_set("base", offset=lambda p: _outward(p), label="gnd")
+        g.decouple_node_set("cap_base")
+        g.decouple_node_set("cap_base")
+        for x in ((7.0, 8.0, 8.0) if k else (8.0, 7.0, 8.0)):
+            g.decouple_node(coords=(x, 0, 0))
+        g.model.geometry.add_point(2, 5, 5, label="p")
+        g.decouple_node(point="p", label="anchor")
+        g.constraints.kinematic_coupling("anchor", "cap_side", name="C")
+    study, _ = drive(tmp_path, kinds_build(declare, n=lambda k: 4 if k else 3),
+                     max_iter=2, study="kinds")
+    assert len(study.history) == 2
+
+
+def test_an_unlabelled_decoupled_node_that_moves_breaks_inv2(tmp_path) -> None:
+    def declare(g: Any, k: int) -> None:
+        for x in (7.0, 9.0 if k else 8.0):
+            g.decouple_node(coords=(x, 0, 0))
+    with pytest.raises(InvariantBroken) as info:
+        drive(tmp_path, kinds_build(declare), max_iter=2, study="kinds")
+    assert info.value.changes == (
+        "g.decouple_node labelled None: lost coords=(8.0, 0.0, 0.0); "
+        "gained coords=(9.0, 0.0, 0.0)",)
+
+
+def test_a_node_set_names_its_label_before_a_group_of_that_name(session) -> None:
+    """The factory takes a source name as a label first, then as a group."""
+    soil, _ = _two_boxes(session)
+    low, high = _face(soil, 2, 0.0), _face(soil, 2, 1.0)
+    session.labels.add(2, [low], name="springs")
+    session.physical.add(2, [high], name="springs")
+    session.decouple_node_set("springs")
+    fem = session.mesh.queries.get_fem_data()
+    ((decl, _),) = census(session, fem).decoupled.items()
+    assert decl.entities == {(2, low)}
+    xyz = dict(zip((int(t) for t in fem.nodes.ids), fem.nodes.coords))
+    (sdef,) = session.decoupled_nodes.node_set_defs
+    assert {float(xyz[t][2]) for t in sdef.source_ids} == {0.0}
+
+
+@pytest.mark.parametrize("change", ["tie_dofs", "tags"])
+def test_ties_the_broker_does_not_hold_as_declared_are_refused(session, change) -> None:
+    """A set owns an equal_dof record by its two nodes and its dofs, not by
+    its label, and every tie it declares must be in the broker."""
+    soil, _ = _two_boxes(session)
+    session.physical.add(2, [_face(soil, 2, 0.0)], name="base")
+    sdef = session.decouple_node_set("base", label="gnd", tie_dofs=[1, 2, 3])
+    fem = session.mesh.queries.get_fem_data()
+    assert not census(session, fem).declarations
+    sdef.tie_dofs = (1,) if change == "tie_dofs" else sdef.tie_dofs
+    sdef.tags = sdef.tags[::-1] if change == "tags" else sdef.tags
+    with pytest.raises(AdaptRefused) as info:
+        census(session, fem)
+    assert info.value.reason == "decoupled-census"
+    missing = 9 if change == "tie_dofs" else 8  # the middle of 9 pairs keeps its node
+    assert f"but {missing} of the equal_dof record(s)" in str(info.value)
+
+
+def test_a_moment_on_a_face_is_not_seen_by_inv2(tmp_path, taken) -> None:
+    """A documented limit, not a wish: force_resultant_center_mass(moment=...)
+    resolves to nodal forces that sum to zero with no nodal moment, so a
+    moment that triples passes. If this test fails because the moment is now
+    held, remove the limit from converge's docstring and the changelog."""
+    def declare(g: Any, k: int) -> None:
+        g.loads.surface.force_resultant_center_mass(
+            "cap_end", moment=(0, 15.0 if k else 5.0, 0), name="M")
+    _, fems = drive(tmp_path, kinds_build(declare), max_iter=2, study="kinds")
+    for fem, census_k, about_y in zip(fems, taken, (5.0, 15.0)):
+        (load,) = census_k.declarations.values()
+        assert np.allclose(load.force + load.moment, 0.0, atol=1e-9)
+        xyz = dict(zip((int(t) for t in fem.nodes.ids), np.asarray(fem.nodes.coords)))
+        torque = sum(np.cross(xyz[int(r.node_id)], r.force_xyz) for r in fem.nodes.loads)
+        assert torque == pytest.approx((0.0, about_y, 0.0), abs=1e-9)
 
 
 # -- masses (owner ruling, #3211: "Check masses") -------------------------------
