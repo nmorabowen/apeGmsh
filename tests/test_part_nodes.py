@@ -21,7 +21,7 @@ from apeGmsh.mesh.FEMData import FEMData
 from apeGmsh.opensees import apeSees
 from tests.test_target_nodes_constraints import (
     _bound, _cracked_plate, _cracked_solid, _flat, _hexahedra, _merged_plates,
-    _merged_solids, _metis, _own_nodes, _scattered, _side, _slaves_and_warnings)
+    _merged_solids, _metis, _own_nodes, _scattered, _slaves_and_warnings)
 
 PARTITIONS = pytest.mark.parametrize(
     "partition", (None, _metis(1), _metis(2), _metis(6), _scattered(3)),
