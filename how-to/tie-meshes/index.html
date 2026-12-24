@@ -3736,8 +3736,15 @@ tie never silently resolves to nothing.</p>
 <ul>
 <li><strong>Target names, never raw tags.</strong> Both factories take part / PG labels
   so the constraint survives a remesh — don't pass node or entity tags.</li>
-<li><strong><code>tie</code> vs <code>equal_dof</code>.</strong> If the meshes share nodes, <code>equal_dof</code> is
-  cheaper and exact. If they don't, <code>equal_dof</code> finds no pairs — use
+<li><strong>A part as slave gives the nodes of its surface.</strong> The nodes inside its
+  solids are not tied. A small <code>tolerance</code> keeps out those of its other faces;
+  a physical group of the joint face says it without a tolerance.</li>
+<li><strong>Sides that share nodes.</strong> After <code>fragment_all()</code> or
+  <code>remove_duplicate_nodes()</code> the mesh joins the two sides itself. Nodes that
+  both sides use are left out with a warning, and the constraint raises if no
+  others are left. Remove it then.</li>
+<li><strong><code>tie</code> vs <code>equal_dof</code>.</strong> If the nodes of the two meshes coincide, <code>equal_dof</code>
+  is cheaper and exact. If they don't, <code>equal_dof</code> finds no pairs — use
   <code>tie</code>. For large or doubly non-matching interfaces, escalate to
   <code>g.constraints.tied_contact</code> (bidirectional projection).</li>
 <li><strong>A tie onto a shell that is not horizontal.</strong> The default penalty element
@@ -3763,7 +3770,9 @@ tie never silently resolves to nothing.</p>
   <code>ops.rigidLink</code> on top double-constrains the interface.</li>
 <li><strong>Tune <code>tolerance</code>.</strong> Too tight and no pairs/projections are found;
   too loose and you couple nodes that shouldn't be. <code>equal_dof</code> defaults
-  to <code>1e-6</code> (geometric match); <code>tie</code> defaults to <code>1.0</code> (projection gap).</li>
+  to <code>1e-6</code> (geometric match); <code>tie</code> and <code>tied_contact</code> default to <code>1.0</code>
+  (projection gap). In a model in metres that reaches through a part 1 m thick:
+  its far face is tied as well.</li>
 </ul>
 <h2 id="see-also">See also<a class="headerlink" href="#see-also" title="Permanent link">&para;</a></h2>
 <ul>

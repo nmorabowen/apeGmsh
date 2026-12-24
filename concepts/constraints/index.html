@@ -3824,20 +3824,32 @@ needs faces or segments, such as <code>tie</code> for its master, always raises.
 <code>g.mesh.editing.remove_duplicate_nodes()</code> two entities that touch both give the
 nodes they share. After <code>g.mesh.editing.crack()</code> a target beside the crack gives
 the nodes of its own side only.</p>
+<p>A part gives the nodes of its own points, curves, surfaces and solids, the same
+as a physical group of them. Other nodes that lie in its bounding box are not
+its own. After <code>fragment_all()</code> two parts that touch share the nodes of the
+joint, and both give them.</p>
+<p>A node is never tied to itself, nor to a face that uses it. If the two sides of
+a constraint share nodes, those are left out with a warning. If nothing is left
+to tie, the constraint raises: the mesh has joined the two sides already. In
+<code>rigid_link</code>, <code>kinematic_coupling</code>, <code>rigid_body</code> and <code>node_to_surface</code> the master
+node may be on the slave face, and is left out without a warning. <code>embedded</code>
+leaves out the nodes of its host, and warns only if no others are left.</p>
 <p>There is one exception: a <strong>curve on the slave side</strong> of <code>contact</code>,
 <code>contact_plane</code> or <code>interface</code>. It leaves out a node that its elements use but
 that Gmsh puts on another entity. With a curve built by hand you can so keep a
 node out of the contact. Gmsh shows some other curves the same way, and as a
-slave they miss a node without a warning:</p>
+slave they miss a node that belongs to them. A warning names the node and the
+curve:</p>
 <ul>
 <li>after <code>remove_duplicate_nodes()</code>, a corner that was merged into the other
   part;</li>
-<li>after <code>crack()</code>, the end where the crack opens;</li>
+<li>after <code>crack()</code>, the tip of the crack for a lip, and for an edge that starts
+  at the mouth, its end there;</li>
 <li>in a mesh that does not record the ends of its curves (a <code>.msh</code> file of
   version 2.2, the STKO import), an end.</li>
 </ul>
-<p><code>partition()</code> can move such a node onto the curve, and then it comes back. If
-it does not, a warning names it.</p>
+<p><code>partition()</code> can move such a node onto the curve, and then it comes back
+without a warning.</p>
 <p>Then the third stage happens without you: the typed <code>apeSees(fem)</code> bridge reads
 those records and <strong>emits the solver commands automatically</strong> — <code>equalDOF</code>,
 <code>rigidLink</code>, <code>rigidDiaphragm</code>, the <code>ASDEmbeddedNodeElement</code> penalty elements,

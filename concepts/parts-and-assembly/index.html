@@ -3791,7 +3791,31 @@ adopt strays with <code>from_model()</code> or <code>register()</code> before fr
 one interface needs stitching, <code>g.parts.fragment_pair("beam_top", "col_1")</code>
 does the same thing between two named instances and leaves the rest alone.</p>
 <p>Fragmenting keeps the parts <em>distinct</em> — separate bodies that share nodes at
-their interfaces, each still addressable by its own label. Sometimes that's
+their interfaces, each still addressable by its own label. A label names the
+nodes of the part's own elements, so the nodes of an interface belong to both
+parts: a support or load on either one acts on them. Nodes of another part that
+only lie in the same bounding box are never included. The mesh has joined the
+parts, so do not tie them as well; a <code>tie</code> or <code>equal_dof</code> between two parts that
+share all the nodes of their joint raises.</p>
+<p>A part follows its shape through the operations of <code>g.model</code> and <code>g.parts</code>:
+booleans, <code>slice()</code>, <code>cut_by_plane()</code>, <code>cut_by_surface()</code>,
+<code>remove_duplicates()</code>, <code>make_conformal()</code> and moves with <code>g.model.transforms</code> or
+<code>g.parts.get(label).edit</code>. After a fuse, the label of each part in it names the
+whole fused body.</p>
+<p>After <code>g.model.queries.remove()</code> a part gives the nodes of what is left of it.
+If you remove a solid and its faces are still in the model, those are the faces:
+the label of an excavated block names the walls of the soil around it. If nothing
+is left, a constraint, support or nodal load on the part raises.</p>
+<p>In two cases, name what you need with a physical group or a label instead:</p>
+<ul>
+<li><strong><code>g.model.io.heal_shapes()</code> and direct calls of <code>gmsh.model.occ</code></strong> do not say
+  what they changed. The part then gives all nodes in the box it had, which can
+  include nodes of other parts, with a <code>PartShapeChangedWarning</code>.</li>
+<li><strong>A part that is a face or an edge of a solid</strong> does not follow it through an
+  operation that cuts or joins that face. A constraint, support or nodal load on
+  the part then raises.</li>
+</ul>
+<p>Sometimes separate bodies are
 wrong: two placed volumes are really one continuous body, and the boundary
 between them is an artifact of how you modeled it. Then you <strong>fuse</strong>:</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="n">g</span><span class="o">.</span><span class="n">parts</span><span class="o">.</span><span class="n">fuse_group</span><span class="p">([</span><span class="s2">"col_1"</span><span class="p">,</span> <span class="s2">"col_2"</span><span class="p">],</span> <span class="n">label</span><span class="o">=</span><span class="s2">"pier"</span><span class="p">)</span>
