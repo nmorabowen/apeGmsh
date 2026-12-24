@@ -9,6 +9,11 @@ the target. Masses do so since #3520. **Results change for these models. Run the
   `g.loads.point.force_closest(within=...)` can now find those nodes.
 - **The same verbs on a mesh that does not record its boundaries**: a `.msh` file of version 2.2 or a mesh from the STKO
   import. On a beam of two lines, 4 of the 7 nodes had the load.
+- **The same verbs on a mesh whose nodes were changed after it was generated**: with
+  `g.mesh.editing.remove_duplicate_nodes()` where nodes were merged, or with `g.mesh.editing.crack()`. Also a mesh with
+  `g.mesh.structured.set_compound(2, ...)`. Nodes that the elements of the target use were left out. A face of one of two
+  merged blocks could have no node at all. On a crack with `open_boundary=`, and on a compound surface, a target can still
+  get some nodes that its own elements do not use, as before. Check the nodes there.
 - **Every load on a raw `(dim, tag)` of a partitioned mesh, and every line, surface and body load on a part.** After
   `g.mesh.partitioning.partition()`, even into one partition, they gave **zero load** without a word. So did a prescribed
   displacement on a raw tag.
@@ -17,12 +22,16 @@ the target. Masses do so since #3520. **Results change for these models. Run the
 - **`g.constraints.bc`** finds its nodes through the same lookup, so a support on a face with embedded geometry now holds
   the embedded nodes too, and one on a partitioned mesh holds all of its nodes.
 
-On any other mesh the records are the same as before, in the same order.
+On a plain mesh where Gmsh lists exactly the nodes of the target's elements, the records are the same as before, in the
+same order.
 
 - `g.loads.line(normal=True)` works on a partitioned mesh, where it could stop with "bounds 2 surfaces". A curve that does
   lie between two surfaces still raises.
+- **A line or surface load on a part that lost curves or faces now raises.** `g.parts.fragment_all(dim=3)` and the booleans
+  of volumes can replace them without telling the part. The load left them out before, or was zero. Name the target with a
+  physical group or a label. Gravity and volume loads on such a part work, on a partitioned mesh too.
 - `fem.nodes.select((dim, tag))` and `fem.elements.select((dim, tag))` gave nothing on a partitioned mesh, and
-  `fem.elements.select("part")` did not find the part.
+  `fem.elements.select("part")` did not find the part, or found only elements of another one.
 - **A target with no mesh nodes or elements to take the load now raises** a `ValueError` that names it, for example a
   gravity load on a volume when only the 2-D mesh was generated. It gave zero load before. If a session with such a load
   ends without a mesh, `g.end()` warns that it did not write the model file.

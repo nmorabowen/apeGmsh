@@ -79,16 +79,23 @@ sets) and raise a `ValueError` on one. See the
 class docstring for the full disambiguation rules.
 
 A load takes the nodes and elements that belong to its target, and the same
-ones after `g.mesh.partitioning.partition()`. The nodes are those of the
-target's own elements, so lines and points embedded in it count too. This
+ones after `g.mesh.partitioning.partition()`. The nodes include all those of
+the target's own elements, so lines and points embedded in it count too. This
 holds for `g.displacements` and for `fem.nodes.select` and
-`fem.elements.select` as well. A part given by its name is different for the
+`fem.elements.select` as well. After `g.mesh.editing.crack()` with
+`open_boundary=`, and on a compound surface, a face can also get nodes that
+its elements do not use: check them there. A part given by its name is different for the
 verbs that need only nodes: they take all mesh nodes in the part's bounding
 box.
 
 A target with no mesh nodes or elements to take the load raises a
 `ValueError` in `get_fem_data`: a volume when only the 2-D mesh was generated,
 for example, or a line load on a surface tag.
+
+A part can lose curves and faces when a boolean replaces them, for example in
+`g.parts.fragment_all(dim=3)`. A line or surface load on that part raises a
+`ValueError`: name the curves or faces with a physical group or a label.
+Gravity and volume loads need only the volumes, which the part keeps.
 
 An entity of the target may have no elements, although the mesh has its
 dimension: it was never meshed, or it was read from a `.msh` file that does not
