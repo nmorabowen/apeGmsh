@@ -281,8 +281,8 @@ one for the 3D part.
 #### Off-host fail-loud
 
 An embedded node that falls outside every host sub-element by more
-than `EmbeddedDef.tolerance` (default `1.0` from the factory; the
-class default is `0.0` for strictly-inside) raises naming the
+than `tolerance` (default `0.0`, strictly inside, on the factory,
+`EmbeddedDef` and `Assembly.embedded` alike) raises naming the
 offending slave node and its barycentric excess. Either fix the
 geometry / mesh so the embed lies inside the host, or widen
 `tolerance=` explicitly if extrapolation is intentional.

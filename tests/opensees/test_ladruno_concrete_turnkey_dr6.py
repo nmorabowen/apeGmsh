@@ -8,8 +8,8 @@ Covers:
    the fork's ``regularize`` floor.
 3. Unit invariance across five explicit unit presets (no magnitude
    inference).
-4. LadrunoConcrete3D always emits ``-Df`` / ``-hardening``, keeps the fork's
-   constructor defaults, and no longer carries flags the pinned fork does
+4. LadrunoConcrete3D always emits ``-Df`` / ``-hardening``, defaults to the
+   fork's parser values, and no longer carries flags the pinned fork does
    not parse.
 5. ``_LadrunoRC.from_fc`` keeps its legacy calibration unless the caller
    opts into ``calibration="mc2010"``.
@@ -208,11 +208,17 @@ def _args(m: LadrunoConcrete3D) -> tuple[object, ...]:
 
 
 def test_raw_defaults_are_the_fork_defaults_and_always_emitted() -> None:
-    # Fork pin, LadrunoConcrete3D.cpp: Df = 1.0, qh0 = 0.3, Hp = 0.5.
+    # Fork pin, LadrunoConcrete3D.cpp: Df = 0.85, qh0 = 0.3, Hp = 0.01.
     m = LadrunoConcrete3D(E=30000.0, nu=0.2, fc=30.0, ft=3.0, Gf=0.13, Gc=32.5)
-    assert (m.Df, m.hardening) == (1.0, (0.3, 0.5))
+    assert (m.Df, m.hardening) == (0.85, (0.3, 0.01))
     a = _args(m)
-    assert a[8:] == ("-Df", 1.0, "-hardening", 0.3, 0.5)
+    assert a[8:] == ("-Df", 0.85, "-hardening", 0.3, 0.01)
+
+
+def test_explicit_df_and_hardening_are_emitted_exactly() -> None:
+    m = LadrunoConcrete3D(E=30000.0, nu=0.2, fc=30.0, ft=3.0, Gf=0.13,
+                          Df=1.0, hardening=(0.3, 0.5))
+    assert _args(m)[8:] == ("-Df", 1.0, "-hardening", 0.3, 0.5)
 
 
 def test_from_fc_emits_the_cdpm2_values_it_reports() -> None:

@@ -12,6 +12,7 @@ surface.  Two silent-wrong defects are locked out here:
   ``perpDirn`` so a non-horizontal diaphragm is not silently emitted
   with a hardcoded ``3``.
 """
+import gmsh
 import numpy as np
 import pytest
 
@@ -106,6 +107,70 @@ def test_embedded_factory_accepts_entity_scoping():
         )
         assert d.host_entities == [(3, 1)]
         assert d.embedded_entities == [(1, 7)]
+
+
+def test_embedded_factory_default_refuses_an_off_host_node():
+    """``g.constraints.embedded`` defaults to the fail-loud ``0.0`` that
+    ``EmbeddedDef`` and ``Assembly.embedded`` use (it was ``1.0``, which
+    accepted a node a full element outside the host). A node on a host
+    face still passes: the gate carries float slack."""
+    from apeGmsh._kernel.defs.constraints import EmbeddedDef
+    from apeGmsh._kernel.resolvers._constraint_resolver import (
+        ConstraintResolver,
+    )
+
+    with apeGmsh(model_name="embed_default", verbose=False) as g:
+        d = g.constraints.embedded("concrete", "rebar")
+    assert d.tolerance == EmbeddedDef(
+        master_label="h", slave_label="e").tolerance == 0.0
+
+    tet = np.array([[1, 2, 3, 4]])
+    coords = np.array([
+        [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.1, 0.1, 0.1],            # 5: inside
+        [1.0 / 3, 1.0 / 3, 1.0 / 3],  # 6: on the slanted face
+        [0.9, 0.9, 0.0],            # 7: outside, excess 0.8
+    ])
+    resolver = ConstraintResolver(np.arange(1, 8), coords)
+    assert len(resolver.resolve_embedded(d, tet, {5, 6})) == 2
+    with pytest.raises(ValueError, match="outside every host"):
+        resolver.resolve_embedded(d, tet, {7})
+
+
+def test_embedded_bar_inside_an_elongated_hex_host_resolves():
+    """Every bar node is inside the 200 x 50 x 50 mm hexes, but for some
+    of them the containing sub-tet is not among the 16 nearest centroids.
+    The weights must interpolate: non-negative, and reproducing the node."""
+    with apeGmsh(model_name="embed_elongated", verbose=False) as g:
+        slab = g.model.geometry.add_box(0, 0, 0, 6.0, 0.3, 0.5)
+        bar = g.model.geometry.add_line(
+            g.model.geometry.add_point(0.05, 0.04, 0.04),
+            g.model.geometry.add_point(5.95, 0.04, 0.04))
+        g.physical.add(3, [slab], name="Slab")
+        g.physical.add(1, [bar], name="Rebar")
+        mesh = gmsh.model.mesh
+        for _, c in gmsh.model.getEntities(1):
+            box = gmsh.model.getBoundingBox(1, c)
+            axis = int(np.argmax(np.subtract(box[3:], box[:3])))
+            mesh.setTransfiniteCurve(
+                c, 60 if c == bar else (31, 7, 11)[axis])
+        for _, s in gmsh.model.getEntities(2):
+            mesh.setTransfiniteSurface(s)
+            mesh.setRecombine(2, s)
+        mesh.setTransfiniteVolume(slab)
+        mesh.generate(3)
+        g.constraints.embedded("Slab", "Rebar")
+        fem = g.mesh.queries.get_fem_data(dim=None)
+
+    xyz = dict(zip(fem.nodes.ids, fem.nodes.coords))
+    recs = [c for c in fem.elements.constraints if c.kind == "embedded"]
+    assert len(recs) == 60
+    for r in recs:
+        assert min(r.weights) >= -1e-6
+        np.testing.assert_allclose(
+            np.dot(r.weights, [xyz[n] for n in r.master_nodes]),
+            xyz[r.slave_node], atol=1e-9)
 
 
 # ---------------------------------------------------------------------
