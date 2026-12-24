@@ -38,6 +38,8 @@ export interface StepValues {
   springs?: SpringStepData | null;
   /** The beams' `hingeSummary`, fetched while the Hinges card is on; null when its read failed */
   hinges?: HingeStepData | null;
+  /** Contract 2 minor >= 4 per-step FE element ACTIVE mask (`1` = active, `0` = deactivated) */
+  elementActive?: { readonly ids: Float64Array; readonly active: Uint8Array } | null;
 }
 
 export { toLinear };
@@ -113,8 +115,11 @@ export function noDataShades(lineMap: Int32Array, triMap: Int32Array, key: strin
   };
 }
 
-// Module scope is per window: app.ts builds one Viewport per renderer process (VR5-e2: one build per key change, test/contour/memoSlots.test.ts).
-let columnMemo: { ids: Float64Array; column: Map<number, number> } | null = null;
+// ADR 0145 D2: each memo of this module is a WeakMap keyed by the object it is computed from (built once per key
+// change, VR5-e2: test/contour/memoSlots.test.ts), never a module slot every viewport and every fresh run shares.
+
+/** The row of each node id, per node-id column. */
+const nodeColumns = new WeakMap<Float64Array, Map<number, number>>();
 
 /**
  * What a set of contour colours shows: the results read (a re-read at the
@@ -145,13 +150,14 @@ export function contourColours(
   }
   const ids = blobs.get(view.nodeIds);
   if (!(ids instanceof Float64Array)) throw new TypeError(`contour: ${view.nodeIds.id} is not f64`);
-  if (!columnMemo || columnMemo.ids !== ids) columnMemo = { ids, column: columnOf(ids) };
+  let column = nodeColumns.get(ids);
+  if (!column) nodeColumns.set(ids, (column = columnOf(ids)));
   const vn = mesh.vertexNodes;
   const lineNodes = blobs.get(vn.line) as Float64Array;
   const triNodes = blobs.get(vn.tri) as Float64Array;
   const clim = { min: view.clim.min, max: view.clim.max };
-  const lineValues = vertexValues(lineNodes, columnMemo.column, rows, view.component.magnitude);
-  const triValues = vertexValues(triNodes, columnMemo.column, rows, view.component.magnitude);
+  const lineValues = vertexValues(lineNodes, column, rows, view.component.magnitude);
+  const triValues = vertexValues(triNodes, column, rows, view.component.magnitude);
   return shades(lineValues, triValues, lineMap, triMap, clim, view.cmap, contourKey(view));
 }
 
@@ -249,8 +255,8 @@ export interface ColumnSpec<W extends { key: string }, A, R extends { key: strin
   failed(key: string, error: string): R;
   /** the store event of one read */
   event(read: R | Loading): Event;
-  /** where the column of the latest answer is kept (the viewport, the caps and the manifest read it) */
-  holder: { current: H | null };
+  /** where the column of the latest answer is kept (the viewport's SceneInputs.held and the manifest read it) */
+  holder: ColumnHolder<H>;
 }
 
 /**
@@ -280,6 +286,11 @@ export class ColumnFeed<W extends { key: string }, A, R extends { key: string },
   /** the column of the latest read that answered, under its key */
   get held(): H | null {
     return this.spec.holder.current;
+  }
+
+  /** where the column is kept: app.ts hands the user-result feed's to the VariantRunner */
+  get holder(): ColumnHolder<H> {
+    return this.spec.holder;
   }
 
   /** Follow the store; returns the unsubscribe. */
@@ -337,11 +348,20 @@ export class ColumnFeed<W extends { key: string }, A, R extends { key: string },
   }
 }
 
-/** A ColumnFeed of one kind: `new Feed(store, fetch)`, a spec of its own per feed, the fetch called with the request alone. */
-function columnFeedOf<W extends { key: string }, A, R extends { key: string }, H, F>(spec: () => ColumnSpec<W, A, R, H>, call: (fetch: F) => (want: W) => Promise<A>) {
+/** Where a feed keeps the column of its latest answer: the feed's own, or one it shares with another feed of its window. */
+interface ColumnHolder<H> {
+  current: H | null;
+}
+
+/**
+ * A ColumnFeed of one kind: `new Feed(store, fetch)`, a spec of its own per feed, the fetch called with the request
+ * alone. `holder` is where it keeps its column: its own unless it is handed one (app.ts hands the user-result feed's
+ * to the VariantRunner, whose compare user result is drawn as any user result).
+ */
+function columnFeedOf<W extends { key: string }, A, R extends { key: string }, H, F>(spec: (holder: ColumnHolder<H>) => ColumnSpec<W, A, R, H>, call: (fetch: F) => (want: W) => Promise<A>) {
   return class extends ColumnFeed<W, A, R, H> {
-    constructor(store: Store, fetch: F) {
-      super(store, spec(), call(fetch));
+    constructor(store: Store, fetch: F, holder: ColumnHolder<H> = { current: null }) {
+      super(store, spec(holder), call(fetch));
     }
   };
 }
@@ -364,7 +384,7 @@ type CombinationWant = NonNullable<ReturnType<typeof combinationRequestOf>> & { 
  * then the value's range and sign, the evaluator's refusal, or what it raised.
  */
 export const CombinationFeed = columnFeedOf(
-  (): ColumnSpec<CombinationWant, Awaited<ReturnType<CombinationFetch>>, CombinationRead, CombinationColumnOf> => ({
+  (holder): ColumnSpec<CombinationWant, Awaited<ReturnType<CombinationFetch>>, CombinationRead, CombinationColumnOf> => ({
     want(s) {
       const want = combinationRequestOf(s);
       if (want === null) return null;
@@ -382,8 +402,7 @@ export const CombinationFeed = columnFeedOf(
     },
     failed: (key, error) => ({ key, status: "failed", error }),
     event: (read) => ({ type: "combinationRead", read }),
-    // One holder per feed: `held` is the feed's own.
-    holder: { current: null },
+    holder,
   }),
   (fetch: CombinationFetch) => (w) => fetch({ path: w.path, table: w.table, name: w.name, quantity: w.quantity, staleness: w.staleness }),
 );
@@ -405,17 +424,11 @@ export interface UserResultColumnOf {
 }
 
 /**
- * The column the user-result feed read last (`UserResultFeed`), read by the
- * viewport, the caps and the manifest, as a step's values stay in the effects:
- * one window, one feed, so one holder (as `differenceHeld`).
+ * Whether the user-result column on hand (`UserResultFeed.held`, which the viewport holds as `SceneInputs.held.userResult`,
+ * as a step's values stay in the effects) is the one the view names.
  */
-export const userResultHeld: { current: UserResultColumnOf | null } = { current: null };
-
-/** Whether the column on hand is the one the view names. */
-export const userResultOnHand = (view: Extract<ContourView, { state: "user" }>): UserResultColumnOf | null => {
-  const held = userResultHeld.current;
-  return held && held.key === view.key && held.read === view.read ? held : null;
-};
+export const userResultOnHand = (view: Extract<ContourView, { state: "user" }>, held: UserResultColumnOf | null): UserResultColumnOf | null =>
+  held && held.key === view.key && held.read === view.read ? held : null;
 
 /**
  * The linear vertex colours of the drawn lines and triangles for the user
@@ -428,10 +441,11 @@ export function userResultColours(
   view: Extract<ContourView, { state: "user" }>,
   mesh: MeshInfo,
   blobs: BlobStore,
+  onHand: UserResultColumnOf | null,
   lineMap: Int32Array,
   triMap: Int32Array,
 ): ContourShades | null {
-  const held = userResultOnHand(view);
+  const held = userResultOnHand(view, onHand);
   if (!held) return null;
   const column = columnOf(held.ids);
   const vn = mesh.vertexNodes;
@@ -450,13 +464,13 @@ export interface UserResultFetch {
 /**
  * VU16: the feed of the user result picked (a ColumnFeed). It reads the column
  * whenever the state asks for one it does not hold (selectors
- * `userResultRequestOf`), keeps the values in `userResultHeld`, and reports
+ * `userResultRequestOf`), keeps the values in its holder (`held`), and reports
  * each read (`userResultRead`): loading, then the column's range, main's
  * refusal (a stale entry is refused there with A6's reason), or what the read
  * raised (a broken door, a malformed answer).
  */
 export const UserResultFeed = columnFeedOf(
-  (): ColumnSpec<NonNullable<ReturnType<typeof userResultRequestOf>>, UserColumnRead, UserResultRead, UserResultColumnOf> => ({
+  (holder): ColumnSpec<NonNullable<ReturnType<typeof userResultRequestOf>>, UserColumnRead, UserResultRead, UserResultColumnOf> => ({
     want: userResultRequestOf,
     waiting: () => null,
     holds: (s, key) => s.userResult?.key === key,
@@ -464,7 +478,7 @@ export const UserResultFeed = columnFeedOf(
     answer: ({ key }, r, read) => userColumnAnswer("user:readResult", key, read, r),
     failed: (key, error) => ({ key, status: "failed", error }),
     event: (read) => ({ type: "userResultRead", read }),
-    holder: userResultHeld,
+    holder,
   }),
   (fetch: UserResultFetch) => (w) => fetch({ path: w.path, name: w.name, component: w.component }),
 );
@@ -505,13 +519,6 @@ export interface DifferenceColumnOf {
 }
 
 /**
- * The difference column the runner read last (`VariantRunner`), read by the
- * viewport, the caps and the manifest, as a step's values stay in the effects:
- * one window, one runner, so one holder.
- */
-export const differenceHeld: { current: DifferenceColumnOf | null } = { current: null };
-
-/**
  * The linear vertex colours of the drawn lines and triangles for the
  * difference on screen: each vertex takes its node's value (by node id), and a
  * node either variant lacks is no data. Null while the column on hand is not
@@ -521,10 +528,10 @@ export function differenceColours(
   view: Extract<ContourView, { state: "difference" }>,
   mesh: MeshInfo,
   blobs: BlobStore,
+  held: DifferenceColumnOf | null,
   lineMap: Int32Array,
   triMap: Int32Array,
 ): ContourShades | null {
-  const held = differenceHeld.current;
   if (!held || held.key !== view.key) return null;
   const column = columnOf(held.ids);
   const vn = mesh.vertexNodes;
@@ -532,6 +539,15 @@ export function differenceColours(
   const lineValues = vertexValues(blobs.get(vn.line) as Float64Array, column, [held.values], false);
   const triValues = vertexValues(blobs.get(vn.tri) as Float64Array, column, [held.values], false);
   return shades(lineValues, triValues, lineMap, triMap, clim, view.cmap, differenceContourKey(view));
+}
+
+/** The column contours' values on hand, as the viewport holds them (`SceneInputs.held`): each feed's latest column. */
+export interface HeldColumns {
+  readonly combination: CombinationColumnOf | null;
+  /** the user-result feed's column (or VU19's compare user result, kept in the same holder) */
+  readonly userResult: UserResultColumnOf | null;
+  /** VU10: the VariantRunner's difference column */
+  readonly difference: DifferenceColumnOf | null;
 }
 
 /** Main's variant doors, as the preload exposes them (main.ts `variants:*`, `compare:*`): a row by index and label, never a path. */
@@ -558,8 +574,8 @@ const COMPARE_DOORS = ["compareModel", "compareUserRead", "compareUserReadResult
  * (`variants:compare`), which reads the row's set into its own slot and never
  * adopts it; closing it empties the slot (`compare:close`). The difference
  * shown is read from main's compare host one step at a time, subtracted from
- * the window's step by node id (state/contour.ts `differenceColumn`), held in
- * `differenceHeld` and reported (`differenceRead`). An answer for a request no
+ * the window's step by node id (state/contour.ts `differenceColumn`), held
+ * (`heldDifference`) and reported (`differenceRead`). An answer for a request no
  * longer wanted is dropped. Each check runs in a microtask, so a dispatch
  * never happens inside another's listeners.
  */
@@ -577,10 +593,16 @@ export class VariantRunner {
   private slotRead: string | null = null;
   /** VU10: the difference shown, a ColumnFeed (VR3-d) */
   private readonly difference: ColumnFeed<DifferenceWant, Awaited<ReturnType<VariantDoor["readCompareStep"]>>, DifferenceRead, DifferenceColumnOf>;
+  /** VU10: the difference column the runner read last (`heldDifference`) */
+  private readonly differenceHolder: ColumnHolder<DifferenceColumnOf> = { current: null };
   /** VU19: the compare user result shown, a ColumnFeed (VR3-d) */
   private readonly shown: ColumnFeed<CompareUserWant, Awaited<ReturnType<VariantDoor["compareUserReadResult"]>>, UserResultRead, UserResultColumnOf>;
 
-  constructor(store: Store, blobs: BlobStore, door: VariantDoor, windowStep: () => StepValues | null) {
+  /**
+   * `userResult` is where the compare user result is kept: the user-result feed's holder (app.ts), so the viewport
+   * draws it as any user result. Required: a holder of the runner's own would keep a column nothing draws.
+   */
+  constructor(store: Store, blobs: BlobStore, door: VariantDoor, windowStep: () => StepValues | null, userResult: ColumnHolder<UserResultColumnOf>) {
     // Fail closed: a door without the compare doors is a broken build, never a compare set with no user file.
     const missing = COMPARE_DOORS.filter((k) => typeof (door as unknown as Record<string, unknown>)[k] !== "function");
     if (missing.length) throw new Error(`VariantRunner: the variant door has no ${missing.join(", ")} (VU19's compare doors)`);
@@ -589,7 +611,12 @@ export class VariantRunner {
     this.door = door;
     this.windowStep = windowStep;
     this.difference = new ColumnFeed(store, this.differenceSpec(), (w, read) => door.readCompareStep({ stage: w.stageId, step: w.step, seq: read }));
-    this.shown = new ColumnFeed(store, COMPARE_USER, (w) => door.compareUserReadResult({ name: w.name, component: w.component }));
+    this.shown = new ColumnFeed(store, compareUserSpec(userResult), (w) => door.compareUserReadResult({ name: w.name, component: w.component }));
+  }
+
+  /** VU10: the difference column the runner read last, under the key of its read (the viewport holds it as `SceneInputs.held.difference`) */
+  get heldDifference(): DifferenceColumnOf | null {
+    return this.differenceHolder.current;
   }
 
   /** Follow the store; returns the unsubscribe. */
@@ -640,7 +667,7 @@ export class VariantRunner {
     } else if (c === null && (this.slot !== null || this.compareAsked !== null)) {
       this.slot = null;
       this.compareAsked = null;
-      differenceHeld.current = null;
+      this.differenceHolder.current = null;
       running.push(this.door.compareClose().then(() => undefined));
     }
     running.push(...this.compareReads(s));
@@ -698,8 +725,8 @@ export class VariantRunner {
    * the window's own step (the one the effects read for the phase shown) and
    * the compare slot's stage: none until both are here, so an answer still on
    * its way for another step is dropped. Main's compare step is subtracted from
-   * the window's by node id (state/contour.ts `differenceColumn`), held in
-   * `differenceHeld` and reported (`differenceRead`); what cannot be
+   * the window's by node id (state/contour.ts `differenceColumn`), held
+   * (`heldDifference`) and reported (`differenceRead`); what cannot be
    * subtracted is a refusal with the reason.
    */
   private differenceSpec(): ColumnSpec<DifferenceWant, Awaited<ReturnType<VariantDoor["readCompareStep"]>>, DifferenceRead, DifferenceColumnOf> {
@@ -733,7 +760,7 @@ export class VariantRunner {
       },
       failed: (key, reason) => ({ key, status: "refused", reason }),
       event: (read) => ({ type: "differenceRead", read }),
-      holder: differenceHeld,
+      holder: this.differenceHolder,
     };
   }
 }
@@ -756,12 +783,12 @@ type CompareUserWant = NonNullable<ReturnType<typeof compareUserRequestOf>> & { 
 /**
  * VU19: the compare user result shown, read through `compare:userReadResult`
  * whenever the state asks for one it does not hold (selectors
- * `compareUserRequestOf`), kept in `userResultHeld` under its own key (the
+ * `compareUserRequestOf`), kept in the user-result feed's holder under its own key (the
  * viewport draws it as any user result, by node id on the window's mesh,
  * which the selector has checked is the compare set's mesh too), and reported
  * (`compareUserResultRead`). One main read from another slot is refused.
  */
-const COMPARE_USER: ColumnSpec<CompareUserWant, Awaited<ReturnType<VariantDoor["compareUserReadResult"]>>, UserResultRead, UserResultColumnOf> = {
+const compareUserSpec = (holder: ColumnHolder<UserResultColumnOf>): ColumnSpec<CompareUserWant, Awaited<ReturnType<VariantDoor["compareUserReadResult"]>>, UserResultRead, UserResultColumnOf> => ({
   want(s) {
     const want = compareUserRequestOf(s);
     if (want === null) return null;
@@ -780,11 +807,11 @@ const COMPARE_USER: ColumnSpec<CompareUserWant, Awaited<ReturnType<VariantDoor["
   },
   failed: (key, error) => ({ key, status: "failed", error }),
   event: (read) => ({ type: "compareUserResultRead", read }),
-  holder: userResultHeld,
-};
+  holder,
+});
 
-// Module scope is per window (app.ts: one Viewport per renderer process); its two callers, the surfaces and the caps, ask for the same join on each event (VR5-e2, test/contour/memoSlots.test.ts).
-let joinMemo:{ key: string; at: Map<number, { group: number; row: number }> } | null = null;
+/** The element field's join, per declarations: the last join key asked for and its join (its two callers, the surfaces and the caps, ask for the same one on each event). */
+const joins = new WeakMap<State["decls"], { key: string; at: Map<number, { group: number; row: number }> }>();
 
 /**
  * The join of the element field on screen to the model's cells, by FEM id
@@ -793,18 +820,19 @@ let joinMemo:{ key: string; at: Map<number, { group: number; row: number }> } | 
  * cut face colours through the same join.
  */
 export function elementJoinAt(s: State, view: Extract<ContourView, { state: "element" }>, blobs: BlobStore): ReadonlyMap<number, { group: number; row: number }> {
-  if (!joinMemo || joinMemo.key !== view.joinKey) {
-    const j = joinElements(
-      s.decls,
-      view.groups.map((g) => ({ id: g.id, eids: blobs.get(g.eids) as Float64Array })),
-    );
-    if (!j.ok) throw new Error(`element contour: the join ${view.joinKey} is refused (${j.reason}) while the state shows it`);
-    joinMemo = { key: view.joinKey, at: j.at };
-  }
-  return joinMemo.at;
+  const held = joins.get(s.decls);
+  if (held?.key === view.joinKey) return held.at;
+  const j = joinElements(
+    s.decls,
+    view.groups.map((g) => ({ id: g.id, eids: blobs.get(g.eids) as Float64Array })),
+  );
+  if (!j.ok) throw new Error(`element contour: the join ${view.joinKey} is refused (${j.reason}) while the state shows it`);
+  joins.set(s.decls, { key: view.joinKey, at: j.at });
+  return j.at;
 }
-// Module scope is per window: app.ts builds one Viewport per renderer process (VR5-e2: one build per key change, test/contour/memoSlots.test.ts).
-let femMemo: { elements: readonly string[]; decls: unknown; ids: Float64Array } | null = null;
+
+/** Each drawn element's FEM id, per mesh element list, under the declarations it was read from. */
+const femIds = new WeakMap<readonly string[], { decls: State["decls"]; ids: Float64Array }>();
 
 /**
  * The linear vertex colours of the drawn lines and triangles for an element
@@ -826,22 +854,23 @@ export function elementColours(
   if (at?.kind !== "results" || !step || step.stage !== at.stage || step.step !== at.step || !view.stepMeasured) return null;
   if (step.element !== view.component.key || !step.gauss) return null;
   const join = elementJoinAt(s, view, blobs);
-  if (!femMemo || femMemo.elements !== mesh.elements || femMemo.decls !== s.decls) femMemo = { elements: mesh.elements, decls: s.decls, ids: meshFemIds(mesh.elements, s.decls) };
-  if (isNodeTopology(view.topology)) return nodeColours(s, { ...view, topology: view.topology }, mesh, blobs, step.gauss, lineMap, triMap);
+  let fem = femIds.get(mesh.elements);
+  if (fem?.decls !== s.decls) femIds.set(mesh.elements, (fem = { decls: s.decls, ids: meshFemIds(mesh.elements, s.decls) }));
+  if (isNodeTopology(view.topology)) return nodeColours(s, { ...view, topology: view.topology }, mesh, blobs, step.gauss, join, fem.ids, lineMap, triMap);
   const perGroup = view.groups.map((g) => {
     const v = step.gauss![g.id];
     if (!(v instanceof Float64Array)) throw new Error(`element contour: the step data has no ${view.component.key} for group ${g.id}`);
     return gaussCellValues(v, g.nElements, g.nGauss);
   });
-  const values = elementCellValues(femMemo.ids, join, perGroup);
+  const values = elementCellValues(fem.ids, join, perGroup);
   const clim = { min: view.clim.min, max: view.clim.max };
   return shades(cellVertexValues(values, blobs.i32(mesh.lineElement), 2), cellVertexValues(values, blobs.i32(mesh.triElement), 3), lineMap, triMap, clim, view.cmap, elementContourKey(view));
 }
 
 // -- V4c2b: element fields carried to the nodes -------------------------------------
 
-// Module scope is per window: app.ts builds one Viewport per renderer process (VR5-e2: one build per key change, test/contour/memoSlots.test.ts).
-let cornerMemo: { key: string; femIds: Float64Array; line: Int32Array; tri: Int32Array } | null = null;
+/** Each drawn vertex's corner, per element join: the last field, topology and mesh asked for, and the FEM ids it was built on. */
+const corners = new WeakMap<ReadonlyMap<number, { group: number; row: number }>, { key: string; femIds: Float64Array; line: Int32Array; tri: Int32Array }>();
 
 /**
  * The linear vertex colours for a node-located topology (V4c2b): the step's
@@ -856,20 +885,23 @@ function nodeColours(
   mesh: MeshInfo,
   blobs: BlobStore,
   gauss: Record<string, Float64Array>,
+  join: ReadonlyMap<number, { group: number; row: number }>,
+  fem: Float64Array,
   lineMap: Int32Array,
   triMap: Int32Array,
 ): ContourShades {
   const plan = planFor(view, s, blobs);
   const key = `${view.joinKey}|${view.topology}|${mesh.triElement.id}`;
-  if (!cornerMemo || cornerMemo.key !== key || cornerMemo.femIds !== femMemo!.ids) {
-    const fem = femMemo!.ids;
+  let corner = corners.get(join);
+  if (corner?.key !== key || corner.femIds !== fem) {
     const vn = mesh.vertexNodes;
-    cornerMemo = {
+    corner = {
       key,
       femIds: fem,
-      line: vertexCorners(plan, joinMemo!.at, fem, blobs.i32(mesh.lineElement), blobs.get(vn.line) as Float64Array, 2),
-      tri: vertexCorners(plan, joinMemo!.at, fem, blobs.i32(mesh.triElement), blobs.get(vn.tri) as Float64Array, 3),
+      line: vertexCorners(plan, join, fem, blobs.i32(mesh.lineElement), blobs.get(vn.line) as Float64Array, 2),
+      tri: vertexCorners(plan, join, fem, blobs.i32(mesh.triElement), blobs.get(vn.tri) as Float64Array, 3),
     };
+    corners.set(join, corner);
   }
   const r = applyPlan(
     plan,
@@ -880,5 +912,5 @@ function nodeColours(
     }),
   );
   const clim = { min: view.clim.min, max: view.clim.max };
-  return shades(cornerVertexValues(plan, r, cornerMemo.line), cornerVertexValues(plan, r, cornerMemo.tri), lineMap, triMap, clim, view.cmap, elementContourKey(view));
+  return shades(cornerVertexValues(plan, r, corner.line), cornerVertexValues(plan, r, corner.tri), lineMap, triMap, clim, view.cmap, elementContourKey(view));
 }

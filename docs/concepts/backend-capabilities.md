@@ -14,13 +14,16 @@ The short version:
 | **1** | stock `openseespy` | In-process solving: `ops.run()`, `ops.analyze()`, `ops.eigen()`, recording a run with `emit_default` |
 | **2** | the **Ladruno fork** build | The primitives listed under [The fork-only surface](#the-fork-only-surface) |
 
-!!! tip "Deck emission is never gated"
+!!! tip "You can write a deck without the backend it needs"
 
-    `ops.tcl(...)` and `ops.py(...)` write a runnable deck for **every**
-    primitive on **every** build, fork-only ones included. You can model
-    and emit on a laptop with stock openseespy — or with no OpenSees at
-    all — and run the deck on a machine that has the fork. Only the
-    *in-process* run (`ops.run()` / `ops.analyze()`) is gated.
+    `ops.tcl(...)` and `ops.py(...)` write the deck for every primitive,
+    fork-only ones included, whatever build you have installed. You can
+    model and emit on a laptop with stock openseespy — or with no OpenSees
+    at all — and run the deck on a machine that has the fork. The one
+    exception is a deck you pin to stock with
+    `OpenSeesTarget(mode="stock")`: a type that stock accepts and gets
+    wrong is refused before the file is written. See
+    [Decks](#decks).
 
 ## Which build am I on?
 
@@ -107,13 +110,44 @@ an error. The gates convert that into a refusal.
 A few stock behaviours are refused for the same reason even though nothing
 in them is fork-only. See [Stock engine defects](#stock-engine-defects).
 
+### Decks
+
+A deck runs where apeGmsh cannot see it, so it carries its own check. When
+the model has a type that stock accepts and gets wrong — a fork-only
+integrator, or `TenNodeTetrahedron` — the deck starts by asking the running
+binary for `ladrunoBuild`. On stock it stops there with the message the
+in-process run raises, before it builds anything. A streamed Tcl deck
+(`stream=True`) checks for a fork-only integrator just before its line; the
+model is built by then, but nothing is solved with that integrator. A model
+without such a type gets no check.
+
+The two dialects do not end the same way. A stopped `ops.py` deck exits
+with code 1. A stopped `ops.tcl` deck still exits with code **0**, because
+`OpenSees.exe` returns 0 after any Tcl error. In a batch or cluster script,
+look for the message in the log and do not trust the exit code.
+`ops.tcl(..., run=True)` does this for you and raises.
+
+Stock differs by dialect for the integrators too. `openseespy` accepts an
+unknown integrator with only a warning and solves with another one.
+`OpenSees.exe` stops at the line by itself, so there the check only gives
+you the reason sooner.
+
+If you know the deck is for stock, say so with
+`apeSees(fem, opensees=OpenSeesTarget(mode="stock"))`. Then `ops.tcl(...)`
+and `ops.py(...)` raise a `BridgeError` for those types and leave no file.
+A deck rebuilt from `model.h5` with `OpenSeesModel.from_h5(...).build(...)`
+follows the same rules, because the archive keeps the pinned mode.
+
+Every other fork-only type is left to the engine: stock stops at its line
+with an error of its own.
+
 ## The fork-only surface
 
 ### Elements
 
 <!-- capability-map:elements -->
-`BezierTet10`, `BezierTri6`, `LadrunoBrick`, `LadrunoBrick20`,
-`LadrunoCST`, `LadrunoDispBeamColumn`, `LadrunoDistributingCoupling`,
+`BezierTet10`, `BezierTri6`, `LadrunoAEMInterface2D`, `LadrunoBrick`,
+`LadrunoBrick20`, `LadrunoCST`, `LadrunoDispBeamColumn`, `LadrunoDistributingCoupling`,
 `LadrunoEmbeddedNode`, `LadrunoEmbeddedRebar`, `LadrunoForceBeamColumn`,
 `LadrunoIMKBeam`, `LadrunoKinematicCoupling`, `LadrunoLST`,
 `LadrunoMembrane`, `LadrunoQuad`, `LadrunoRigidBody`, `LadrunoUP`
@@ -310,6 +344,51 @@ feature: the fork splits them into `material <k> <token>` per Gauss point.
 The bare spelling records nothing, so `ops.recorder.Ladruno` / `MPCO`
 refuse it and name the prefixed form.
 
+### AEM (blocks joined by springs)
+
+`ops.aem.blocks(regions, materials=, supports=, bars=)` turns 2D mesh regions
+into rigid blocks for the Applied Element Method
+([ADR 0146](https://github.com/nmorabowen/apeGmsh/blob/main/architecture/decisions/0146-aem-model-side.md)).
+Each block is a node with its mass, and each face between two blocks is a
+`LadrunoAEMInterface2D` element, so loads, recorders and the analysis are the
+usual ones, in Tcl, Python and in process.
+
+```python
+from apeGmsh.mesh.aem import AEMRegion
+from apeGmsh.opensees.aem import Concrete
+
+ops = apeSees(fem, units="N_m_s")
+ops.model(ndm=2, ndf=3)
+wall = ops.aem.blocks(
+    [AEMRegion("Wall", material="concrete", density=2400.0, thickness=0.2)],
+    materials={"concrete": Concrete(E=30e9, G=12.5e9, ft=2.5e6, fc=30e6,
+                                    Gf=100.0, w_sep=2e-3, tau0=3e6, mu=0.7)},
+    supports={"Base": (1, 1, 1)})
+with ops.pattern.Plain(series=ramp) as p:
+    for tag, force in wall.face_loads("Top", (1.0e5, 0.0)):
+        p.load(node=tag, forces=force)
+```
+
+- A deck comes with `<deck stem>.aem.h5`, the block shapes, and every
+  `ladruno` recorder line names it. The bridge needs `units=` for that file.
+- The corners of blocks are not nodes of the model, so a load or a fix on
+  them is refused. Use `face_loads`, `weights`, `on` and `supports=`.
+- Concrete needs a solver that stores the full matrix, such as `UmfPack`. An
+  explicit integrator can use any.
+- `wall.time_step()` is a safe explicit step for the undamped blocks.
+- Finite elements beside blocks are not joined to them yet, and a model with
+  blocks cannot be partitioned or replayed from `model.h5`.
+- Give the material's `G`. The mesher doubles the shear springs wherever blocks
+  form a grid, because blocks in a grid turn when it is sheared, and leaves them in a
+  single row, such as a column one block wide. This needs a Ladruno build with
+  `-gridShear` (nmorabowen/OpenSees#1430); an older one refuses it by name.
+- Use four or more blocks across a member where shear matters. In shear, four are
+  3% too stiff, two are 12% and one is 20%. For one across, use quads, not
+  triangles. Courses of blocks offset by half a block are too stiff along the
+  course, by 25% for square blocks.
+
+Read block and interface results with `results.aem`.
+
 ### MPM (the `mpm` engine)
 
 The fork's Material Point Method engine is driven by `ops.mpm.*`, one
@@ -356,14 +435,16 @@ with `ops.fix`.
 
 Two stock OpenSees behaviours give a converged wrong answer with no warning,
 so the in-process run refuses them on a stock build. Both are fixed on the
-fork; deck emission is unaffected.
+fork.
 
 **`TenNodeTetrahedron` is 6× too soft.** Upstream's element applies the
 tetrahedral 1/6 volume factor twice, so its stiffness, mass, body force and
-reactions are all exactly 6× too small. That holds for every stock release
-through openseespy 3.8.0, and for upstream master as of 2026-09-25. The
-fork fixed it in PR #520. On stock, `ops.element.TenNodeTetrahedron` raises
-in the live run; mesh tet4 (`FourNodeTetrahedron`) or hexahedra instead. A
+reactions are all exactly 6× too small. That holds for releases 3.7.0
+through 3.8.0, openseespy 3.8.0 included. Upstream fixed it on its master
+branch on 2026-10-01, and the fork in PR #520. apeGmsh does not tell stock
+builds apart, so it refuses the element on all of them. On stock, `ops.element.TenNodeTetrahedron` raises
+in the live run, and a deck with it stops on a stock binary (see
+[Decks](#decks)); mesh tet4 (`FourNodeTetrahedron`) or hexahedra instead. A
 fork build without the `ladrunoBuild` stamp (older than 2026-08-10) reads
 as stock, so it is refused the same way; rebuild the fork.
 
@@ -386,13 +467,15 @@ pulls only `gmsh`, `h5py`, `numpy` and `pandas`.
 | Extra | Enables |
 |---|---|
 | `opensees` | Stock `openseespy` — tier 1 |
-| `viewer` | Qt + web viewers (`PySide6`, `pyvista`, `vtk`, `trame`) |
 | `plot` | `matplotlib` / `scipy` plotting helpers |
 | `dxf` | DXF import / export |
-| `animation` | Video export from the results viewer |
 | `mcp` | The Studio MCP server (`python -m apeGmsh.studio.mcp`) |
 | `partition-pymetis` | Weighted mesh partitioning (no Windows wheel) |
-| `all` | `opensees` + `viewer` + `plot` + `dxf` + `mcp` |
+| `all` | `opensees` + `plot` + `dxf` + `mcp` |
+
+No extra installs a viewer. The viewer is apeGmshViewer, a separate
+desktop app (Windows-only for now) that reads the files a run writes; see
+[Open a model or a run in apeGmshViewer](../how-to/view-in-apegmshviewer.md).
 
 `all` covers everything that installs cleanly everywhere, Studio
 included:
@@ -405,20 +488,18 @@ pip install "apeGmsh[all]"
 
 !!! note "What `all` leaves out, and why"
 
-    `animation` (ffmpeg is a large binary payload) and the two
-    `partition-*` extras. `pymetis` has no PyPI Windows wheel — it comes
+    The two `partition-*` extras. `pymetis` has no PyPI Windows wheel — it comes
     from conda-forge — so folding it into `all` would break
     `pip install "apeGmsh[all]"` on Windows; `partition-networkx` is
     inert without `nxmetis`, which installs only from git. Ask for those
     by name when you need them.
 
-    Going the other way, `all` is broad: the Qt and VTK render stack, and
-    through `mcp` a small server stack (`uvicorn`, `starlette`,
-    `pydantic`, `opentelemetry-api`). Narrow it when you do not need all
-    of that:
+    Going the other way, `all` pulls in, through `mcp`, a small server
+    stack (`uvicorn`, `starlette`, `pydantic`, `opentelemetry-api`).
+    Narrow it when you do not need Studio:
 
     ```bash
-    pip install "apeGmsh[viewer,opensees]"
+    pip install "apeGmsh[opensees,plot]"
     ```
 
     Before 2026-08 `all` also omitted `mcp`, installing the Studio package

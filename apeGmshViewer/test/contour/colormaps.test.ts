@@ -16,7 +16,9 @@ import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js
 import { colormapTexture, MAX_TEXTURES, NO_DATA_U, primitiveRamp, rampTexels, RAMP_TEXELS, rampU, setLineRamp, shownAt, TEXTURE_WIDTH } from "../../src/renderer/colormapTexture.ts";
 import { contourColours, toLinear } from "../../src/renderer/contour.ts";
 import { Viewport } from "../../src/renderer/viewport.ts";
-import type { MeshInfo, RampId, State } from "../../src/state/types.ts";
+import { LAYER_SPECS, LayerSet } from "../../src/renderer/layers/registry.ts";
+import { noHeldSources } from "../../src/renderer/sceneInputs.ts";
+import type { RampId, State } from "../../src/state/types.ts";
 import {
   bandOf,
   bandT,
@@ -415,36 +417,31 @@ test("the library is read from this profile's storage at mount", () => {
 const FRAME3D_MODEL = fileURLToPath(new URL("../../fixtures/ladruno_frame3d.h5", import.meta.url));
 const FRAME3D_LADRUNO = fileURLToPath(new URL("../../fixtures/ladruno_frame3d.ladruno", import.meta.url));
 
-/** The viewport's build methods on a minimal receiver (contour.test.ts's `viewportOn`): `rebuild` and `recolour` need no WebGL. */
-interface LineBuild {
-  rebuild(s: State, info: MeshInfo): void;
-  recolour(s: State): void;
-  lines: LineSegments2 | null;
-  drawn: { lineMap: Int32Array; triMap: Int32Array } | null;
-  drawnLineMap: Int32Array | null;
-}
-function viewportOn(h: Awaited<ReturnType<typeof opened>>): LineBuild {
-  const v = Object.create(Viewport.prototype) as Record<string, unknown>;
+/** The viewport's `syncLayers` on a minimal receiver (contour.test.ts's `viewportOn`), over the layers that draw the mesh: no WebGL. */
+function viewportOn(h: Awaited<ReturnType<typeof opened>>) {
+  const v = Object.create(Viewport.prototype) as Record<string, unknown> & { derive(s: State): void; syncLayers(s: State): void };
+  // ADR 0145 S8c: the drawings of the mesh are the registry's layers, synced as Viewport.onScene syncs them.
+  const layers = new LayerSet({ extrudedFrames: LAYER_SPECS.extrudedFrames, lines: LAYER_SPECS.lines, surfaces: LAYER_SPECS.surfaces });
   Object.assign(v, {
     store: h.store,
     blobs: h.blobs,
-    content: new THREE.Group(),
-    highlight: new THREE.Group(),
-    ghost: new THREE.Group(),
-    markers: new THREE.Group(),
-    lineMaterials: [],
-    host: { clientWidth: 800, clientHeight: 600 },
-    activeTheme: "dark",
-    stepSource: () => h.effects.currentStep(),
-    combinationSource: () => null,
-    dispSource: () => null,
-    full: null,
-    drawn: null,
-    contourApplied: null,
-    caps: { setDim: () => {} },
-    requestRender: () => {},
+    layers,
+    gizmoInput: { dragging: false },
+    sliding: false,
+    // The viewport's held sources (SceneInputs.held): the step, no displacement, no combination.
+    sources: { ...noHeldSources(), step: () => h.effects.currentStep() },
   });
-  return v as unknown as LineBuild;
+  // Viewport.onState derives SceneInputs first, on every store event (renderer/sceneInputs.ts).
+  v.derive(h.store.get());
+  h.store.subscribe((s) => v.derive(s));
+  return {
+    sync: () => v.syncLayers(h.store.get()),
+    get lines() { return layers.layers.lines.lines; },
+    get map() { return layers.layers.lines.map; },
+    get frameFaces() { return layers.layers.extrudedFrames.faces; },
+    get triMap() { return layers.layers.extrudedFrames.triMap; },
+    get drawn() { return v["drawn"] as { lineMap: Int32Array; triMap: Int32Array } | null; },
+  };
 }
 
 /** The (start, end) ramp coordinates the lines hold, per segment. */
@@ -483,15 +480,14 @@ async function frameContour() {
     return v.state === "ready" && v.stepMeasured && st?.stage === 0 && st.step === 2;
   }, "the step shown, measured");
   const vp = viewportOn(h);
-  const s = h.store.get();
-  vp.rebuild(s, s.mesh!);
+  vp.sync();
   assert.ok(vp.lines, "the frame's beams are drawn as plain lines");
-  assert.equal(vp.drawnLineMap!.length, vp.drawn!.lineMap.length, "extrusion off: every drawn segment is a plain line");
+  assert.equal(vp.map!.length, vp.drawn!.lineMap.length, "extrusion off: every drawn segment is a plain line");
   return { h, vp, lines: vp.lines };
 }
 
 /** The contour's shades for the drawn lines, computed apart from the viewport: the per-vertex colours the lines drew before, and the ramp coordinates. */
-function shadesOf(h: Awaited<ReturnType<typeof opened>>, vp: LineBuild) {
+function shadesOf(h: Awaited<ReturnType<typeof opened>>, vp: ReturnType<typeof viewportOn>) {
   const s = h.store.get();
   const v = contourView(s);
   assert.ok(v.state === "ready");
@@ -536,7 +532,7 @@ test("#3195: at N levels a beam spanning bands shows hard edges at the band boun
     const buffer = (lines.geometry.getAttribute("instanceRampStart") as THREE.InterleavedBufferAttribute).data;
     const shader = lines.material.vertexShader;
     const recolour = () => {
-      vp.recolour(h.store.get());
+      vp.sync();
       assert.equal(vp.lines, lines, "recoloured in place, never rebuilt");
       assert.equal((lines.geometry.getAttribute("instanceRampStart") as THREE.InterleavedBufferAttribute).data, buffer, "the same buffer");
       assert.equal(lines.material.vertexShader, shader, "patched once");
@@ -618,7 +614,7 @@ test("#3195: a fixed range clamps the lines' values outside it to the ramp's end
     const { min: lo, max: hi } = before.view.clim;
     const [a, b] = [lo! + 0.3 * (hi! - lo!), lo! + 0.6 * (hi! - lo!)];
     h.store.dispatch({ type: "setContourRange", range: "fixed", fixed: { min: a, max: b } });
-    vp.recolour(h.store.get());
+    vp.sync();
     const { view, cc } = shadesOf(h, vp);
     assert.deepEqual([view.clim.min, view.clim.max], [a, b]);
     const u = heldU(lines);
@@ -655,7 +651,7 @@ test("#3195: a line with no data is the no-data grey along all of it, the colour
     const s = h.store.get();
     assert.equal(contourView(s).state, "unavailable", "off the results phases the contour cannot colour");
     const vp = viewportOn(h);
-    vp.rebuild(s, s.mesh!);
+    vp.sync();
     const lines = vp.lines!;
     const u = heldU(lines);
     assert.ok(u.length > 0);
@@ -707,18 +703,51 @@ test("#3195: setLineRamp patches LineMaterial's own shader once, writes in place
   assert.throws(() => setLineRamp(moved, new Float32Array(2), "jet"), /no single "#include <color_fragment>"/);
 });
 
-test("#3195: with some frames extruded, the plain lines take their own segments' (start, end) coordinates, and a segment not drawn is no data", () => {
-  // The viewport's subsetLineU on a bare receiver (it reads only `info.linePositions.shape`).
-  const subset = (Viewport.prototype as unknown as Record<string, (...a: unknown[]) => Float32Array>)["subsetLineU"]!;
-  const info = { linePositions: { shape: [6, 6] } };
-  // Drawn segments 0, 2, 3, 5 (segment d's ends at u = 0.1 d + 0.01, 0.1 d + 0.02); 0 and 3 are extruded.
-  const drawn = Int32Array.from([0, 2, 3, 5]);
-  const lineU = Float32Array.from([0.01, 0.02, 0.11, 0.12, 0.21, 0.22, 0.31, 0.32]);
-  const at = (d: number) => [lineU[2 * d]!, lineU[2 * d + 1]!];
-  // A subset that is not a prefix of the drawn segments: 2 and 5 are drawn indices 1 and 3.
-  assert.deepEqual(Array.from(subset.call({}, info, drawn, Int32Array.from([2, 5]), lineU)), [...at(1), ...at(3)]);
-  // Segment 4 is not drawn: its pair is no data, and its neighbours keep their own pairs.
-  assert.deepEqual(Array.from(subset.call({}, info, drawn, Int32Array.from([5, 4, 2]), lineU)), [...at(3), Math.fround(NO_DATA_U), Math.fround(NO_DATA_U), ...at(1)]);
-  // Every segment plain: the contour's own coordinates, unchanged.
-  assert.equal(subset.call({}, info, drawn, drawn, lineU), lineU);
+test("#3195: with some frames extruded, the plain lines and the frame faces take their own segments' (start, end) coordinates, recoloured in place at the next step", async () => {
+  const fx = (n: string) => fileURLToPath(new URL(`../../fixtures/${n}`, import.meta.url));
+  const h = await opened(fx("deform_2d.h5"), fx("deform_2d.ladruno"));
+  try {
+    const shown = (k: number) => until(() => {
+      const v = contourView(h.store.get());
+      return v.state === "ready" && v.stepMeasured && h.effects.currentStep()?.step === k;
+    }, `step ${k} shown, measured`);
+    const mesh = h.store.get().mesh!, fe = mesh.frameExtrusion!;
+    const segs = h.blobs.i32(fe.triSegments), element = (seg: number) => mesh.elements[h.blobs.i32(mesh.lineElement)[seg]!]!;
+    // This fixture extrudes its last segments: another one marked extruded (it has no solid) and the first one hidden, so
+    // neither the plain segments nor the extruded ones sit where they do in the mesh or in the drawn list.
+    (h.blobs.get(fe.extrudedSegmentMask) as Uint8Array)[2] = 1;
+    for (const e of [{ type: "setPhase", at: { kind: "results", stage: 0, step: 1 } }, { type: "toggleExtrudeFrames", on: true }, { type: "setContourRange", range: "step" }, { type: "setColourBy", by: "contour" }, { type: "setHidden", hidden: true, decls: [element(0)] }] as const) h.store.dispatch(e);
+    await shown(1);
+    const vp = viewportOn(h);
+    vp.sync();
+    const lines = vp.lines!, faces = vp.frameFaces!, all = vp.drawn!.lineMap;
+    assert.ok(lines && faces, "plain lines and extruded frames are both drawn");
+    assert.ok(vp.map!.some((seg, i) => seg !== all[i]) && all[0] !== 0, "an index into the wrong list shows");
+    /** The oracle: the contour's coordinates computed for `map` alone. */
+    const of = (map: Int32Array) => {
+      const s = h.store.get(), view = contourView(s);
+      assert.ok(view.state === "ready");
+      return contourColours(s, view, s.mesh!, h.blobs, h.effects.currentStep(), map, new Int32Array(0))!.lineU;
+    };
+    const lineNodes = h.blobs.get(mesh.vertexNodes.line) as Float64Array, triNodes = h.blobs.get(fe.triNodes) as Float64Array;
+    const check = (what: string) => {
+      assert.deepEqual(heldU(lines), of(vp.map!), `${what}: the lines`);
+      const tris = vp.triMap!, ends = of(Int32Array.from(tris, (t) => segs[t]!));
+      const uv = faces.geometry.getAttribute("uv");
+      assert.equal(uv.count, 3 * tris.length);
+      for (let i = 0; i < uv.count; i++) {
+        const d = Math.floor(i / 3), t = tris[d]!, start = triNodes[3 * t + (i % 3)] === lineNodes[2 * segs[t]!];
+        assert.equal(uv.getX(i), ends[2 * d + (start ? 0 : 1)], `${what}: frame corner ${i}`);
+      }
+      assert.ok(new Set(heldU(lines)).size > 2 && new Set(ends).size > 2, `${what}: different values on both`);
+    };
+    check("step 1");
+    h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 2 } });
+    await shown(2);
+    vp.sync();
+    assert.ok(vp.lines === lines && vp.frameFaces === faces, "recoloured in place, never rebuilt");
+    check("step 2");
+  } finally {
+    h.effects.dispose();
+  }
 });

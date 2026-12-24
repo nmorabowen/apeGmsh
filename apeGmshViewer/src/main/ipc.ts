@@ -18,6 +18,7 @@
 import type { IpcMainEvent, IpcMainInvokeEvent, IpcRendererEvent } from "electron";
 import { SPECTRA_FAMILIES, type CaseRead, type SpectrumTarget } from "../reader/userSpectra.ts";
 import { checkPlan } from "../state/extrapolation.ts";
+import { PARTICLE_PICK_MAX } from "../state/particlePick.ts";
 import { inspectAt } from "./partialWrite.ts";
 import { checkToolRequest } from "./toolBroker.ts";
 import type { UserColumnRead } from "../reader/userFile.ts";
@@ -43,12 +44,18 @@ import type {
 } from "../state/types.ts";
 import type { ToolAnswer } from "../tools/contract.ts";
 import type { MaterialTestAnswer } from "./materialTest.ts";
+import type { SaveBugAnswer } from "./saveBug.ts";
 import type { OpenSet } from "./pairing.ts";
 import type { ModelOpened } from "./loader/protocol.ts";
 import type {
+  AemIndexAnswer,
+  AemModelAnswer,
+  AemOutputAnswer,
   HingeHistoryAnswer,
   ParticleIndexAnswer,
   ParticleOutputAnswer,
+  ParticlePickAnswer,
+  ParticleHistoryAnswer,
   ParticleSetAnswer,
   ResultsOpenAnswer,
   ScanAnswer,
@@ -71,6 +78,8 @@ export interface AppConfig {
   pick: string | null;
   /** V4b, capture mode: the results sibling of the captured model, or null */
   results?: string | null;
+  /** ADR 0143 S0, measure mode: also run the plane-count sweep (`--planes-sweep=1`, harness/planeSweep.ts) */
+  planesSweep?: boolean;
 }
 
 /** `model:open`: the model and its zones (loader/process.ts), or the reader's refusal. */
@@ -94,6 +103,13 @@ export interface ParticleHarnessJob {
   output: number | null;
   /** draw the grid's wire box (capture) */
   grid: boolean;
+  /** Amendment 5 (capture): colour by body (`--colour=body`), the bodies hidden (`--hide=1,2`), the particles picked (`--particles=12,40`) and the history plotted (`--history=FIELD/c`) */
+  byBody: boolean;
+  hidden: number[];
+  picked: number[];
+  history: { field: string; component: number } | null;
+  /** `--relative=1`: the history as the change from each particle's first output */
+  relative: boolean;
   /** when the launcher started the app (Date.now()), for the time to first frame */
   t0: number;
   /** how long the scrub of outputs runs (measure) */
@@ -132,9 +148,14 @@ export interface Invoke {
   "results:step": { req: [req: { kind: "nodal" | "gauss"; step: number }]; res: { values: Float64Array[]; readMs: number } };
   "particles:index": { req: [path: string]; res: ParticleIndexAnswer };
   "particles:readOutput": { req: [req: { path: string; stage: string; output: number; field: string | null; seq: number }]; res: ParticleOutputAnswer };
+  "particles:pick": { req: [req: { path: string; stage: string; output: number; ids: number[] }]; res: ParticlePickAnswer };
+  "particles:history": { req: [req: { path: string; stage: string; ids: number[]; field: string; seq: number }]; res: ParticleHistoryAnswer };
   "particles:set": { req: []; res: ParticleSetAnswer };
   "particles:harness": { req: []; res: ParticleHarnessJob | null };
   "particles:harnessStill": { req: []; res: string };
+  "aem:index": { req: [path: string]; res: AemIndexAnswer };
+  "aem:readModel": { req: [req: { path: string; stage: string }]; res: AemModelAnswer };
+  "aem:readOutput": { req: [req: { path: string; stage: string; output: number; seq: number }]; res: AemOutputAnswer };
   "particles:harnessDone": { req: [result: unknown]; res: void };
   "source:goto": { req: [file: string, line: number]; res: SourceResult };
   "user:read": { req: [req: { path: string; model: string | null; results: string | null }]; res: UserReadIn };
@@ -170,6 +191,8 @@ export interface Invoke {
   "materialTest:run": { req: [job: MaterialTestJob, seq: number]; res: MaterialTestAnswer };
   "materialTest:cancel": { req: []; res: void };
   "materialTest:saveCsv": { req: [text: string, name: string]; res: { ok: true; path: string } | { ok: false; cancelled?: true; error: string } };
+  /** ADR 0145 Amendment 1: "Save this bug", written where main's save dialog says (main/saveBug.ts) */
+  "bug:save": { req: [text: string, name: string]; res: SaveBugAnswer };
   "tool:open": { req: [tool: string]; res: { ok: true } | { ok: false; reason: string } };
 }
 
@@ -268,6 +291,10 @@ type Args<C extends Channel> = (typeof REQUEST_GUARDS)[C] extends { check(args: 
 
 const pass = <A extends unknown[]>(...args: A): { args: A } => ({ args });
 const no = (why: string): { why: string } => ({ why });
+/** A non-negative integer (an output index). */
+const isCount = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0;
+/** A particle pick list: 1 to PARTICLE_PICK_MAX safe integer ids. */
+const particleIds = (v: unknown): v is number[] => Array.isArray(v) && v.length > 0 && v.length <= PARTICLE_PICK_MAX && v.every((x) => Number.isSafeInteger(x));
 /** A request object's fields, to test before trusting: every one `unknown`. */
 type Loose<T> = { [K in keyof T]?: unknown };
 const isString = (x: unknown): x is string => typeof x === "string";
@@ -368,9 +395,46 @@ export const REQUEST_GUARDS = {
     },
     refuse: (why) => ({ ok: false, seq: -1, error: why }),
   },
+  "particles:pick": {
+    check: ([req]) => {
+      const r = req as Loose<Invoke["particles:pick"]["req"][0]> | null;
+      if (!r || typeof r.path !== "string" || typeof r.stage !== "string" || !isCount(r.output) || !particleIds(r.ids)) return no(`particles:pick: malformed request ${shown(req)}`);
+      return pass(r as Invoke["particles:pick"]["req"][0]);
+    },
+    refuse: (why) => ({ ok: false, error: why }),
+  },
+  "particles:history": {
+    check: ([req]) => {
+      const r = req as Loose<Invoke["particles:history"]["req"][0]> | null;
+      if (!r || typeof r.path !== "string" || typeof r.stage !== "string" || typeof r.field !== "string" || typeof r.seq !== "number" || !particleIds(r.ids)) {
+        return no(`particles:history: malformed request ${shown(req)}`);
+      }
+      return pass(r as Invoke["particles:history"]["req"][0]);
+    },
+    refuse: (why) => ({ ok: false, seq: -1, error: why }),
+  },
   "particles:set": { unchecked: "takes no argument" },
   "particles:harness": { unchecked: "takes no argument" },
   "particles:harnessStill": { unchecked: "takes no argument" },
+  "aem:index": { check: ([path]) => onePath("aem:index", path), refuse: (why) => ({ ok: false, error: why }) },
+  "aem:readModel": {
+    check: ([req]) => {
+      const r = req as Loose<Invoke["aem:readModel"]["req"][0]> | null;
+      if (!r || typeof r.path !== "string" || typeof r.stage !== "string") return no(`aem:readModel: malformed request ${shown(req)}`);
+      return pass(r as Invoke["aem:readModel"]["req"][0]);
+    },
+    refuse: (why) => ({ ok: false, error: why }),
+  },
+  "aem:readOutput": {
+    check: ([req]) => {
+      const r = req as Loose<Invoke["aem:readOutput"]["req"][0]> | null;
+      if (!r || typeof r.path !== "string" || typeof r.stage !== "string" || typeof r.output !== "number" || typeof r.seq !== "number") {
+        return no(`aem:readOutput: malformed request ${shown(req)}`);
+      }
+      return pass(r as Invoke["aem:readOutput"]["req"][0]);
+    },
+    refuse: (why) => ({ ok: false, seq: -1, error: why }),
+  },
   "particles:harnessDone": { unchecked: "checked by its handler in main/modes/measure.ts (a follow-up moves it here)" },
   "source:goto": { unchecked: "checked by main/source.ts goToSource, which answers its own refusal" },
   "user:read": {
@@ -473,6 +537,7 @@ export const REQUEST_GUARDS = {
   },
   "materialTest:cancel": { unchecked: "takes no argument" },
   "materialTest:saveCsv": { unchecked: "checked by main/materialTest.ts saveCsv before any dialog opens" },
+  "bug:save": { unchecked: "checked by main/saveBug.ts saveBug before any dialog opens" },
   "tool:open": { unchecked: "checked by main/toolWindows.ts ToolWindows.openTool, which answers its own refusal" },
   "tool:request": {
     check: ([q, seq, tile]) => {
@@ -597,11 +662,17 @@ export interface PreloadApi {
   combinationsSave: Call<"combinations:save">;
   particleIndex: Call<"particles:index">;
   readParticleOutput: Call<"particles:readOutput">;
+  readParticlePick: Call<"particles:pick">;
+  readParticleHistory: Call<"particles:history">;
   particleSet: Call<"particles:set">;
   particleHarness: Call<"particles:harness">;
   particleHarnessStill: Call<"particles:harnessStill">;
+  aemIndex: Call<"aem:index">;
+  readAemModel: Call<"aem:readModel">;
+  readAemOutput: Call<"aem:readOutput">;
   particleHarnessDone: Call<"particles:harnessDone">;
   materialTestRun: Call<"materialTest:run">;
   materialTestCancel: Call<"materialTest:cancel">;
   materialTestSaveCsv: Call<"materialTest:saveCsv">;
+  saveBug: Call<"bug:save">;
 }

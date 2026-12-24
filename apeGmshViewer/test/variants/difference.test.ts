@@ -20,12 +20,14 @@ import { compareStagesOf } from "../../src/main/compareStages.ts";
 import { ResultsHost } from "../../src/main/results.ts";
 import { openModel } from "../../src/reader/node.ts";
 import type { ResultsH5 } from "../../src/reader/results.ts";
-import { differenceHeld, VariantRunner, type VariantDoor } from "../../src/renderer/contour.ts";
+import { VariantRunner, type VariantDoor } from "../../src/renderer/contour.ts";
 import { differenceColumn, MAGNITUDE } from "../../src/state/contour.ts";
 import { contourView, deformOf, differencePlanOf, noticesOf } from "../../src/state/selectors.ts";
 import { reduce } from "../../src/state/reduce.ts";
 import type { CompareIn, State, VariantsIn } from "../../src/state/types.ts";
+import type { SceneInputs } from "../../src/renderer/sceneInputs.ts";
 import { harness, until } from "../contour/harness.ts";
+import { viewportOver, type Opened } from "../contract/headless.ts";
 
 const FIX = (p: string) => fileURLToPath(new URL(`../fixtures/vu10/${p}`, import.meta.url));
 const UNCRACKED = { model: FIX("plate_uncracked.h5"), results: FIX("plate_uncracked.ladruno") };
@@ -79,7 +81,7 @@ async function compared() {
   if (!(await h.effects.open(UNCRACKED.model))) throw new Error("the window model did not load");
   if (!(await h.effects.openResults(UNCRACKED.results))) throw new Error("the window results did not load");
   const { door, asked } = compareDoor();
-  const runner = new VariantRunner(h.store, h.blobs, door, () => h.effects.currentStep());
+  const runner = new VariantRunner(h.store, h.blobs, door, () => h.effects.currentStep(), { current: null });
   const off = runner.start();
   h.store.dispatch({ type: "variantsRead", study: STUDY });
   h.store.dispatch({ type: "setPhase", at: { kind: "results", stage: 0, step: 0 } });
@@ -88,11 +90,11 @@ async function compared() {
   h.store.dispatch({ type: "setContourField", field: "DISPLACEMENT", component: "DISPLACEMENT/Uy" });
   h.store.dispatch({ type: "variantCompare", row: { index: 1, label: "Cracked" } });
   await until(() => h.store.get().variants.compare?.status === "open", "the compare set");
-  return { h, off, asked };
+  return { h, off, asked, runner };
 }
 
 test("the difference is the window variant minus the compare variant, node by node, at the step shown (closed form)", async () => {
-  const { h, off, asked } = await compared();
+  const { h, off, asked, runner } = await compared();
   h.store.dispatch({ type: "setDifference", on: true });
   await until(() => contourView(h.store.get()).state === "difference", "the difference view");
   const v = contourView(h.store.get());
@@ -104,7 +106,7 @@ test("the difference is the window variant minus the compare variant, node by no
   const model = await openModel(UNCRACKED.model);
   const x = new Map<number, number>();
   model.nodeIds.forEach((id, i) => x.set(id, model.nodeCoords[3 * i]!));
-  const held = differenceHeld.current!;
+  const held = runner.heldDifference!;
   assert.equal(held.key, v.key);
   assert.equal(held.ids.length, 15);
   held.ids.forEach((id, i) => {
@@ -116,6 +118,23 @@ test("the difference is the window variant minus the compare variant, node by no
   // The compare step was asked by stage, step and request number only: never a path.
   assert.deepEqual(Object.keys(asked[0] as object).sort(), ["seq", "stage", "step"]);
   off();
+});
+
+test("the viewport carries the runner's difference into SceneInputs.held.difference, wired through setColumnSources as app.ts wires it (#3410 review)", async () => {
+  const { h, off, runner } = await compared();
+  const v = viewportOver(h as unknown as Opened);
+  try {
+    v.viewport.setColumnSources({ combination: () => null, userResult: () => null, difference: () => runner.heldDifference });
+    const held = () => (v.viewport as unknown as { x: SceneInputs }).x.held;
+    h.store.dispatch({ type: "setDifference", on: true });
+    await until(() => contourView(h.store.get()).state === "difference", "the difference view");
+    v.frames.flush();
+    assert.ok(runner.heldDifference !== null, "precondition: the runner holds the difference");
+    assert.equal(held().difference, runner.heldDifference, "the scene is coloured from the difference the runner holds, the one the manifest states");
+  } finally {
+    v.dispose();
+    off();
+  }
 });
 
 test("a difference is never offered as a deformed shape, and the window's own deformed shape returns with it off", async () => {

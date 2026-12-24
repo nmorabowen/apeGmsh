@@ -20,10 +20,12 @@ import { contourLines, mountLegend, rampCss } from "../../src/panels/legend.ts";
 import { colormapTexture, NO_DATA_U, RAMP_TEXELS, shownAt, TEXTURE_WIDTH } from "../../src/renderer/colormapTexture.ts";
 import { contourColours, contourKey, toLinear } from "../../src/renderer/contour.ts";
 import { Viewport } from "../../src/renderer/viewport.ts";
+import { LAYER_SPECS, LayerSet } from "../../src/renderer/layers/registry.ts";
+import { noHeldSources } from "../../src/renderer/sceneInputs.ts";
 import { CMAPS, CMAP_NAMES, climOf, columnOf, fieldsOf, gaussFields, LADRUNO_AXIS_MAP, MAGNITUDE, NO_DATA_RGB, nodalFields, primitiveColours, rampT, sampleCmap, vertexValues } from "../../src/state/contour.ts";
 import { classifyFieldDimension, contourFieldsOf, contourView, noticesOf, resolveFieldUnits } from "../../src/state/selectors.ts";
 import { Store } from "../../src/state/store.ts";
-import type { ContourCmap, ContourScan, MeshInfo, State } from "../../src/state/types.ts";
+import type { ContourCmap, ContourScan, State } from "../../src/state/types.ts";
 import { opened, STAGED, STAGED_RESULTS, tick, until } from "./harness.ts";
 import { tempDir } from "../tmpdir.ts";
 
@@ -845,6 +847,7 @@ const CONTOUR_GOLDEN: Readonly<Record<string, string>> = {
   "ladruno_hinges3d.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy z=Uz]",
   "ladruno_springs3d.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy z=Uz]",
   "ladruno_cracks3d.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy z=Uz]",
+  "office_building.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy z=Uz] REACTION_FORCE[magnitude x=RFx y=RFy z=RFz] ROTATION[x=Rx y=Ry z=Rz] | DISPLACEMENT[magnitude x=Ux y=Uy z=Uz] REACTION_FORCE[magnitude x=RFx y=RFy z=RFz] ROTATION[x=Rx y=Ry z=Rz] | DISPLACEMENT[magnitude x=Ux y=Uy z=Uz] REACTION_FORCE[magnitude x=RFx y=RFy z=RFz] ROTATION[x=Rx y=Ry z=Rz]",
   "ladruno_shells3d.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy z=Uz] ROTATION[x=Rx y=Ry z=Rz]",
   "ladruno_shells3d.noframes.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy z=Uz] ROTATION[x=Rx y=Ry z=Rz]",
   "ladruno_shellparts.part-0.ladruno": "refused: part 0 of ladruno_shellparts",
@@ -891,6 +894,16 @@ const CONTOUR_GOLDEN: Readonly<Record<string, string>> = {
   "particles_pore_pressure_v1m2.ladruno": "-",
   // M2-S8 (#3003): a recorder run of the release build, killed (flags 0x05); MODEL_STAGE[2]'s empty modes group is no mode stage.
   "killed_swmr.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy] | MODES_OF_VIBRATION(U)[magnitude x=Ux y=Uy] | MODES_OF_VIBRATION(U)[magnitude x=Ux y=Uy] | DISPLACEMENT[magnitude x=Ux y=Uy]",
+  // ADR 0142 Slice 2 (#3370): AEM-only minor-3 fork fixtures (no nodal stage to contour).
+  "aem_2d_v1m3.ladruno": "-",
+  "aem_3d_v1m3.ladruno": "-",
+  // ADR 0142 Slice 5 (#3373): Domain-native minor-4 fork fixtures (and Mode-F minor-3 parity twin).
+  "aem_2d_v1m3_parity.ladruno": "-",
+  "aem_2d_v1m4.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy]",
+  "aem_2d_v1m4_synth.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy]",
+  "aem_2d_v1m4_transient.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy]",
+  "aem_3d_v1m4.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy z=Uz]",
+  "mixed_fe_aem_v1m4.ladruno": "DISPLACEMENT[magnitude x=Ux y=Uy]",
 };
 
 /** The repository root, and the directories the golden below scans for `.ladruno` files. */
@@ -904,6 +917,8 @@ const CONTOUR_GOLDEN_DIRS: readonly URL[] = [
   new URL("apeGmshViewer/test/fixtures/compare_render/remeshed/", REPO_ROOT),
   new URL("tests/fixtures/mpm/", REPO_ROOT),
   new URL("tests/fixtures/ladruno_killed/", REPO_ROOT),
+  new URL("tests/fixtures/aem/fork_906e74fd7/", REPO_ROOT),
+  new URL("tests/fixtures/aem/fork_9b0265edc_v1m4/", REPO_ROOT),
 ];
 
 /** `git ls-files '*.ladruno'` at the repo root (sorted, `/`-separated), or the reason git could not answer. */
@@ -970,36 +985,29 @@ test("#2214: every committed .ladruno contours as before (magnitude and axis gro
 
 // -- VF-a (#2939): the surfaces sample the colormap per fragment ------------------------
 
-/** The viewport's mesh-building methods on a minimal receiver: the class needs WebGL to construct, `rebuild` and `recolour` do not. */
-interface ViewportBuild {
-  rebuild(s: State, info: MeshInfo): void;
-  recolour(s: State): void;
-  faces: THREE.Mesh | null;
-  frameFaces: THREE.Mesh | null;
-  drawn: { triMap: Int32Array } | null;
-}
-function viewportOn(h: Awaited<ReturnType<typeof opened>>): ViewportBuild {
-  const v = Object.create(Viewport.prototype) as Record<string, unknown>;
+/** The viewport's `syncLayers` on a minimal receiver, over the layers that draw the mesh: the class needs WebGL to construct, its layers do not. */
+function viewportOn(h: Awaited<ReturnType<typeof opened>>) {
+  const v = Object.create(Viewport.prototype) as Record<string, unknown> & { derive(s: State): void; syncLayers(s: State): void };
+  // ADR 0145 S8c: the drawings of the mesh are the registry's layers, synced as Viewport.onScene syncs them.
+  const layers = new LayerSet({ extrudedFrames: LAYER_SPECS.extrudedFrames, lines: LAYER_SPECS.lines, surfaces: LAYER_SPECS.surfaces });
   Object.assign(v, {
     store: h.store,
     blobs: h.blobs,
-    content: new THREE.Group(),
-    highlight: new THREE.Group(),
-    ghost: new THREE.Group(),
-    markers: new THREE.Group(),
-    lineMaterials: [],
-    host: { clientWidth: 800, clientHeight: 600 },
-    activeTheme: "dark",
-    stepSource: () => h.effects.currentStep(),
-    combinationSource: () => null,
-    dispSource: () => null,
-    full: null,
-    drawn: null,
-    contourApplied: null,
-    caps: { setDim: () => {} },
-    requestRender: () => {},
+    layers,
+    gizmoInput: { dragging: false },
+    sliding: false,
+    // The viewport's held sources (SceneInputs.held): the step, no displacement, no combination.
+    sources: { ...noHeldSources(), step: () => h.effects.currentStep() },
   });
-  return v as unknown as ViewportBuild;
+  // Viewport.onState derives SceneInputs first, on every store event (renderer/sceneInputs.ts).
+  v.derive(h.store.get());
+  h.store.subscribe((s) => v.derive(s));
+  return {
+    sync: () => v.syncLayers(h.store.get()),
+    get faces() { return layers.layers.surfaces.faces; },
+    get frameFaces() { return layers.layers.extrudedFrames.faces; },
+    get drawn() { return v["drawn"] as { triMap: Int32Array } | null; },
+  };
 }
 
 /** Where a texture coordinate sits on the ramp (the inverse of colormapTexture's `rampU` at a texel centre). */
@@ -1050,9 +1058,9 @@ test("VF-a: the viewport's contour faces sample the colormap per fragment at the
       const st = h.effects.currentStep();
       return v.state === "ready" && v.stepMeasured && st?.stage === 2 && st.step === 1;
     }, "the step shown, measured");
-    let s = h.store.get();
+    const s = h.store.get();
     const vp = viewportOn(h);
-    vp.rebuild(s, s.mesh!);
+    vp.sync();
     const faces = vp.faces!;
     assert.ok(faces, "the model has faces");
     fragmentsOnRamp(faces, "jet", "faces");
@@ -1074,8 +1082,7 @@ test("VF-a: the viewport's contour faces sample the colormap per fragment at the
     }
     // A colormap change recolours in place: the same mesh, its texture swapped.
     h.store.dispatch({ type: "setContourCmap", cmap: "viridis" });
-    s = h.store.get();
-    vp.recolour(s);
+    vp.sync();
     assert.equal(vp.faces, faces, "no rebuild");
     fragmentsOnRamp(faces, "viridis", "faces after the colormap change");
   } finally {
@@ -1090,7 +1097,7 @@ test("VF-a: no data on the faces is the no-data texel on every fragment, never a
     const s = h.store.get();
     assert.equal(contourView(s).state, "unavailable", "off the results phases the contour cannot colour");
     const vp = viewportOn(h);
-    vp.rebuild(s, s.mesh!);
+    vp.sync();
     const m = vp.faces!.material as THREE.MeshStandardMaterial;
     const uv = vp.faces!.geometry.getAttribute("uv");
     const grey = NO_DATA_RGB.map(toLinear);
@@ -1117,7 +1124,7 @@ test("VF-a: the frame-extrusion fill samples the colormap per fragment from its 
     const s = h.store.get();
     assert.ok(s.mesh!.frameExtrusion?.hasExtrudableFrames, "the fixture extrudes its frames");
     const vp = viewportOn(h);
-    vp.rebuild(s, s.mesh!);
+    vp.sync();
     assert.ok(vp.frameFaces, "the extruded frames are drawn");
     fragmentsOnRamp(vp.frameFaces, "jet", "frame fill");
     // Every fill coordinate is one of its beams' end coordinates (the contour's line values), never a colour.

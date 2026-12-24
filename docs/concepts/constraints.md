@@ -278,9 +278,10 @@ live gmsh session (declaring one on a `from_h5`/composed session raises), and
 like the fork coupling elements, the deck emits on any build but runs only on
 the fork.
 
-One historical note, since older material mentions it: `g.constraints.mortar()`
-still exists but is a deprecated alias that delegates to
-`contact(formulation="mortar", tie=True)` and warns. Call `contact()` directly.
+One historical note, since older material mentions it: the old
+`mortar()` verb on `g.constraints` has been removed. Call
+`contact(master, slave, formulation="mortar", tie=True, eps_n="auto",
+outward=...)`.
 
 One more lane has no master mesh at all. `g.constraints.contact_plane` puts the
 slave surface against a fixed infinite rigid plane given by a `normal` and a

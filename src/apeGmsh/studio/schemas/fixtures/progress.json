@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "contract_version": "1.8.0",
+  "contract_version": "1.9.0",
   "deck": "out/model.tcl",
   "log": "out/model.log",
   "i": 120,

@@ -9,7 +9,8 @@ import { type State } from "../types.ts";
  * (panels/phase.ts, panels/banner.ts): the scrubber is too wide to sit beside
  * the header without covering it.
  */
-export const scrubberRow = (s: State): boolean => s.phase.axis.some((k) => k.kind === "results");
+export const scrubberRow = (s: State): boolean =>
+  s.phase.axis.some((k) => k.kind === "results") || (s.aem?.status === "ready" && s.aem.stages.length > 0);
 /** The scrubber row's top (the header row is 14 px to about 50 px), and the banner's top below it. */
 export const SCRUBBER_TOP_PX = 58;
 export const BANNER_BELOW_SCRUBBER_PX = 106;

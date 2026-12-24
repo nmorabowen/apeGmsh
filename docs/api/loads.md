@@ -72,7 +72,9 @@ All factory methods accept a flexible positional `target` argument
 plus three explicit keyword overrides (`pg=`, `label=`, `tag=`) that
 pin the lookup source. The auto path tries, in order: raw
 `(dim, tag)` list → mesh selection → label → physical group → part
-label. The first match wins. See the
+label. The first match wins. Line, surface and body loads, and any
+normal magnitude, do not read mesh selections (node sets or element
+sets) and raise a `ValueError` on one. See the
 [`LoadsComposite`][apeGmsh.core.LoadsComposite.LoadsComposite]
 class docstring for the full disambiguation rules.
 

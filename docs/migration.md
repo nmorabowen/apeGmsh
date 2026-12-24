@@ -8,9 +8,8 @@ v1.0 bundles four breaking changes into a single release:
 3. **Mesh API restructure**: `g.mesh.*` methods split into seven focused
    sub-composites (`generation`, `sizing`, `field`, `structured`,
    `editing`, `queries`, `partitioning`).
-4. **OpenSees API restructure**: `g.opensees.*` methods split into five
-   focused sub-composites (`materials`, `elements`, `ingest`,
-   `inspect`, `export`), with `set_model` and `build` staying flat.
+4. **OpenSees bridge**: `g.opensees.*` is gone. The model is declared on
+   `apeSees(fem)`, built from the `FEMData` snapshot.
 
 Plus several smaller cleanups (`g.mass` → `g.masses`, lifecycle aliases,
 legacy deprecation removals).
@@ -20,6 +19,16 @@ migrate in one pass with a single search across the project.
 
 **If you were on v0.3.0 (last `pyGmsh` release)**, apply all sections below.
 **If you were on v0.3.1 (the transitional `apeGmsh` rename)**, skip section 1.
+
+!!! warning "The viewers this guide names are gone"
+    This guide records the v1.0 move, so it still names the Qt viewers of
+    that time: `g.model.viewer()`, `g.mesh.viewer()` as a Qt window,
+    `g.mesh.results_viewer()` and `apeGmsh.viewers.ui.theme`. In December
+    2026 every Qt and PyVista viewer left apeGmsh. `g.model.viewer()` has
+    no replacement, and `g.mesh.viewer()`, `fem.viewer()` and
+    `results.viewer()` now open apeGmshViewer, a separate desktop app; see
+    [Open a model or a run in apeGmshViewer](how-to/view-in-apegmshviewer.md).
+    Drop the `viewers.ui.theme` import.
 
 ---
 
@@ -32,8 +41,7 @@ migrate in one pass with a single search across the project.
 -from pyGmsh import Part, PartsRegistry, Instance
 +from apeGmsh import Part, PartsRegistry, Instance
 
--from pyGmsh.viewers.ui.theme import STYLESHEET
-+from apeGmsh.viewers.ui.theme import STYLESHEET
+-from pyGmsh.viewers.ui.theme import STYLESHEET   # no replacement: delete it
 
 -g = pyGmsh(model_name="bridge")
 +g = apeGmsh(model_name="bridge")
@@ -44,20 +52,10 @@ The class name stays lowercase to match the package (`from apeGmsh import apeGms
 **Install:** uninstall the old wheel (`pip uninstall pyGmsh`) and install the
 new one (`pip install -e .` from the repo root).
 
-**Companion app rename:** the standalone results viewer was also renamed
-from `pyGmshViewer` → `apeGmshViewer` (directory + package + console
-script).  Update imports and command-line invocations accordingly:
-
-```diff
--from pyGmshViewer import show
-+from apeGmshViewer import show
-
--python -m pyGmshViewer results.vtu
-+python -m apeGmshViewer results.vtu
-
--pygmsh-viewer results.vtu
-+apegmsh-viewer results.vtu
-```
+**Companion app:** the standalone `pyGmshViewer` package and its
+`pygmsh-viewer` script have no Python replacement. apeGmshViewer is now a
+desktop app, not a package to import; delete those imports and commands.
+The script below leaves them as they are.
 
 ---
 
@@ -204,7 +202,6 @@ All 19 methods move: `add_point`, `add_line`, `add_arc`, `add_circle`,
 These methods remain flat on `g.model`:
 
 - `g.model.sync()`
-- `g.model.viewer(fem=...)`
 - `g.model.gui()`
 - `g.model.launch_picker()`
 - `g.model.select(...)` — fluent entity selection (the
@@ -245,7 +242,7 @@ sub-composite.  Pick the right namespace, prefix the method, done.
 +g.mesh.generation.set_algorithm(surf_tag, "frontal_delaunay_quads")
 
 -g.mesh.set_algorithm_by_physical("Flanges", "quads")
-+g.mesh.generation.set_algorithm_by_physical("Flanges", "quads")
++g.mesh.generation.set_algorithm("Flanges", "quads")
 ```
 
 ### Size control (`g.mesh.sizing.*`)
@@ -292,7 +289,7 @@ sub-composite and lives alongside `g.mesh.sizing`.
 +g.mesh.structured.set_transfinite_automatic()
 
 -g.mesh.set_transfinite_by_physical("Web", dim=1, n_nodes=40)
-+g.mesh.structured.set_transfinite_by_physical("Web", dim=1, n_nodes=40)
++g.mesh.structured.set_transfinite_curve("Web", n_nodes=40)
 
 -g.mesh.set_recombine(s)
 +g.mesh.structured.set_recombine(s)
@@ -301,13 +298,13 @@ sub-composite and lives alongside `g.mesh.sizing`.
 +g.mesh.structured.recombine()
 
 -g.mesh.set_recombine_by_physical("Flanges")
-+g.mesh.structured.set_recombine_by_physical("Flanges")
++g.mesh.structured.set_recombine("Flanges")
 
 -g.mesh.set_smoothing(s, 5)
 +g.mesh.structured.set_smoothing(s, 5)
 
 -g.mesh.set_smoothing_by_physical("Web", 5)
-+g.mesh.structured.set_smoothing_by_physical("Web", 5)
++g.mesh.structured.set_smoothing("Web", 5)
 
 -g.mesh.set_compound(2, [s1, s2, s3])
 +g.mesh.structured.set_compound(2, [s1, s2, s3])
@@ -315,6 +312,14 @@ sub-composite and lives alongside `g.mesh.sizing`.
 -g.mesh.remove_constraints()
 +g.mesh.structured.remove_constraints()
 ```
+
+The `*_by_physical` names are gone: each setter takes the physical-group name
+where it takes a tag. For the transfinite one, `dim` picks the setter: 1 is
+`set_transfinite_curve`, 2 is `set_transfinite_surface`, 3 is
+`set_transfinite_volume`. The script below rewrites it when `dim=` is a literal
+right after the group name; rewrite any other form by hand. The setters call
+the group `tag`, not `name`: the script renames a `name=` passed as the first
+argument, and one passed later is renamed by hand.
 
 ### Editing (`g.mesh.editing.*`)
 
@@ -404,11 +409,9 @@ with the old→new maps for both nodes and elements.
 
 ### What stays on `Mesh` directly
 
-Only two entry points remain flat on `g.mesh` — both open interactive
-windows and neither makes sense inside a sub-composite:
+One entry point that opens a window remains flat on `g.mesh`:
 
-- `g.mesh.viewer(**kwargs)`        — open the interactive mesh viewer
-- `g.mesh.results_viewer(...)`     — open the results viewer
+- `g.mesh.viewer(**kwargs)`        — open the mesh in apeGmshViewer
 
 Plus the `FieldHelper` sub-composite which was already in place:
 
@@ -437,160 +440,36 @@ work, because `generate` is on `generation`, not `sizing`.
 
 ---
 
-## 4. OpenSees methods → sub-composites
+## 4. OpenSees: `g.opensees` → `apeSees(fem)`
 
-`OpenSees` is now a thin composition container.  Every declaration
-method moved behind one of five focused sub-composites, and several
-long-winded names were shortened in the process.
-
-Two methods stay flat on `g.opensees` — the lifecycle verbs that
-every workflow calls exactly once or twice:
-
-- `g.opensees.set_model(ndm, ndf)` — unchanged
-- `g.opensees.build()`            — unchanged
-
-### Materials (`g.opensees.materials.*`)
-
-Three material-like registries live here.  Names kept as-is — the
-composite prefix already provides the disambiguation you used to get
-from the `add_*_material` suffix.
-
-```diff
--g.opensees.add_nd_material("Concrete", "ElasticIsotropic", E=30e9, nu=0.2)
-+g.opensees.materials.add_nd_material("Concrete", "ElasticIsotropic", E=30e9, nu=0.2)
-
--g.opensees.add_uni_material("Steel", "Steel01", Fy=250e6, E=200e9, b=0.01)
-+g.opensees.materials.add_uni_material("Steel", "Steel01", Fy=250e6, E=200e9, b=0.01)
-
--g.opensees.add_section("Slab", "ElasticMembranePlateSection",
--                        E=30e9, nu=0.2, h=0.2, rho=2400)
-+g.opensees.materials.add_section("Slab", "ElasticMembranePlateSection",
-+                                  E=30e9, nu=0.2, h=0.2, rho=2400)
-```
-
-### Elements (`g.opensees.elements.*`)
-
-Geometric transformations, element assignments, and single-point
-constraints — everything that attaches to a physical group during
-model declaration.
-
-**Renamed**: `assign_element` → `assign` (the composite name already
-says "elements", so `elements.assign_element` would stutter).
-
-```diff
--g.opensees.add_geom_transf("Cols", "Linear", vecxz=[0, 0, 1])
-+g.opensees.elements.add_geom_transf("Cols", "Linear", vecxz=[0, 0, 1])
-
--g.opensees.assign_element("Body", "FourNodeTetrahedron", material="Concrete")
-+g.opensees.elements.assign("Body", "FourNodeTetrahedron", material="Concrete")
-
--g.opensees.assign_element("Cols", "elasticBeamColumn",
--                           geom_transf="Cols", A=0.04, E=200e9, ...)
-+g.opensees.elements.assign("Cols", "elasticBeamColumn",
-+                           geom_transf="Cols", A=0.04, E=200e9, ...)
-
--g.opensees.fix("Base", dofs=[1, 1, 1])
-+g.opensees.elements.fix("Base", dofs=[1, 1, 1])
-```
-
-### Ingest from FEMData (`g.opensees.ingest.*`)
-
-The two `consume_*_from_fem` methods are renamed — the composite
-name "ingest" already says what they do, and `fem` is the argument,
-so the method names drop everything but the noun.
-
-```diff
--g.opensees.consume_loads_from_fem(fem)
-+g.opensees.ingest.loads(fem)
-
--g.opensees.consume_masses_from_fem(fem)
-+g.opensees.ingest.masses(fem)
-```
-
-### Inspect (`g.opensees.inspect.*`)
-
-Post-build tables and the human-readable summary.  Names unchanged.
-
-```diff
--df = g.opensees.node_table()
-+df = g.opensees.inspect.node_table()
-
--df = g.opensees.element_table()
-+df = g.opensees.inspect.element_table()
-
--print(g.opensees.summary())
-+print(g.opensees.inspect.summary())
-```
-
-### Export (`g.opensees.export.*`)
-
-Script emission.  **Renamed**: `export_tcl` → `tcl`, `export_py` →
-`py` (same reasoning as `elements.assign`).
-
-```diff
--g.opensees.export_tcl("model.tcl")
-+g.opensees.export.tcl("model.tcl")
-
--g.opensees.export_py("model.py")
-+g.opensees.export.py("model.py")
-```
-
-Both return the composite so they still chain:
+`g.opensees` no longer exists. Mesh first, take the `FEMData` snapshot,
+and declare the model on the bridge. The codemod below does not rewrite
+these calls: the shape changes, so move them by hand.
 
 ```python
-g.opensees.export.tcl("model.tcl").py("model.py")
+from apeGmsh.opensees import apeSees
+
+fem = g.mesh.queries.get_fem_data(dim=3)
+ops = apeSees(fem)
 ```
 
-### Full before/after
+| v0.x | Today |
+|---|---|
+| `g.opensees.set_model(ndm=3, ndf=6)` | `ops.model(ndm=3, ndf=6)` |
+| `g.opensees.add_nd_material("Concrete", "ElasticIsotropic", ...)` | `concrete = ops.nDMaterial.ElasticIsotropic(E=30e9, nu=0.2)` |
+| `g.opensees.add_uni_material("Steel", "Steel01", ...)` | `ops.uniaxialMaterial.Steel01(fy=250e6, E=200e9, b=0.01)` |
+| `g.opensees.add_section("Slab", "ElasticMembranePlateSection", ...)` | `ops.section.ElasticMembranePlateSection(E=30e9, nu=0.2, h=0.2, rho=2400)` |
+| `g.opensees.add_geom_transf("Cols", "Linear", vecxz=...)` | `transf = ops.geomTransf.Linear(vecxz=(1, 0, 0))` |
+| `g.opensees.assign_element("Body", "FourNodeTetrahedron", ...)` | `ops.element.FourNodeTetrahedron(pg="Body", material=concrete)` |
+| `g.opensees.assign_element("Cols", "elasticBeamColumn", ...)` | `ops.element.elasticBeamColumn(pg="Cols", transf=transf, A=0.04, E=200e9, G=77e9, J=1e-4, Iy=2e-4, Iz=2e-4)` |
+| `g.opensees.fix("Base", dofs=[1, 1, 1])` | `ops.fix(pg="Base", dofs=(1, 1, 1))` |
+| `g.opensees.consume_loads_from_fem(fem)` | `with ops.pattern.Plain(series=ops.timeSeries.Linear()) as p: p.from_model("dead")` |
+| `g.opensees.consume_masses_from_fem(fem)` | `ops.mass_from_model()` |
+| `g.opensees.build()` | `ops.build()` |
+| `g.opensees.export_tcl("model.tcl")` | `ops.tcl("model.tcl")` |
+| `g.opensees.export_py("model.py")` | `ops.py("model.py")` |
 
-```diff
- # Declaration
--g.opensees.set_model(ndm=3, ndf=6)
--g.opensees.add_nd_material("Concrete", "ElasticIsotropic", E=30e9, nu=0.2)
--g.opensees.add_geom_transf("Cols", "Linear", vecxz=[0, 0, 1])
--g.opensees.assign_element("Body", "FourNodeTetrahedron", material="Concrete")
--g.opensees.assign_element("Cols", "elasticBeamColumn", geom_transf="Cols",
--                           A=0.04, E=200e9, G=77e9, Jx=1e-4, Iy=2e-4, Iz=2e-4)
--g.opensees.fix("Base", dofs=[1, 1, 1, 1, 1, 1])
-+g.opensees.set_model(ndm=3, ndf=6)
-+g.opensees.materials.add_nd_material("Concrete", "ElasticIsotropic", E=30e9, nu=0.2)
-+g.opensees.elements.add_geom_transf("Cols", "Linear", vecxz=[0, 0, 1])
-+g.opensees.elements.assign("Body", "FourNodeTetrahedron", material="Concrete")
-+g.opensees.elements.assign("Cols", "elasticBeamColumn", geom_transf="Cols",
-+                           A=0.04, E=200e9, G=77e9, Jx=1e-4, Iy=2e-4, Iz=2e-4)
-+g.opensees.elements.fix("Base", dofs=[1, 1, 1, 1, 1, 1])
-
- # Build + inspect + export
- fem = g.mesh.queries.get_fem_data(dim=3)
--g.opensees.consume_loads_from_fem(fem)
--g.opensees.consume_masses_from_fem(fem)
-+g.opensees.ingest.loads(fem).masses(fem)
- g.opensees.build()
--print(g.opensees.summary())
--g.opensees.export_tcl("model.tcl").export_py("model.py")
-+print(g.opensees.inspect.summary())
-+g.opensees.export.tcl("model.tcl").py("model.py")
-```
-
-### Chaining inside a composite
-
-Like Mesh, every non-query method on an OpenSees sub-composite
-returns `self` (the sub-composite) so chaining works inside one
-namespace at a time:
-
-```python
-(g.opensees.materials
-    .add_nd_material("Concrete", "ElasticIsotropic", E=30e9, nu=0.2)
-    .add_nd_material("Soil", "DruckerPrager", K=80e6, G=60e6, sigmaY=20e3))
-
-(g.opensees.elements
-    .add_geom_transf("Cols", "Linear", vecxz=[0, 0, 1])
-    .assign("Cols", "elasticBeamColumn", geom_transf="Cols", ...)
-    .fix("Base", dofs=[1, 1, 1, 1, 1, 1]))
-```
-
-To chain across composites, break the chain — the cross-composite
-form does not work.
+Loads are opt-in: each load case you want is named in `p.from_model(...)`.
 
 ---
 
@@ -653,8 +532,7 @@ v1.0 deletes them entirely.
 ### Fast/slow viewer split
 
 ```diff
--g.model.viewer_fast()   # always fast now
-+g.model.viewer()
+-g.model.viewer_fast()   # removed; the model viewer is gone too
 
 -g.mesh.viewer_fast()
 +g.mesh.viewer()
@@ -684,11 +562,10 @@ parts. The auto-mapping collapsed this richness.
 -)
 
 +with g.loads.case("Wind"):
-+    g.loads.point("WindwardFace", force_xyz=(1e4, 0, 0))
++    g.loads.point.force("WindwardFace", (1e4, 0, 0))
 
  # Then `fem.nodes.loads` / `fem.elements.loads` are auto-populated by get_fem_data(),
- # and the OpenSees bridge consumes it via consume_loads_from_fem()
- # (auto-called from build_from_fem()).
+ # and the bridge takes a case with p.from_model("Wind") (section 4).
 ```
 
 ### Mesh selection parameter alias
@@ -727,7 +604,7 @@ the only way to select; the old entry points raise `AttributeError` /
 | `fem.nodes.get/get_ids/get_coords`, `fem.elements.get/get_ids/get_coords/resolve` | `fem.nodes.select(...)` / `fem.elements.select(...)` → `MeshSelection`; terminals `.ids` / `.coords` / `.connectivity` / `.groups()` / `.result()` / `.resolve()` |
 | `g.mesh_selection.add_nodes` / `add_elements` (spatial registrars) | `g.mesh_selection.select(...).save_as(name)` (live engine); `g.mesh_selection.add(dim, ids, name=)` / `from_physical(...)` retained for explicit ids. `filter_set` / `sort_set` / `union` / `intersection` / `difference` are **retained**. |
 | `results.<level>.select(...).get(component=)` chain terminal; the chain `.values()` | `results.<level>.select(...).values(component=)` → forwards to the **retained** typed reader `results.<sub>.get(component=, ids=, pg=, label=, selection=)` |
-| package exports of `core._selection.Selection` / `viz.Selection` | the **classes are RETAINED** by architecture (`.result()` payload / viewer pick-result type) — only the exports were dropped; reach them via `g.model.select(...).result()` / `viewer.selection` |
+| package exports of `core._selection.Selection` / `viz.Selection` | `core._selection.Selection` is **RETAINED** by architecture (the `.result()` payload) — only the export was dropped; reach it via `g.model.select(...).result()`. `viz.Selection` was deleted with the Qt viewers in V5 (ADR 0144) |
 
 **Two capability gaps with no v2 successor** (document, do not paper
 over):
@@ -739,9 +616,9 @@ over):
   (`labels=` fnmatch, `kinds=`, `length/area/volume_range=`,
   `predicate=fn`, `exclude_tags=`, `physical=`, `at_point=`) —
   `EntitySelection` has only spatial verbs + set-ops +
-  `to_label/to_physical/to_dataframe`. The retained
-  `viz.Selection.filter()` carries that grammar but is **viewer-pick
-  only**, not a `g.model.select` migration path.
+  `to_label/to_physical/to_dataframe`. `viz.Selection.filter()`
+  carried that grammar on the viewer-pick path only, and was deleted
+  with the Qt viewers in V5 (ADR 0144).
 
 The other behavioural changes you must know about: one breaking box
 default (S2), and a fail-loud end-state on three formerly-silent
@@ -794,8 +671,8 @@ it and are shown for the complete picture.
 ```diff
  # 2. A load bound to a mesh-selection name whose set is missing
  #    (the __ms__ consumer in LoadsComposite — THE CHANGE IN THIS RELEASE)
--g.loads.point("missing_ms_name", force_xyz=(0,0,-1))  # silently bound to 0 nodes
-+g.loads.point("missing_ms_name", force_xyz=(0,0,-1))  # KeyError: the mesh-
+-g.loads.point.force("missing_ms_name", (0,0,-1))  # silently bound to 0 nodes
++g.loads.point.force("missing_ms_name", (0,0,-1))  # KeyError: the mesh-
 +                                                      # selection set is empty/missing
 ```
 
@@ -817,8 +694,12 @@ mesh matches the results file. None of these were valid results
 before — the change only surfaces a bug you already had.
 
 For a mechanical find-replace across your own codebase, this Python
-script handles every transform in this guide — including the Model,
-Mesh, and OpenSees sub-composite splits:
+script handles most of the changes in this guide, including the Model
+and Mesh sub-composite splits. Most of the ones it leaves, such as the
+OpenSees move of section 4, fail with an error. The box default of S2
+(section 6a) does not: an old `g.mesh_selection.filter_set(..., in_box=...)`
+still runs and drops what lies on the upper faces of the box, so add
+`inclusive=True` to it by hand.
 
 ```python
 #!/usr/bin/env python3
@@ -854,7 +735,6 @@ MESH_MAPPING = {
     'generate': 'generation', 'set_order': 'generation',
     'refine': 'generation', 'optimize': 'generation',
     'set_algorithm': 'generation',
-    'set_algorithm_by_physical': 'generation',
     # sizing
     'set_global_size': 'sizing', 'set_size_sources': 'sizing',
     'set_size_global': 'sizing', 'set_size': 'sizing',
@@ -865,11 +745,8 @@ MESH_MAPPING = {
     'set_transfinite_surface': 'structured',
     'set_transfinite_volume': 'structured',
     'set_transfinite_automatic': 'structured',
-    'set_transfinite_by_physical': 'structured',
     'set_recombine': 'structured',
-    'set_recombine_by_physical': 'structured',
     'recombine': 'structured', 'set_smoothing': 'structured',
-    'set_smoothing_by_physical': 'structured',
     'set_compound': 'structured',
     'remove_constraints': 'structured',
     # editing
@@ -888,33 +765,20 @@ MESH_MAPPING = {
     'quality_report': 'queries',
     # partitioning
     'partition': 'partitioning', 'unpartition': 'partitioning',
-    'compute_renumbering': 'partitioning',
-    'renumber_nodes': 'partitioning',
-    'renumber_elements': 'partitioning',
-    'renumber_mesh': 'partitioning',
+    # The renumber calls changed signature: move them to
+    # mesh.partitioning.renumber by hand (section 3).
 }
 
-# --- OpenSees methods → sub-composites ---
-# Value format: (composite, new_method_name_or_None_to_keep)
-OPENSEES_MAPPING = {
-    # materials
-    'add_nd_material':          ('materials', None),
-    'add_uni_material':         ('materials', None),
-    'add_section':              ('materials', None),
-    # elements (assign_element renamed to assign)
-    'add_geom_transf':          ('elements',  None),
-    'assign_element':           ('elements',  'assign'),
-    'fix':                      ('elements',  None),
-    # ingest (consume_*_from_fem renamed)
-    'consume_loads_from_fem':   ('ingest',    'loads'),
-    'consume_masses_from_fem':  ('ingest',    'masses'),
-    # inspect
-    'node_table':               ('inspect',   None),
-    'element_table':            ('inspect',   None),
-    'summary':                  ('inspect',   None),
-    # export (export_tcl → tcl, export_py → py)
-    'export_tcl':               ('export',    'tcl'),
-    'export_py':                ('export',    'py'),
+# --- Removed *_by_physical wrappers → the setter that takes the name ---
+MESH_RENAMES = {
+    'set_algorithm_by_physical': ('generation', 'set_algorithm'),
+    'set_recombine_by_physical': ('structured', 'set_recombine'),
+    'set_smoothing_by_physical': ('structured', 'set_smoothing'),
+}
+TRANSFINITE_BY_DIM = {
+    '1': 'set_transfinite_curve',
+    '2': 'set_transfinite_surface',
+    '3': 'set_transfinite_volume',
 }
 
 def model_sub_for(m):
@@ -932,12 +796,20 @@ pat_mesh = re.compile(
     '|'.join(sorted(MESH_MAPPING, key=len, reverse=True)) +
     r')(?=\()'
 )
-pat_opensees = re.compile(
-    r'(\bopensees)\.(' +
-    '|'.join(sorted(OPENSEES_MAPPING, key=len, reverse=True)) +
-    r')(?=\()'
+pat_rename = re.compile(
+    r'(?<!_)\bmesh\.(?:(?:generation|structured)\.)?(' +
+    '|'.join(MESH_RENAMES) + r')(?=\()'
 )
-
+# The removed wrappers called the group `name`; the setters call it `tag`
+pat_keyword = re.compile(
+    r'(?<!_)(\bmesh\.(?:(?:generation|structured)\.)?'
+    r'set_(?:algorithm|transfinite|recombine|smoothing)_by_physical\(\s*)'
+    r'name(?=\s*=)'
+)
+pat_transfinite = re.compile(
+    r'(?<!_)\bmesh\.(?:structured\.)?set_transfinite_by_physical'
+    r'\(\s*([^,()]+?),\s*dim\s*=\s*([123])(?=\s*[,)])'
+)
 def transform(src):
     def model_repl(m):
         method = m.group(2)
@@ -947,26 +819,26 @@ def transform(src):
     def mesh_repl(m):
         return f'mesh.{MESH_MAPPING[m.group(2)]}.{m.group(2)}'
 
-    def opensees_repl(m):
-        old = m.group(2)
-        comp, new_name = OPENSEES_MAPPING[old]
-        name = new_name if new_name else old
-        return f'opensees.{comp}.{name}'
+    def rename_repl(m):
+        comp, new_name = MESH_RENAMES[m.group(1)]
+        return f'mesh.{comp}.{new_name}'
+
+    def transfinite_repl(m):
+        setter = TRANSFINITE_BY_DIM[m.group(2)]
+        return f'mesh.structured.{setter}({m.group(1)}'
 
     out = pat_model.sub(model_repl, src)
     out = pat_mesh.sub(mesh_repl, out)
-    out = pat_opensees.sub(opensees_repl, out)
-    # pyGmsh → apeGmsh  (the longer viewer name is caught by the
-    # prefix match: `from pyGmshViewer` → `from apeGmshViewer`)
-    out = out.replace('from pyGmsh', 'from apeGmsh')
-    out = out.replace('import pyGmsh', 'import apeGmsh')
+    out = pat_keyword.sub(r'\1tag', out)
+    out = pat_rename.sub(rename_repl, out)
+    out = pat_transfinite.sub(transfinite_repl, out)
+    # pyGmsh → apeGmsh  (\b leaves `pyGmshViewer` alone: it has no successor)
+    out = re.sub(r'\bfrom pyGmsh\b', 'from apeGmsh', out)
+    out = re.sub(r'\bimport pyGmsh\b', 'import apeGmsh', out)
     out = re.sub(r'\bpyGmsh\(', 'apeGmsh(', out)
-    # Viewer-specific names the line above does not catch
-    out = out.replace('-m pyGmshViewer', '-m apeGmshViewer')
-    out = out.replace('pygmsh-viewer', 'apegmsh-viewer')
     # Renames elsewhere in the v1.0 API
     out = re.sub(r'\bg\.mass\.', 'g.masses.', out)
-    out = re.sub(r'\bfem\.mass\b', 'fem.masses', out)
+    out = re.sub(r'\bfem\.mass\b', 'fem.nodes.masses', out)
     # FEMData sub-broker restructure
     out = re.sub(r'\bfem\.node_ids\b', 'fem.nodes.ids', out)
     out = re.sub(r'\bfem\.node_coords\b', 'fem.nodes.coords', out)
@@ -1029,10 +901,7 @@ Save as `migrate_v1.py` and run: `python migrate_v1.py /path/to/your/project`
   `fem.nodes` and `fem.elements` sub-brokers (see Section 8a)
 - `Part` and `PartsRegistry` APIs (only docstring examples were swept)
 - `g.mesh.field.*` — the FieldHelper sub-composite was already in place
-- `g.mesh.viewer()` and `g.mesh.results_viewer()` — the two interactive
-  entry points stay flat on `g.mesh`
-- `g.opensees.set_model()` and `g.opensees.build()` — the two
-  OpenSees lifecycle verbs stay flat
+- `g.mesh.viewer()` — stays flat on `g.mesh`
 > **Selection surface — REMOVED, not unchanged.** Earlier revisions of
 > this guide stated the legacy selection surface
 > (`g.model.selection.*`, `g.model.queries.select(on=/crossing=)`,
@@ -1041,8 +910,9 @@ Save as `migrate_v1.py` and run: `python migrate_v1.py /path/to/your/project`
 > was "purely additive, nothing removed". That is **no longer true**:
 > selection-unification v2 **hard-removed** all of it. See §6a for the
 > full removal, the migration table, and the two capability gaps. The
-> `core._selection.Selection` and `viz.Selection` *classes* are
-> retained by architecture (only their package exports were dropped);
+> `core._selection.Selection` *class* is retained by architecture
+> (only its package export was dropped; `viz.Selection` was deleted in
+> V5);
 > the retained typed reader `results.<sub>.get(component=)` is the
 > successor to the chain `.values()` terminal.
 

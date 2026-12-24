@@ -188,29 +188,25 @@ missing. Print first, query second.
 
 ## Seeing it
 
-The same object drives the viewers. `results.viewer()` opens the
-interactive Qt/VTK viewer. The default is `blocking=None` (auto):
-in-process and blocking from a terminal script, a subprocess
-inside a Jupyter kernel. An
-**explicit** `blocking=True` is still fatal to a Jupyter kernel. In a
-notebook use the kernel-safe web viewer, or let the auto default spawn
-the Qt viewer as a subprocess:
+The picture comes from apeGmshViewer, a separate read-only desktop app
+that opens the files the run wrote. `results.viewer()` hands it this run,
+and returns at once: the window is its own process, so a script or a
+notebook kernel carries on. Because the app reads files rather than this
+object, it sees what the run recorded and what the model declared, which
+is why a recorder you left out is a contour you cannot draw. The viewer
+reads `.ladruno` results with the `<stem>.h5` model beside them, and it is
+Windows-only for now. `results.render(...)` draws a PNG through the same
+app with no window shown.
 
 ```python
-results.show_web()                # kernel-safe web viewer, inline in the notebook
-results.show_web(stage="gravity") # activate a specific stage
-results.viewer(blocking=False)    # Qt viewer in a subprocess; kernel keeps running
-results.serve_web()               # standalone web app at a local URL
+results.viewer()                                   # open the run in apeGmshViewer
+results.render("uy.png", view="deformed", component="displacement_y")
 ```
 
-`show_web()` renders through a `pyvista.trame` backend with a step slider
-and per-layer controls; `serve_web()` serves the same view as a standalone
-page outside Jupyter. Both need the viewer extra
-(`pip install "apeGmsh[viewer]"`). And if you just want to try them with
-nothing solved yet, `Results.demo().show_web()` renders a built-in
-cantilever-pushover sample. The viewers get a fuller treatment in the
-[save-reload-view tutorial](../tutorials/save-reload-view.md) and the
-[viewers API reference](../api/viewers.md).
+[Open a model or a run in apeGmshViewer](../how-to/view-in-apegmshviewer.md)
+lists what a model must declare for each picture, and
+[Render a deformed shape or contour](../how-to/render-a-still.md) covers
+the stills.
 
 That closes the loop the mental model opened: names go in at geometry time,
 survive meshing, drive the solver, and come back out of `Results` — one

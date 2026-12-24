@@ -207,7 +207,7 @@ marks records emitted outside a bridge fan-out (rare; only happens
 in standalone H5Emitter test cases).
 
 **Note:** today the viewer already has CSys overlays through the
-diagram path (`viewers/diagrams/_beam_geometry.py`). This H5
+diagram path (viewers/diagrams/_beam_geometry.py (deleted in V5)). This H5
 read replaces the live-bridge dependency that overlay had — the
 viewer can show vecxz from a frozen H5 even after the bridge is
 gone.
@@ -367,12 +367,12 @@ when a sidecar file is found.
 
 | Concern | Module | Status |
 |---|---|---|
-| Substrate (nodes + elements) | `viewers/scene/fem_scene.py` | Consumes `ViewerData`.  Live path wraps via `ViewerData.from_fem(fem)`; results / fixture path uses `ViewerData.from_h5(path)`. |
+| Substrate (nodes + elements) | viewers/scene/fem_scene.py (deleted in V5) | Consumes `ViewerData`.  Live path wraps via `ViewerData.from_fem(fem)`; results / fixture path uses `ViewerData.from_h5(path)`. |
 | Diagrams | `viewers/diagrams/*.py` (~15 files) | `attach(plotter, view, scene)` — same shape across the hierarchy. |
-| Overlays | `viewers/overlays/constraint_overlay.py` | Consumes `ViewerData`; iterates the read-side row dataclasses (`NodePairRow`, `InterpolationRow`, …) defined in `viewers/data/_records.py`. |
-| UI tabs | `viewers/ui/constraints_tab.py`, `loads_tab.py`, `mass_tab.py` | `view=` constructor kwarg; `set_view(view)` setter. |
-| Mesh viewer (live g.mesh) | `viewers/mesh_viewer.py` | `view=` constructor kwarg; the lazy fallback wraps `g.mesh.queries.get_fem_data()` → `ViewerData.from_fem(...)`. |
-| Director | `viewers/diagrams/_director.py` | `director.view` is the cached `ViewerData`.  The legacy `director.fem` property was retired in Phase 8.7 commit 6. |
+| Overlays | viewers/overlays/constraint_overlay.py (deleted in V5) | Consumes `ViewerData`; iterates the read-side row dataclasses (`NodePairRow`, `InterpolationRow`, …) defined in viewers/data/_records.py (deleted in V5). |
+| UI tabs | viewers/ui/constraints_tab.py (deleted in V5), `loads_tab.py`, `mass_tab.py` | `view=` constructor kwarg; `set_view(view)` setter. |
+| Mesh viewer (live g.mesh) | viewers/mesh_viewer.py (deleted in V5) | `view=` constructor kwarg; the lazy fallback wraps `g.mesh.queries.get_fem_data()` → `ViewerData.from_fem(...)`. |
+| Director | viewers/diagrams/_director.py (deleted in V5) | `director.view` is the cached `ViewerData`.  The legacy `director.fem` property was retired in Phase 8.7 commit 6. |
 | Future model.h5 panels | `viewers/panels/` | Material, Section, TimeSeries, Pattern, Recorder, Analysis panels read from the `/opensees/` zone via `h5_reader.H5Model`. |
 | Sidecar discovery | viewer entry point | Add `.h5` discovery (see "File discovery" above) when implementing the enrichment panels. |
 

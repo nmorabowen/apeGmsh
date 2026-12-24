@@ -9,7 +9,9 @@ apeGmsh package is imported. What it pins:
     ``returns`` is the method's return annotation;
 (c) the K0-5 stage verbs are ``archive`` with scope ``stage`` or ``both``;
 (d) the ``ledger`` rows are exactly the ones listed in
-    ``verbs_ledger.txt``, whose ``N_LEDGER`` may only go down;
+    ``verbs_ledger.txt``, whose ``N_LEDGER`` may only go down, and each
+    line carries a reason and a review date that is not past (a warning
+    starts ``_REVIEW_NOTICE`` before it);
 (e) each emitter defines every Protocol verb, and every other public
     name (method or class attribute) it defines is in ``SIDE_CHANNELS``;
 (f) the ``h5`` column against ``H5Emitter``'s source (K1-2): a
@@ -31,12 +33,19 @@ apeGmsh package is imported. What it pins:
 (a)-(g) read source, not behaviour: an archive body that stores the wrong
 thing is K2's round-trip oracle. (h) is the one check that imports
 apeGmsh, inside its own functions, since the argv exists only at emit.
+
+The other permanent ledger X4-a (#1819) names,
+``tests/opensees/golden/roundtrip_oracle_ledger.txt``, has no rows today
+and may not gain one (``_CEILING = 0`` in ``test_roundtrip_oracle.py``), so
+there is no reason or date to check and nothing here reads it.
 """
 from __future__ import annotations
 
 import ast
 import importlib.util
 import sys
+import warnings
+from datetime import date, timedelta
 from pathlib import Path
 from types import ModuleType
 
@@ -137,9 +146,17 @@ def _assigned_names(cls: ast.ClassDef) -> set[str]:
     return names
 
 
-def _read_ledger(path: Path = _LEDGER_FILE) -> tuple[int, frozenset[str]]:
+#: How long before a row's review date the lock starts to warn, so the
+#: failure the day after the date surprises nobody.
+_REVIEW_NOTICE = timedelta(days=30)
+
+
+def _read_ledger(path: Path = _LEDGER_FILE) -> tuple[int, dict[str, date]]:
+    """``(N_LEDGER, {verb: review date})``. Every row is ``<verb>
+    review-by: <YYYY-MM-DD>  # <reason>``; one without a reason or
+    without a date that parses fails."""
     n_ledger: int | None = None
-    names: list[str] = []
+    rows: dict[str, date] = {}
     for raw in path.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -147,10 +164,35 @@ def _read_ledger(path: Path = _LEDGER_FILE) -> tuple[int, frozenset[str]]:
         if line.startswith("N_LEDGER"):
             n_ledger = int(line.split("=", 1)[1])
             continue
-        names.append(line)
+        head, _, reason = line.partition("#")
+        verb, _, due = (part.strip() for part in head.partition("review-by:"))
+        assert verb.isidentifier(), f"{path.name}: {line!r} does not start with one verb"
+        assert verb not in rows, f"{path.name} repeats {verb}"
+        assert reason.strip(), f"{path.name}: {verb} has no reason (# <reason>)"
+        assert due, f"{path.name}: {verb} has no date (review-by: <YYYY-MM-DD>)"
+        try:
+            rows[verb] = date.fromisoformat(due)
+        except ValueError:
+            pytest.fail(f"{path.name}: {verb} review-by {due!r} is not a YYYY-MM-DD date")
     assert n_ledger is not None, f"{path.name} has no N_LEDGER line"
-    assert len(names) == len(set(names)), f"{path.name} repeats a line"
-    return n_ledger, frozenset(names)
+    return n_ledger, rows
+
+
+def _check_review_dates(rows: dict[str, date], today: date) -> None:
+    """Fail on a review date before ``today``; warn from
+    ``_REVIEW_NOTICE`` before the date up to the date itself."""
+    past = {verb: str(due) for verb, due in rows.items() if due < today}
+    assert not past, (
+        f"verbs_ledger.txt rows past their review date: {past}. Review each: "
+        "keep the row with a new review-by, or archive or refuse the verb"
+    )
+    for verb, due in rows.items():
+        if due - today <= _REVIEW_NOTICE:
+            warnings.warn(
+                f"verbs_ledger.txt: {verb} is due for review by {due}; this "
+                "lock fails after that date",
+                stacklevel=2,
+            )
 
 
 VERBS_MOD = _load_verbs()
@@ -228,7 +270,8 @@ def test_c_k0_5_stage_verbs_archive() -> None:
 
 
 def test_d_ledger_only_shrinks() -> None:
-    n_ledger, listed = _read_ledger()
+    n_ledger, rows = _read_ledger()
+    listed = frozenset(rows)
     ledger = frozenset(k for k, v in VERBS.items() if v.h5 == "ledger")
     assert len(listed) == n_ledger, (
         f"verbs_ledger.txt lists {len(listed)} verbs but N_LEDGER = {n_ledger}"
@@ -241,6 +284,59 @@ def test_d_ledger_only_shrinks() -> None:
         f"new ledger rows: {sorted(ledger - listed)}; rows that left the "
         f"ledger (delete their lines and lower N_LEDGER): {sorted(listed - ledger)}"
     )
+
+
+def test_d_no_ledger_row_is_past_its_review_date() -> None:
+    _check_review_dates(_read_ledger()[1], date.today())
+
+
+def _ledger_copy(tmp_path: Path, old: str, new: str) -> Path:
+    """The committed ledger with ``old`` replaced in its ``contact`` row."""
+    lines = _LEDGER_FILE.read_text(encoding="utf-8").splitlines()
+    (at,) = [i for i, line in enumerate(lines) if line.startswith("contact ")]
+    assert old in lines[at]
+    lines[at] = lines[at].replace(old, new)
+    copy = tmp_path / _LEDGER_FILE.name
+    copy.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return copy
+
+
+@pytest.mark.parametrize(("new", "match"), [
+    ("contact  review-by: 2027-06-23", "contact has no reason"),
+    ("contact  review-by: 2027-06-23  #  ", "contact has no reason"),
+    ("contact  # why", "contact has no date"),
+    ("contact  review-by:  # why", "contact has no date"),
+    ("contact  review-by: 2027-06-31  # why", "'2027-06-31' is not a YYYY-MM-DD"),
+    ("contact  review-by: June 2027  # why", "'June 2027' is not a YYYY-MM-DD"),
+], ids=["no-reason", "blank-reason", "no-date", "blank-date",
+        "no-such-day", "not-a-date"])
+def test_d_a_malformed_ledger_row_fails(
+    tmp_path: Path, new: str, match: str,
+) -> None:
+    (row,) = [line for line in _LEDGER_FILE.read_text(encoding="utf-8").splitlines()
+              if line.startswith("contact ")]
+    copy = _ledger_copy(tmp_path, row, new)
+    with pytest.raises((AssertionError, pytest.fail.Exception), match=match):
+        _read_ledger(copy)
+
+
+def test_d_a_past_review_date_fails_after_thirty_days_of_warnings(
+    tmp_path: Path,
+) -> None:
+    due = date(2027, 3, 1)
+    others = date(2099, 1, 1)
+    rows = _read_ledger(_ledger_copy(tmp_path, "2027-06-23", str(due)))[1]
+    assert rows["contact"] == due
+    rows = {verb: due if verb == "contact" else others for verb in rows}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _check_review_dates(rows, due - timedelta(days=31))
+    for days in (30, 1, 0):
+        with pytest.warns(UserWarning, match="contact is due for review by 2027-03-01") as rec:
+            _check_review_dates(rows, due - timedelta(days=days))
+        assert len(rec) == 1
+    with pytest.raises(AssertionError, match=r"past their review date: \{'contact'"):
+        _check_review_dates(rows, due + timedelta(days=1))
 
 
 _FuncDef = ast.FunctionDef | ast.AsyncFunctionDef

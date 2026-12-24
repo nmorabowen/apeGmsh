@@ -29,7 +29,7 @@ pytestmark = [pytest.mark.ladruno_fork, pytest.mark.live]
 
 E, FT = 30e9, 2.0e6
 U_PEAK = FT / E              # 1 m cube: the top displacement at the peak
-N_STEPS = 30
+N_STEPS = 120                # Hp = 0.01 (default) does not converge past the peak at 30
 U_MAX = 6.0 * U_PEAK
 
 

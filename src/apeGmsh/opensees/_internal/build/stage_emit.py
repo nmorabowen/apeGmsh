@@ -19,6 +19,7 @@ from typing import (
 
 from ..tag_allocator import TagAllocator
 from .errors import BridgeError, TagPlanMiss, plan_owner
+from .fork_types import ForkOnlyType, fork_only_lines
 from .records import (
     ActivateAbsorbingRecord,
     InitialStressRecord,
@@ -893,7 +894,7 @@ class ForkBuildAllowlist(NamedTuple):
 
 #: A check an emitted deck runs on the build at its start.
 ForkBuildGuard: TypeAlias = (
-    "ForkBuildFloor | ForkBuildAllowlist | ForkBuildCapability")
+    "ForkBuildFloor | ForkBuildAllowlist | ForkBuildCapability | ForkOnlyType")
 
 
 #: The error :data:`MD_STATIC_RESET_GUARD` stops a deck with, and the live
@@ -960,7 +961,11 @@ C83_FORK_COMMIT = "c83ee812e1fa53d870004687e6b2a26e24e89d1d"
 #: ``True`` is refused (fail closed).  A ``FORK_PIN`` bump adds its row (a
 #: unit lock fails otherwise).
 FORK_BUILD_HAS_C83: dict[str, bool] = {
-    # FORK_PIN ladruno-v20261123b (3eb195bbc): c83ee812e is its ancestor
+    # FORK_PIN ladruno-v20261216 (3775e2685): c83ee812e is its ancestor
+    # (GitHub compare: ahead 1159, behind 0). It is 3eb195bbc plus 571
+    # commits, ending in the WP-306 MPM hardening merge.
+    "3775e268551c247befb78c809ca7e9745c43cd6d": True,
+    # ladruno-v20261123b (3eb195bbc): c83ee812e is its ancestor
     # (GitHub compare: ahead 588, behind 0). It is 23e0f0002 plus 121 commits: MPM two-phase particles (WP-232l,
     # OpenSees#1116), LadrunoRCConcrete add-ons (WP-241, WP-243), the
     # LadrunoNDFiber section (WP-245), the MPM footing track (WP-244),
@@ -1104,7 +1109,11 @@ MEMBRANE_WP208_FORK_COMMIT = "b6d3e3d212430c85760ec8f8e344c8a7bfbad92f"
 FORK_BUILD_HAS_MEMBRANE_WP208: dict[str, bool] = {
     # The floor commit itself.
     MEMBRANE_WP208_FORK_COMMIT: True,
-    # FORK_PIN ladruno-v20261123b (3eb195bbc): b6d3e3d21 is its ancestor
+    # FORK_PIN ladruno-v20261216 (3775e2685): b6d3e3d21 is its ancestor
+    # (GitHub compare: ahead 1157, behind 0). It is 3eb195bbc plus 571
+    # commits, ending in the WP-306 MPM hardening merge.
+    "3775e268551c247befb78c809ca7e9745c43cd6d": True,
+    # ladruno-v20261123b (3eb195bbc): b6d3e3d21 is its ancestor
     # (GitHub compare: ahead 586, behind 0). It is 23e0f0002 plus 121 commits: MPM two-phase particles (WP-232l,
     # OpenSees#1116), LadrunoRCConcrete add-ons (WP-241, WP-243), the
     # LadrunoNDFiber section (WP-245), the MPM footing track (WP-244),
@@ -1248,7 +1257,11 @@ BEAM3D_PARTIAL_LOAD_FORK_COMMIT = "34df942c75fa8006da7fa930d32645c0fd37b20f"
 FORK_BUILD_HAS_BEAM3D_PARTIAL_LOAD: dict[str, bool] = {
     # The floor commit itself.
     BEAM3D_PARTIAL_LOAD_FORK_COMMIT: True,
-    # FORK_PIN ladruno-v20261123b (3eb195bbc): 34df942c7 is its ancestor
+    # FORK_PIN ladruno-v20261216 (3775e2685): 34df942c7 is its ancestor
+    # (GitHub compare: ahead 1187, behind 0). It is 3eb195bbc plus 571
+    # commits, ending in the WP-306 MPM hardening merge.
+    "3775e268551c247befb78c809ca7e9745c43cd6d": True,
+    # ladruno-v20261123b (3eb195bbc): 34df942c7 is its ancestor
     # (GitHub compare: ahead 616, behind 0). It is 23e0f0002 plus 121 commits: MPM two-phase particles (WP-232l,
     # OpenSees#1116), LadrunoRCConcrete add-ons (WP-241, WP-243), the
     # LadrunoNDFiber section (WP-245), the MPM footing track (WP-244),
@@ -1423,7 +1436,11 @@ FORCE_BEAM_PARTIAL_LOAD_STOCK_VERSION: tuple[int, int, int] = (3, 7, 0)
 FORK_BUILD_HAS_FORCE_BEAM_PARTIAL_LOAD: dict[str, bool] = {
     # The 3-D partial-load floor commit (compare: ahead 4045, behind 0).
     BEAM3D_PARTIAL_LOAD_FORK_COMMIT: True,
-    # FORK_PIN ladruno-v20261123b (3eb195bbc): f4c791df6 is its ancestor
+    # FORK_PIN ladruno-v20261216 (3775e2685): f4c791df6 is its ancestor
+    # (GitHub compare: ahead 5232, behind 0). It is 3eb195bbc plus 571
+    # commits, ending in the WP-306 MPM hardening merge.
+    "3775e268551c247befb78c809ca7e9745c43cd6d": True,
+    # ladruno-v20261123b (3eb195bbc): f4c791df6 is its ancestor
     # (GitHub compare: ahead 4661, behind 0). It is 23e0f0002 plus 121 commits: MPM two-phase particles (WP-232l,
     # OpenSees#1116), LadrunoRCConcrete add-ons (WP-241, WP-243), the
     # LadrunoNDFiber section (WP-245), the MPM footing track (WP-244),
@@ -1598,8 +1615,12 @@ def fork_guard_lines(
     ``ladrunoBuild`` and it does not answer a listed sha, or lacks it and
     the guard is not ``stock_runs``; a :class:`ForkBuildCapability` when
     the build has ``ladrunoBuild`` and its ``ladrunoSchema`` is not a v1
-    schema listing the capability.  Any other object raises.
+    schema listing the capability; a :class:`~.fork_types.ForkOnlyType`
+    when the build is not the fork.  Any other object raises.
     """
+    if isinstance(guard, ForkOnlyType):
+        _refuse_tcl_syntax("ForkOnlyType", guard.message)
+        return fork_only_lines(guard, dialect)
     if isinstance(guard, ForkBuildCapability):
         return _capability_lines(guard, dialect)
     if isinstance(guard, ForkBuildFloor):
@@ -1650,7 +1671,8 @@ def fork_guard_lines(
                 f"        raise SystemExit({guard.message!r})"]
     raise BridgeError(
         f"fork_guard_lines: {type(guard).__name__} is not a fork build "
-        "guard (ForkBuildFloor, ForkBuildAllowlist or ForkBuildCapability).")
+        "guard (ForkBuildFloor, ForkBuildAllowlist, ForkBuildCapability or "
+        "ForkOnlyType).")
 
 
 #: A capability name the guards can quote as is: in a Tcl regexp, in a

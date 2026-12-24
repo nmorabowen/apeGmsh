@@ -140,6 +140,8 @@ class TestCapabilityFlag:
             "elasticBeamColumn", "truss",
             # Raw G/v/rho, no matTag at all (ADR 0054).
             "ASDAbsorbingBoundary2D", "ASDAbsorbingBoundary3D",
+            # Springs with their own concrete and steel law (ADR 0146).
+            "LadrunoAEMInterface2D",
         }, "the unmeasured set must stay exactly the non-NDMaterial hosts"
 
 

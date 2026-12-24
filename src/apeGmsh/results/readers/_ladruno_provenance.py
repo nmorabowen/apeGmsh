@@ -437,8 +437,9 @@ def _refuse_without_file_locking() -> None:
 
     The open-file refusal rests on the lock: with it off, a second process
     opens a file another one holds ``r+`` and writes under it.
-    ``results/monitor.py`` recommends this setting for live tailing, so a
-    stamp run in such an environment must not trust the lock.
+    ``results/monitor.py`` once recommended this setting for live tailing
+    (it now turns locking off per file), so a stamp run in such an
+    environment must not trust the lock.
     ``BEST_EFFORT`` refuses too: on a filesystem without lock support
     (Lustre, NFS) HDF5 then opens with no lock at all, and nothing here can
     tell that case from a lock that was taken.
@@ -573,6 +574,11 @@ def _program_facts(
     except ValueError as e:
         kind_error = str(e)
     pairing = {int(rec.tag): int(rec.fem_eid) for rec in model.elements()}
+    # A reinforce tie (``LadrunoEmbeddedRebar``) is an element the bridge
+    # minted, but the archive keeps it under /opensees/constraints, not in
+    # the element table: without this its id reads as unknown.
+    for tie in model._embedded_rebars:
+        pairing.setdefault(int(tie.ele_tag), -1)
     return names, kinds, kind_error, pairing, model.units
 
 

@@ -14,7 +14,8 @@ in the comment block directly above it:
 The reason is mandatory, and a waiver that no longer suppresses anything
 is itself a finding. The repo-level rules `adr-number`, `arch-path` and `doc-path` have no
 waiver: a collision is never right, and a dead citation is fixed in the doc. Nor do
-`vtk-import` and `render-tech-import`: a render technology enters only by ADR (ADR 0116).
+`viewer-stack-import` and `render-tech-import`: the Qt/VTK stack left in V5, and a render
+technology enters only by ADR (ADR 0116).
 
     python scripts/check_quirks.py              # this checkout
     python scripts/check_quirks.py --root DIR   # another tree, e.g. a `git archive`
@@ -32,8 +33,8 @@ base branch. Its waiver is the same `# apegmsh-lint: comment-provenance-ok <reas
 
 `getattr-private` and `getattr-undefined` also read a ratchet baseline
 (`scripts/quirks_getattr_baseline.txt`, `path::name` per line): it may only
-shrink, and a line matching no site is a finding. `vtk-import` and `render-tech-import`
-read `scripts/quirks_render_allowlist.txt` the same way.
+shrink, and a line matching no site is a finding. `render-tech-import` reads
+`scripts/quirks_render_allowlist.txt` the same way.
 
 Stdlib only, a few seconds. `tests/test_check_quirks.py` holds one case per
 shape each rule must flag or pass; CI runs this scan as the last step of
@@ -96,20 +97,28 @@ IMPORT_TEXT = re.compile(
     r"|\b(?:import_module|__import__)\(\s*[rbu]?['\"]openseespy\b"
 )
 
-#: ADR 0116 D3/D4: render technologies. VTK stays inside the frozen Qt viewers and the
-#: stills (VTK_HOME); nothing else new enters `src/`. Imports that predate the rules sit in
-#: RENDER_ALLOWLIST (`path::module` per line), which may only shrink: a line matching no
-#: import is a finding, and tests/test_check_quirks.py pins its upper bound.
+#: The Qt/PyVista viewer stack, which left apeGmsh in V5 (ADR 0112): VTK and its
+#: wrappers, every Qt binding, and trame (with any `trame_*` wheel). No import of it
+#: enters `src/` again, with no allowlist and no waiver.
 RENDER_SCOPE = "src/"
-VTK_HOME = "src/apeGmsh/viewers/"
-VTK_MODULES = {"pyvista", "pyvistaqt", "vtk", "vtkmodules"}
-RENDER_MODULES = {"plotly", "bokeh", "k3d", "pythreejs", "trame"}  # and any `trame_*` wheel
+VIEWER_STACK_MODULES = {
+    "vtk", "vtkmodules", "pyvista", "pyvistaqt",
+    "qtpy", "PySide6", "PySide2", "PyQt6", "PyQt5", "shiboken6", "shiboken2",
+    "trame",
+}
+#: ADR 0116 D4: no other render technology enters `src/` without a superseding ADR.
+#: Imports that predate the rule sit in RENDER_ALLOWLIST (`path::module` per line), which
+#: may only shrink: a line matching no import is a finding, and tests/test_check_quirks.py
+#: pins its upper bound.
+RENDER_MODULES = {"plotly", "bokeh", "k3d", "pythreejs"}
 RENDER_ALLOWLIST = Path("scripts/quirks_render_allowlist.txt")
-#: Supersets of the import text each rule flags, so a file without it is skipped unparsed.
-VTK_TEXT = re.compile(r"\b(?:pyvista|pyvistaqt|vtk|vtkmodules)\b")
-RENDER_TEXT = re.compile(r"\b(?:plotly|bokeh|k3d|pythreejs|trame\w*)\b")
-#: Rules with no per-site waiver: the only way past them is an ADR and the allowlist.
-NO_WAIVER = {"vtk-import", "render-tech-import"}
+#: Supersets (on lowered text) of the import text each rule flags, so a file without it
+#: is skipped unparsed.
+VIEWER_STACK_TEXT = re.compile(r"\b(?:vtk\w*|pyvista\w*|qtpy|pyside\d*|pyqt\d*|shiboken\d*|trame\w*)\b")
+RENDER_TEXT = re.compile(r"\b(?:plotly|bokeh|k3d|pythreejs)\b")
+#: Rules with no per-site waiver: the only way past them is an ADR (and, for
+#: render-tech-import, the allowlist).
+NO_WAIVER = {"viewer-stack-import", "render-tech-import"}
 
 #: The agent-facing docs whose citations must resolve: AGENTS.md, the task
 #: guides (not the derived user-skill mirror) and the non-ADR architecture
@@ -236,14 +245,6 @@ RULES: dict[str, str] = {
         "(PROGRAM.md section 4). Lesson: #1240; tests/families.py::EXCEPTIONS grew while its "
         "check only rejected stale entries (#1232, ee69e3e9), and EXTRAS_ONLY the same (#1239)"
     ),
-    "qt-process-isolation": (
-        "a test module that imports a Qt binding and starts "
-        "a thread has no module-level `pytestmark` carrying `pytest.mark.qt` or "
-        "`pytest.mark.subprocess`, so it runs inside the shared pytest process, where a worker "
-        "thread plus Qt segfaults the whole run. Mark it qt (its own process in the qt lane) "
-        "or subprocess. Lesson: #1242; tests/sections/test_builder_gui_b6.py at 8269206d "
-        "crashed Linux CI; class history #1080, 3165568c, 47e20ca6"
-    ),
     "openseespy-unmarked": (
         "`pytest.importorskip(\"openseespy...\")` in a test with no `live` mark (nor "
         "`ladruno_fork` or `subprocess`) on the test, its class or the module's `pytestmark`. "
@@ -263,16 +264,6 @@ RULES: dict[str, str] = {
         "tests/conftest.py, and take ops from apeGmsh.opensees.emitter.live.get_ops(). Lesson: "
         "the 2026-11-24 viewer architecture review; 14 fork tests in 7 files sat behind such a "
         "skip, and three of them read the stock domain on a fork machine"
-    ),
-    "qt-worker-gc": (
-        "a `Thread(target=...)` in a module that imports a Qt binding targets a bound method of "
-        "self/cls, or a function that calls gc.enable()/gc.collect() (directly or through a "
-        "same-module helper or context manager). Either lets the worker finalize a Qt wrapper "
-        "off the UI thread: Shiboken defers the delete to the main thread, which segfaults "
-        "draining it (no traceback). Pass the target plain Qt-free arguments, and keep the GC "
-        "switch on the UI thread, held from before start() until the thread is dead. Lesson: "
-        "#1649; sections/_properties.py at 47e20ca6^ (target=self._work) and at 8fe1efdf "
-        "(the worker re-armed gc.enable() itself), class history #1080, #1242, #1612"
     ),
     "stale-patch-target": (
         "a `mock.patch(\"a.b.c\")` or `monkeypatch.setattr(\"a.b.c\", ...)` string target "
@@ -311,14 +302,15 @@ RULES: dict[str, str] = {
         "model_data.py, results/capture/_domain.py and emitter/h5_reader.py (fabfa042) were "
         "each fixed in turn after #1358"
     ),
-    "vtk-import": (
-        "imports pyvista, pyvistaqt or vtk in src/ outside src/apeGmsh/viewers/. VTK is in "
-        "sunset (ADR 0116 D3): it stays only in the frozen Qt viewers and the headless stills, "
-        "and leaves with them. Draw a static picture with matplotlib (g.plot) or a render(...) "
-        "still, and an interactive view as an apeGmshViewer window. Writing .vtu files needs no "
-        "VTK import. No waiver; scripts/quirks_render_allowlist.txt only shrinks. Lesson: X1 "
-        "(#1493) removed viz/NotebookPreview.py, which had imported pyvista beside plotly "
-        "outside the viewers package with no ADR"
+    "viewer-stack-import": (
+        "imports vtk, pyvista, pyvistaqt, a Qt binding (qtpy, PySide6, PySide2, PyQt6, PyQt5, "
+        "shiboken) or trame in src/. The Qt and PyVista viewers left apeGmsh in V5 (ADR 0112), "
+        "and no extra installs these packages any more, so such an import fails on every user "
+        "install. apeGmshViewer, driven through apeGmsh.agent_view, is the only viewer and still "
+        "renderer; draw a static figure with matplotlib (g.plot), and write .vtu files without "
+        "a VTK import. No waiver and no allowlist. Lesson: X1 (#1493) removed "
+        "viz/NotebookPreview.py, which had imported pyvista outside the viewers package with no "
+        "ADR; V5 PR3 (#3392) deleted the stack and PR4 its dependencies"
     ),
     "fork-token-string": (
         "adds a string literal (not a docstring) naming the Ladruno fork under src/apeGmsh/results/. "
@@ -330,8 +322,8 @@ RULES: dict[str, str] = {
         "at 3f3873fa: both refusal texts named the fork and review, not the author, caught it)"
     ),
     "render-tech-import": (
-        "imports plotly, bokeh, k3d, pythreejs or trame in src/. No render technology enters "
-        "without a superseding ADR (ADR 0116 D4); trame leaves with the legacy results viewer. "
+        "imports plotly, bokeh, k3d or pythreejs in src/. No render technology enters "
+        "without a superseding ADR (ADR 0116 D4). "
         "No waiver; scripts/quirks_render_allowlist.txt only shrinks. Lesson: X1 (#1493) "
         "removed the plotly NotebookPreview, which entered src/ with no ADR"
     ),
@@ -803,7 +795,7 @@ def check_openseespy_import(tree: ast.AST, rel: str, root: Path) -> Iterator[tup
             yield node.lineno, RULES["openseespy-import"]
 
 
-# --- vtk-import / render-tech-import (ADR 0116 D3/D4) -------------------------
+# --- viewer-stack-import / render-tech-import (V5, ADR 0116 D4) ----------------
 
 _render_seen: dict[Path, set[str]] = {}
 _render_allow_cache: dict[Path, dict[str, int]] = {}
@@ -818,17 +810,17 @@ def _render_allowlist(root: Path) -> dict[str, int]:
 
 def _render_rule(module: str) -> str | None:
     top = module.split(".")[0]
-    if top in VTK_MODULES:
-        return "vtk-import"
-    if top in RENDER_MODULES or top.startswith("trame_"):
+    if top in VIEWER_STACK_MODULES or top.startswith("trame_"):
+        return "viewer-stack-import"
+    if top in RENDER_MODULES:
         return "render-tech-import"
     return None
 
 
 def _render_sites(tree: ast.AST, rel: str, root: Path, rule: str) -> Iterator[tuple[int, str]]:
-    if not rel.startswith(RENDER_SCOPE) or (rule == "vtk-import" and rel.startswith(VTK_HOME)):
+    if not rel.startswith(RENDER_SCOPE):
         return
-    allow = _render_allowlist(root)
+    allow = _render_allowlist(root) if rule == "render-tech-import" else {}
     for node in ast.walk(tree):
         for module in _imported_modules(node):
             if _render_rule(module) != rule:
@@ -837,16 +829,19 @@ def _render_sites(tree: ast.AST, rel: str, root: Path, rule: str) -> Iterator[tu
             if key in allow:
                 _render_seen.setdefault(root, set()).add(key)
                 continue
-            yield node.lineno, f"{RULES[rule]} [allowlist key {key}]"
+            if rule == "render-tech-import":
+                yield node.lineno, f"{RULES[rule]} [allowlist key {key}]"
+            else:
+                yield node.lineno, f"{RULES[rule]} [import {module}]"
 
 
-def check_vtk_import(tree: ast.AST, rel: str, root: Path) -> Iterator[tuple[int, str]]:
-    """pyvista / pyvistaqt / vtk imported in src/ outside src/apeGmsh/viewers/."""
-    yield from _render_sites(tree, rel, root, "vtk-import")
+def check_viewer_stack_import(tree: ast.AST, rel: str, root: Path) -> Iterator[tuple[int, str]]:
+    """vtk / pyvista / pyvistaqt / a Qt binding / trame imported anywhere in src/."""
+    yield from _render_sites(tree, rel, root, "viewer-stack-import")
 
 
 def check_render_tech_import(tree: ast.AST, rel: str, root: Path) -> Iterator[tuple[int, str]]:
-    """plotly / bokeh / k3d / pythreejs / trame imported anywhere in src/."""
+    """plotly / bokeh / k3d / pythreejs imported anywhere in src/."""
     yield from _render_sites(tree, rel, root, "render-tech-import")
 
 
@@ -1111,63 +1106,6 @@ def check_ratchet_baseline(tree: ast.AST, rel: str, root: Path) -> Iterator[tupl
             yield stmt.lineno, RULES["ratchet-baseline"]
 
 
-QT_BINDINGS = re.compile(r"(?:qtpy|PySide\d*|PyQt\d*)(?:\.|$)")
-THREAD_NAMES = {"Thread", "QThread", "PropertiesController"}
-ISOLATION_MARK = re.compile(r"\bmark\.(?:qt|subprocess)\b")
-
-
-def _imports_qt(tree: ast.AST) -> bool:
-    for node in ast.walk(tree):
-        names: list[str] = []
-        if isinstance(node, ast.Import):
-            names = [a.name for a in node.names]
-        elif isinstance(node, ast.ImportFrom):
-            module = node.module or ""
-            names = [module] + [f"{module}.{a.name}" for a in node.names]
-        elif (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, (ast.Attribute, ast.Name))
-            and getattr(node.func, "attr", getattr(node.func, "id", "")) in {"importorskip", "import_module"}
-            and node.args
-            and isinstance(node.args[0], ast.Constant)
-            and isinstance(node.args[0].value, str)
-        ):
-            names = [node.args[0].value]
-        if any(QT_BINDINGS.match(n) for n in names):
-            return True
-    return False
-
-
-def _thread_start(tree: ast.AST) -> int | None:
-    lines = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name) and node.id in THREAD_NAMES:
-            lines.append(node.lineno)
-        elif isinstance(node, ast.Attribute) and node.attr in THREAD_NAMES:
-            lines.append(node.lineno)
-    return min(lines) if lines else None
-
-
-def check_qt_process_isolation(tree: ast.AST, rel: str, root: Path) -> Iterator[tuple[int, str]]:
-    """A test module importing a Qt binding and starting a thread must carry `pytestmark` qt/subprocess.
-
-    Half (1) is a Qt binding import only. The `_properties` controller counts toward the thread
-    (half 2) alone: the #1080/#1242 class is Qt teardown in the shared process, and a pure-Python
-    worker thread (tests/sections/test_properties.py) is not that class."""
-    if not rel.startswith("tests/") or not isinstance(tree, ast.Module):
-        return
-    if not _imports_qt(tree):
-        return
-    started = _thread_start(tree)
-    if started is None:
-        return
-    for stmt in _scope_statements(tree.body):
-        if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and "pytestmark" in _bound_names(stmt):
-            if stmt.value is not None and ISOLATION_MARK.search(ast.unparse(stmt.value)):
-                return
-    yield started, RULES["qt-process-isolation"]
-
-
 # --- openseespy-unmarked / openseespy-gates-fork -------------------------------
 
 #: The marks that put a test in a lane with an OpenSees backend: `live` (live-stock),
@@ -1292,64 +1230,6 @@ def check_openseespy_gates_fork(tree: ast.AST, rel: str, root: Path) -> Iterator
     for line, marks in _openseespy_skips(tree):
         if any("ladruno_fork" in m for m in marks):
             yield line, RULES["openseespy-gates-fork"]
-
-
-# --- qt-worker-gc: a worker thread that can run Qt finalizers (#1649) --------
-
-GC_SWITCH_CALLS = {"enable", "collect"}
-
-
-def _calls_gc_switch(func: ast.AST, defs: dict[str, ast.AST], seen: set[str]) -> int | None:
-    """Line of a `gc.enable()` / `gc.collect()` reachable from `func`, through same-module
-    functions it calls or enters with `with`; None when there is none."""
-    for node in ast.walk(func):
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr in GC_SWITCH_CALLS
-            and isinstance(node.func.value, ast.Name)
-            and node.func.value.id == "gc"
-        ):
-            return node.lineno
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            callee = node.func.id
-            if callee in defs and callee not in seen:
-                seen.add(callee)
-                if _calls_gc_switch(defs[callee], defs, seen) is not None:
-                    return node.lineno
-    return None
-
-
-def check_qt_worker_gc(tree: ast.AST, rel: str, root: Path) -> Iterator[tuple[int, str]]:
-    """`Thread(target=...)` in a src module that imports a Qt binding, whose target is a
-    bound method of self/cls, or a module-level function that can arm or run the cyclic GC.
-
-    Either lets the worker thread finalize a Qt wrapper: the first by owning the object (and
-    through it the Qt graph), the second by running the collection pass that frees someone
-    else's. Only same-module calls are followed, so a gc call behind an import stays silent."""
-    if not rel.startswith(GETATTR_SCOPE) or not isinstance(tree, ast.Module):
-        return
-    if not _imports_qt(tree):
-        return
-    defs: dict[str, ast.AST] = {
-        stmt.name: stmt for stmt in tree.body if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
-    }
-    for node in ast.walk(tree):
-        if not (
-            isinstance(node, ast.Call)
-            and getattr(node.func, "attr", getattr(node.func, "id", "")) == "Thread"
-        ):
-            continue
-        target = next((kw.value for kw in node.keywords if kw.arg == "target"), None)
-        if (
-            isinstance(target, ast.Attribute)
-            and isinstance(target.value, ast.Name)
-            and target.value.id in {"self", "cls"}
-        ):
-            yield node.lineno, RULES["qt-worker-gc"]
-        elif isinstance(target, ast.Name) and target.id in defs:
-            if _calls_gc_switch(defs[target.id], defs, {target.id}) is not None:
-                yield node.lineno, RULES["qt-worker-gc"]
 
 
 # --- stale-patch-target -----------------------------------------------------
@@ -1623,13 +1503,11 @@ PYTHON_RULES: dict[str, Callable[[ast.AST, str, Path], Iterator[tuple[int, str]]
     "getattr-private": check_getattr_private,
     "getattr-undefined": check_getattr_undefined,
     "ratchet-baseline": check_ratchet_baseline,
-    "qt-process-isolation": check_qt_process_isolation,
     "openseespy-unmarked": check_openseespy_unmarked,
     "openseespy-gates-fork": check_openseespy_gates_fork,
-    "qt-worker-gc": check_qt_worker_gc,
     "stale-patch-target": check_stale_patch_target,
     "raw-meta-ndm": check_raw_meta_ndm,
-    "vtk-import": check_vtk_import,
+    "viewer-stack-import": check_viewer_stack_import,
     "render-tech-import": check_render_tech_import,
 }
 
@@ -1821,7 +1699,6 @@ def _may_apply(rel: str, lowered: str, text: str = "") -> bool:
         return (
             "schema_version" in lowered
             or RATCHET_TEXT.search(text) is not None
-            or ("thread" in lowered and "qt" in lowered or "_properties" in lowered)
             or PATCH_TEXT.search(text) is not None
             or "importorskip" in lowered and "openseespy" in lowered
         )
@@ -1835,11 +1712,9 @@ def _may_apply(rel: str, lowered: str, text: str = "") -> bool:
         return True
     if rel.startswith(GETATTR_SCOPE) and "emitter" in lowered and SNIFF_TEXT.search(text):
         return True
-    if rel.startswith(GETATTR_SCOPE) and "thread(" in lowered and QT_BINDINGS.search(text):
-        return True
     if rel.startswith(RENDER_SCOPE) and RENDER_TEXT.search(lowered):
         return True
-    if rel.startswith(RENDER_SCOPE) and not rel.startswith(VTK_HOME) and VTK_TEXT.search(lowered):
+    if rel.startswith(RENDER_SCOPE) and VIEWER_STACK_TEXT.search(lowered):
         return True
     return "openseespy" in lowered and IMPORT_TEXT.search(re.sub(r"\\\r?\n", " ", lowered)) is not None
 

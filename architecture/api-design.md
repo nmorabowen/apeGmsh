@@ -387,7 +387,7 @@ ops.model(ndm=2, ndf=2)
 
 # Mohr-Coulomb soil — a typed convenience helper that returns a
 # fully-configured ASDPlasticMaterial3D (yf/pf/el/iv composition
-# locked, model parameters wired). See material/nd.py for the
+# locked, model parameters wired). See material/nd/ for the
 # generic ASDPlasticMaterial3D escape hatch and the PlaneStrain
 # wrapper used to bridge the 3-D constitutive into 2-D quads.
 mat_3d = ops.nDMaterial.MohrCoulombSoil(

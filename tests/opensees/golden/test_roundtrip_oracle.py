@@ -286,6 +286,21 @@ CORPUS: tuple[Model, ...] = (
                 "local_rigid_link,local_diaphragm,local_diaphragm",
          partitioned=p, handler="Penalty")
       for p in _B),
+    # #3231: the pattern side of #2970. Two equal load, sp and eleLoad lines,
+    # and a mass overwritten A, B, A, each verb on its own (no analyze), and
+    # all of them in one stage, which solves. The partitioned capture once
+    # kept one row of each pair, and the mass ended on B.
+    *(_m("test_h5_pattern_twins_replay", "_twins_bridge", verbs=v,
+         partitioned=p)
+      for v in ("load", "sp", "eleLoad", "mass") for p in _B),
+    *(_m("test_h5_pattern_twins_replay", "_twins_bridge",
+         verbs="load,sp,eleLoad,mass", partitioned=p, staged=True)
+      for p in _B),
+    # ... and two equal loads on one joint, one from each of two ranks: the
+    # rigid end-zone shares of the two columns that meet there.
+    *(_m("test_h5_pattern_twins_replay", "_end_zone_bridge",
+         partitioned=p, staged=s)
+      for p in _B for s in _B),
     # #2440: the ManzariDafalias ``-stage 0`` line is the deck emitter's, so
     # the archive stores none of it and the replay writes it back: before
     # the analyze of the stage that adds the upper quad, then the user's 1.

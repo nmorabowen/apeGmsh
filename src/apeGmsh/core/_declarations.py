@@ -1,10 +1,10 @@
 """Declaration stores — the one path by which a composite records intent.
 
-Eight session composites record intent that the next
+Nine session composites record intent that the next
 ``g.mesh.queries.get_fem_data()`` resolves into the FEMData broker:
 ``g.constraints``, ``g.reinforce``, ``g.embed``, ``g.rebar``,
-``g.loads``, ``g.displacements``, ``g.masses`` and
-``g.decoupled_nodes``.  The session caches that extraction (ADR 0038)
+``g.loads``, ``g.displacements``, ``g.masses``,
+``g.decoupled_nodes`` and ``g.building``.  The session caches that extraction (ADR 0038)
 and hands back the same snapshot until ``_bump_fem_counter()`` marks it
 stale, so every declaration has to bump.  Otherwise a def declared after
 the first extraction is stored but left out of every later snapshot.
@@ -28,9 +28,10 @@ from ._compose_errors import ChainPhaseError, is_kernelless_session
 _D = TypeVar("_D")
 
 #: Store attribute -> the provenance family its defs are recorded under
-#: (declaration path ``neutral/<family>/<name|#k>``, ADR 0112 D3).  A store
-#: missing here makes :meth:`_DeclarationsMixin._declare` raise, so a new
-#: store cannot silently go unrecorded.
+#: (declaration path ``<zone>/<family>/<name|#k>``, ADR 0112 D3, the zone
+#: being the composite's :attr:`_DeclarationsMixin._PROVENANCE_ZONE`).  A
+#: store missing here makes :meth:`_DeclarationsMixin._declare` raise, so a
+#: new store cannot silently go unrecorded.
 _PROVENANCE_FAMILY: dict[str, str] = {
     "constraint_defs": "constraints",
     "_bc_defs": "bcs",
@@ -46,6 +47,9 @@ _PROVENANCE_FAMILY: dict[str, str] = {
     "placements": "rebar",
     "_emit_members": "rebar_members",
     "reinforce_defs": "reinforcements",
+    # g.building (ADR 0143 S2b), under the ``building`` zone.
+    "level_defs": "levels",
+    "grid_defs": "grids",
 }
 
 
@@ -78,6 +82,10 @@ class _DeclarationsMixin:
     #: on the exact type, so a def type added without a store here is
     #: refused by :meth:`_declare` instead of landing in a sibling's list.
     _DECLARATION_STORES: ClassVar[dict[str, tuple[type, ...]]] = {}
+    #: The zone the declaration paths are recorded under: ``neutral`` for
+    #: the composites whose defs resolve into the neutral zone,
+    #: ``building`` for ``g.building`` (ADR 0143 S2b).
+    _PROVENANCE_ZONE: ClassVar[str] = "neutral"
     _parent: Any
 
     def _declare(self, defn: _D) -> _D:
@@ -92,9 +100,10 @@ class _DeclarationsMixin:
         3. Bump the session's FEMData counter, so the next
            ``get_fem_data()`` re-extracts instead of returning the
            snapshot taken before ``defn`` existed.
-        4. Capture its provenance as ``neutral/<family>/<name|#k>``
-           (ADR 0112 D3): one record per user call, so a verb that
-           stores several defs records the first.
+        4. Capture its provenance as ``<zone>/<family>/<name|#k>``
+           (ADR 0112 D3; the zone is :attr:`_PROVENANCE_ZONE`): one
+           record per user call, so a verb that stores several defs
+           records the first.
 
         Routing comes first so a def the router rejects is never
         stored: the call raised, and the store must not keep what it
@@ -117,7 +126,8 @@ class _DeclarationsMixin:
         store.append(defn)
         self._invalidate_fem()
         _capture_provenance(
-            self._parent, "neutral", family, _declaration_name(defn))
+            self._parent, self._PROVENANCE_ZONE, family,
+            _declaration_name(defn))
         return defn
 
     def _clear_declarations(self) -> None:

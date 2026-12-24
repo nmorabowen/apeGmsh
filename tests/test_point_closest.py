@@ -13,7 +13,7 @@ import warnings
 import numpy as np
 
 from apeGmsh.core.LoadsComposite import LoadsComposite
-from apeGmsh.core.loads.defs import PointClosestLoadDef
+from apeGmsh.core.loads import PointClosestLoadDef
 from apeGmsh._kernel.resolvers._load_resolver import LoadResolver
 
 

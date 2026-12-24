@@ -16,7 +16,7 @@ from apeGmsh.doctor import (
     DoctorReport,
     _check_gmsh,
     _check_import_path,
-    _check_viewer_gl,
+    _check_viewer,
     run_doctor,
 )
 
@@ -65,21 +65,73 @@ def test_check_gmsh_ok():
 
 
 def test_viewer_check_emits_exactly_one_finding():
-    """One D4 line, so the report can't say "ok" and "won't open" at once."""
-    assert len(_check_viewer_gl()) == 1
+    """One D4 line, so the report can't say "found" and "missing" at once."""
+    assert len(_check_viewer()) == 1
 
 
-def test_offscreen_platform_warns_on_windows(monkeypatch):
+def _viewer_exe(tmp_path: Path) -> Path:
+    exe = tmp_path / "apeGmshViewer.exe"
+    exe.write_bytes(b"")
+    return exe
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_viewer_named_by_env_is_found(monkeypatch, tmp_path, platform):
+    """``$APEGMSH_VIEWER`` naming a file is the app, on any platform."""
+    exe = _viewer_exe(tmp_path)
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setenv("APEGMSH_VIEWER", str(exe))
+    (f,) = _check_viewer()
+    assert (f.code, f.severity) == ("D4", "info")
+    assert str(exe) in f.message
+    assert f.detail["executable"] == str(exe)
+
+
+def test_viewer_per_user_install_is_found_on_windows(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    findings = _check_viewer_gl()
-    assert len(findings) == 1
-    f = findings[0]
-    if f.detail["missing"] or not f.detail["qt_bindings"]:
-        pytest.skip("viewer extra not installed; offscreen branch unreachable")
-    assert f.code == "D4" and f.severity == "warning"
-    assert "offscreen" in f.message
-    assert "ViewerWindow" in f.message
+    monkeypatch.delenv("APEGMSH_VIEWER", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    exe = tmp_path / "Programs" / "apegmsh-viewer" / "apeGmshViewer.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"")
+    (f,) = _check_viewer()
+    assert (f.code, f.severity) == ("D4", "info")
+    assert f.detail["executable"] == str(exe)
+
+
+def test_viewer_missing_on_windows_warns_with_the_install_hint(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.delenv("APEGMSH_VIEWER", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))  # nothing installed here
+    (f,) = _check_viewer()
+    assert (f.code, f.severity) == ("D4", "warning")
+    assert "apeGmshViewer was not found" in f.message
+    assert "npm run dist" in f.message  # the install hint find_viewer carries
+
+
+def test_viewer_env_naming_no_file_warns_on_windows(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("APEGMSH_VIEWER", str(tmp_path / "nope.exe"))
+    (f,) = _check_viewer()
+    assert (f.code, f.severity) == ("D4", "warning")
+    assert "not a file" in f.message
+
+
+def test_viewer_off_windows_says_windows_only(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("APEGMSH_VIEWER", raising=False)
+    (f,) = _check_viewer()
+    assert (f.code, f.severity) == ("D4", "info")
+    assert "Windows-only" in f.message
+    assert "executable" not in f.detail
+
+
+def test_viewer_check_names_no_qt_or_vtk_package():
+    """D4 left the Qt/PyVista stack with V5: no finding names those packages."""
+    src = Path(doctor_mod.__file__).read_text(encoding="utf-8")
+    body = src[src.index("def _check_viewer("):src.index("class _ProbeResult")]
+    for name in ("qtpy", "pyvista", "PySide6", "QT_QPA_PLATFORM", "find_spec"):
+        assert name not in body, name
 
 
 def _fake_editable_dist(root: Path):

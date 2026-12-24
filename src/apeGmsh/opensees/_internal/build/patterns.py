@@ -175,8 +175,8 @@ def broker_mass_components(
       loud, like ``Fz`` in :func:`broker_load_components`. Any other
       non-zero component with no DOF to land on also fails loud: ``Ixx`` /
       ``Iyy``, or ``Izz`` on an ``ndf=2`` node, come from an explicit
-      ``rotational=`` or ``derive_rotational=True``; ``my`` on an ``ndf=1``
-      node is an in-plane translation the node lacks.
+      ``rotational=``; ``my`` on an ``ndf=1`` node is an in-plane
+      translation the node lacks.
 
     Known gap: the record does not carry the resolver's ``dofs`` mask, so
     a mixed explicit mask such as ``dofs=[1, 3]`` (``mx = mz = m``, ``my =
@@ -215,8 +215,8 @@ def broker_mass_components(
             causes.append(
                 "rotational inertia about an axis the node cannot rotate "
                 "about (a 2-D node rotates only about z, and only on an "
-                "ndf=3 frame node): use rotational=(0, 0, Izz), or drop "
-                "derive_rotational on a node without that DOF")
+                "ndf=3 frame node): use rotational=(0, 0, Izz), or no "
+                "rotational= on a node without that DOF")
         labels = ", ".join(
             f"{_MASS_COMPONENT_LABELS[i]}={vals[i]:g}" for i in dropped)
         raise BridgeError(

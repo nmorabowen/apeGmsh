@@ -27,6 +27,7 @@ import {
 import { initialState, reduce } from "../../src/state/reduce.ts";
 import type { LineDiagramBeamSummary, State } from "../../src/state/types.ts";
 import { opened, until } from "../contour/harness.ts";
+import { over, touched } from "../sceneFeed.ts";
 
 const FRAME3D_MODEL = fileURLToPath(new URL("../../fixtures/ladruno_frame3d.h5", import.meta.url));
 const FRAME3D_LADRUNO = fileURLToPath(new URL("../../fixtures/ladruno_frame3d.ladruno", import.meta.url));
@@ -374,8 +375,8 @@ test("ladruno_frame3d end-to-end: selecting connected girders builds continuous 
     camera.updateMatrixWorld();
 
     const layer = new LineDiagramLayer(camera);
-    const stepData = h.effects.currentLineDiagram();
-    assert.equal(layer.sync(s, h.blobs, stepData, h.effects.currentDisplacement()), true);
+    const scene = over(h.effects);
+    assert.equal(touched(layer, () => layer.sync(s, h.blobs, scene(s, h.blobs))), true);
     assert.equal(layer.hoverNeedle.visible, true);
     const needlePos = layer.hoverNeedle.geometry.getAttribute("position") as THREE.BufferAttribute;
     assert.equal(needlePos.count, 2, "hoverNeedle has 2 vertices (base -> top)");
@@ -384,7 +385,7 @@ test("ladruno_frame3d end-to-end: selecting connected girders builds continuous 
     h.store.dispatch({ type: "hover", at: null });
     s = h.store.get();
     assert.equal(s.lineDiagram.hover, null);
-    assert.equal(layer.sync(s, h.blobs, stepData, h.effects.currentDisplacement()), true);
+    assert.equal(touched(layer, () => layer.sync(s, h.blobs, scene(s, h.blobs))), true);
     assert.equal(layer.hoverNeedle.visible, false);
 
     // Unit-aware formatHoverReadout and buildBeamChainPlotModel scale s, totalLength, extrema, and hover values:

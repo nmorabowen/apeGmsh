@@ -221,6 +221,32 @@ these two pairs as well: `contour_staged` for `x + s u` in 3-D, and
 `contour_nodata` for the `partial` state (the `Top` box's own nodes have no
 displacement once `Top` is active).
 
+## `contour_dense.*`
+
+ADR 0145 S7a's gated perf pair: the `contour_staged` model meshed at 0.18
+instead of 0.5 (1669 nodes, 5875 tets) with the same three program stages and
+closed forms in `contour_dense.results.h5`. `scripts/gestureCost.ts` runs it
+beside the small sets so a cost per vertex shows in the A/B.
+
+```powershell
+$env:PYTHONPATH = "src"
+& C:\Users\nmb\venv\opensees_venv\Scripts\python.exe scripts/make_viewer_results_fixtures.py --contour-dense
+```
+
+## `overlap_groups.h5`
+
+A two-bay, two-storey frame of 22 line cells whose physical groups share
+elements, as office models' do: `Frames` holds every member but one, `Beams`
+and `Storey 1` share the first storey's beams, and `Roof beam` lies inside
+`Beams`. `Corner` and `Left line` are of one size and share a column, the tie
+the colour breaks by name. One member is in no group. No results. `test/contract/isolateGroups.test.ts`
+isolates every combination of the six (#3421).
+
+```powershell
+$env:PYTHONPATH = "src"
+& C:\Users\nmora\venv\opensees_venv\Scripts\python.exe scripts/make_viewer_results_fixtures.py --overlap
+```
+
 ## `deform_2d.*`
 
 The V4d 2-D pair (#1765). `deform_2d.h5` is composed by the bridge with
@@ -346,6 +372,23 @@ measurements. It needs pyvista, not gmsh.
 ```powershell
 $env:PYTHONPATH = "src"
 & C:\Users\nmb\venv\opensees_venv\Scripts\python.exe scripts/make_viewer_results_fixtures.py --slice-oracle
+```
+
+## `building_*.h5` (ADR 0143 S3)
+
+Model files with a `/building` registration and no results, the fixtures of
+the design brief's S3 criteria (`internal_docs/design_apegmshviewer_building_grid.md`
+§5): `building_grid.h5` (12 levels; Letters A-F and Numbers 1-8 orthogonal,
+Skew S1-S3 at 30 degrees; a 60 x 40 m frame of columns, beams and slabs with a
+solid core), `building_levels_only.h5` and `building_grids_only.h5` (the same
+model with half the registration), and `building_stress.h5` (60 levels, 40
+lines in three families, a four-column frame). `test/building/fixture.test.ts`
+reads `building_grid.h5`; `npm run capture` on each writes the `building-*`
+stills (`src/renderer/harness/building.ts`).
+
+```powershell
+$env:PYTHONPATH = "src"
+& C:\Users\nmb\venv\opensees_venv\Scripts\python.exe -W ignore scripts/make_viewer_results_fixtures.py --building
 ```
 
 ## `ladruno_*.ladruno` (ADR 0122 slice 4a, #2126)
@@ -653,3 +696,49 @@ ops.h5("model.h5")
 `test/materialTest/nd.test.ts` builds both jobs from it and, where
 `$APEGMSH_OPENSEES` names a fork build with `ndTest` (WP-248), runs the S5
 acceptance.
+
+## `geometry_nodes.h5` (opensees 2.41.0)
+
+A `model.h5` written by the bridge for one floor: four columns from z = 0 to
+the corners of a 6 x 6 slab at z = 3, perimeter beams, and the slab meshed as
+a 3 x 3 grid of tri3 cells carried by a load-only tributary
+`LadrunoMembrane(pg="Slab", frames=beams, method="tributary")`. Its four
+interior grid points (6, 7, 10, 11) are no OpenSees node, so the file lists
+them in `/opensees/geometry_nodes` and leaves them out of
+`/opensees/nodes_ndf`. A rigid diaphragm (normal z, perpDirn 3) ties the
+twelve boundary nodes to master node 30 at (3.1, 2.9, 3). The model is
+`tests/opensees/fixtures/slab_floor.py` (whose docstring draws the node
+layout), written from the repository root on commit `e19281a7` plus the
+2.41.0 change, with the opensees venv interpreter; it runs no analysis:
+
+```powershell
+$env:PYTHONPATH = "src"
+& C:\Users\nmora\venv\opensees_venv\Scripts\python.exe -W ignore -c "import sys; sys.path.insert(0, '.'); from tests.opensees.fixtures.slab_floor import slab_floor_ops; slab_floor_ops().h5('apeGmshViewer/fixtures/geometry_nodes.h5', model_name='geometry_nodes')"
+```
+
+`test/deform/geometryNodes.test.ts` reads it and checks the placement of the
+interior points against closed forms (a rigid in-plane motion, a linear
+field), not against values copied from the app.
+
+## `office_building.h5` and `office_building.ladruno`
+
+An invented three-storey building in three stages (`two_storeys`,
+`third_storey`, `push`): what an office model does, together in one file. A
+layered concrete wall that cracks, shell slabs, hinged columns
+(`LadrunoIMKBeam`), beams on rigid joint offsets, a facade beam on rigid links,
+diaphragm mass centres and spring grounds (nodes of no mesh cell), a storey
+activated and a shore removed. Its docstring lists the parts. A real run of the
+Ladruno fork, from the repository root:
+
+```powershell
+$env:PYTHONPATH = "src"
+& C:\Users\nmora\venv\opensees_venv\Scripts\python.exe tests/fixtures/ladruno/make_viewer_office_fixture.py
+```
+
+The layer suites of `test/contract/` (`scene`, `layers`, `layerReads`, `skips`,
+`incremental`, `layerFailure`, `drawnLayers`) run on it; `layers` holds every
+layer to the deformed shape at every stage. A
+new kind of element or mark that an office model carries belongs in it.
+
+The model near 100k cells is not here: `scripts/make_viewer_large_model.py`
+writes it and `test/contract/largeModel.ts` says how the suites take it.

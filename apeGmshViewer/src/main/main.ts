@@ -67,6 +67,7 @@ import type { CaseRead } from "../reader/userSpectra.ts";
 import { candidates, classify, FOLD_CASE, fileFromArgv, listDir, pairSet, samePath, type Kind, type OpenSet } from "./pairing.ts";
 import { compareStagesOf } from "./compareStages.ts";
 import { MaterialTestRunner, saveCsv } from "./materialTest.ts";
+import { saveBug } from "./saveBug.ts";
 import { OpenSession, Study } from "./session.ts";
 import { confinedToStudy, isManifestPath, readVariants, resolveRow, type VariantsFs } from "../reader/variants.ts";
 import { goToSource, provenanceSources, type SourceScope } from "./source.ts";
@@ -419,6 +420,7 @@ handle(ipcMain, "app:config")(() => ({
   appReadyMs: appReadyAt - t0,
   configMs: Date.now() - t0,
   pick: arg("pick") ?? null,
+  planesSweep: mode === "measure" && arg("planes-sweep") === "1",
   // capture: the results sibling of the captured model, when one exists (the
   // V4b stills come from the set the file belongs to, as a double-click opens it);
   // measure (V4c1): the same sibling, for the contour scrub row
@@ -607,6 +609,34 @@ handle(ipcMain, "particles:readOutput")((_e, r) => {
   if (!f.ok) return { ok: false, seq: r.seq, error: f.error };
   return resultsHost.readParticleOutput({ path: f.path, stage: r.stage, output: r.output, field: r.field, seq: r.seq });
 });
+// A particle pick and a particle history (the Particles card): the same `setFile` check; main reads the rows of the
+// named particles only (reader/ladrunoParticles.ts `rowOf`), never an output's whole arrays.
+handle(ipcMain, "particles:pick")((_e, r) => {
+  const f = setFile("particles:pick", "results", r.path);
+  if (!f.ok) return { ok: false, error: f.error };
+  return resultsHost.readParticlePick({ path: f.path, stage: r.stage, output: r.output, ids: r.ids });
+});
+handle(ipcMain, "particles:history")((_e, r) => {
+  const f = setFile("particles:history", "results", r.path);
+  if (!f.ok) return { ok: false, seq: r.seq, error: f.error };
+  return resultsHost.readParticleHistory({ path: f.path, stage: r.stage, ids: r.ids, field: r.field, seq: r.seq });
+});
+// ADR 0142 D5: Contract 2 AEM stages in the open `.ladruno`, checked through `setFile`.
+handle(ipcMain, "aem:index")((_e, path) => {
+  const f = setFile("aem:index", "results", path);
+  if (!f.ok) return f;
+  return resultsHost.aemIndex(f.path);
+});
+handle(ipcMain, "aem:readModel")((_e, r) => {
+  const f = setFile("aem:readModel", "results", r.path);
+  if (!f.ok) return f;
+  return resultsHost.readAemModel({ path: f.path, stage: r.stage });
+});
+handle(ipcMain, "aem:readOutput")((_e, r) => {
+  const f = setFile("aem:readOutput", "results", r.path);
+  if (!f.ok) return { ok: false, seq: r.seq, error: f.error };
+  return resultsHost.readAemOutput({ path: f.path, stage: r.stage, output: r.output, seq: r.seq });
+});
 handle(ipcMain, "particles:set")(() => {
   const set = windowSet();
   if ("reason" in set) return { ok: false, error: `particles:set reads only the open set's particle set, and ${set.reason}` };
@@ -629,6 +659,24 @@ handle(ipcMain, "materialTest:saveCsv")((e, text, name) =>
     return r.canceled || !r.filePath ? null : r.filePath;
   }),
 );
+
+// ADR 0145 Amendment 1: "Save this bug" (./saveBug.ts), the same gesture: the dialog names the path.
+/** The commit this build was made from (scripts/build.mjs `define`); undeclared when main runs unbundled. */
+declare const __APP_COMMIT__: string | null | undefined;
+handle(ipcMain, "bug:save")((e, text, name) => {
+  const w = BrowserWindow.fromWebContents(e.sender);
+  const set = windowSet();
+  return saveBug(text, name, {
+    cannotWrite: mode === "view" && w ? null : `--mode=${mode} saves no bug report: only the human's window does`,
+    set: "reason" in set ? null : set,
+    app: { version: app.getVersion(), commit: typeof __APP_COMMIT__ === "undefined" ? null : (__APP_COMMIT__ ?? null) },
+    picture: async () => (await w!.webContents.capturePage()).toPNG(),
+    choose: async (suggested) => {
+      const r = await dialog.showSaveDialog(w!, { title: "Save this bug", defaultPath: suggested, filters: [{ name: "apeGmshViewer bug", extensions: ["json"] }] });
+      return r.canceled || !r.filePath ? null : r.filePath;
+    },
+  });
+});
 
 // VU10 (ADR 0132 D9): the variant doors. Each names a manifest row by index and
 // label (`study.row`, which refuses a mismatch); none takes a path. A switch

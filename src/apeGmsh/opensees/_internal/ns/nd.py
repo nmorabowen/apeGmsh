@@ -779,6 +779,7 @@ class _NDMaterialNS(_BridgeNamespace):
         cdf: float = 0.0,
         implex: bool = False,
         tangent: str = "secant",
+        crack_planes: tuple[int, int, float] | None = None,
         units: str = "MPa-mm-N",
         name: str | None = None,
     ) -> ASDConcrete3D:
@@ -795,7 +796,7 @@ class _NDMaterialNS(_BridgeNamespace):
             ASDConcrete3D.from_fc(
                 E=E, v=v, fc=fc, ft=ft, Gf=Gf, Gc=Gc, lch_ref=lch_ref,
                 rho=rho, Kc=Kc, eta=eta, cdf=cdf, implex=implex,
-                tangent=tangent, units=units,
+                tangent=tangent, crack_planes=crack_planes, units=units,
             ),
             name=name,
         )
@@ -821,6 +822,7 @@ class _NDMaterialNS(_BridgeNamespace):
         implex: bool = False,
         implex_alpha: float = 1.0,
         tangent: str = "secant",
+        crack_planes: tuple[int, int, float] | None = None,
         name: str | None = None,
     ) -> _ASDConcrete3DCls:
         """Register an :class:`ASDConcrete3D` from the STKO preset parameters.
@@ -836,6 +838,7 @@ class _NDMaterialNS(_BridgeNamespace):
                 Gt=Gt, Gc=Gc, pscale_t=pscale_t, pscale_c=pscale_c,
                 rho=rho, Kc=Kc, eta=eta, cdf=cdf, implex=implex,
                 implex_alpha=implex_alpha, tangent=tangent,
+                crack_planes=crack_planes,
             ),
             name=name,
         )
@@ -1107,10 +1110,10 @@ class _NDMaterialNS(_BridgeNamespace):
         Gc: float,
         e: float | None = None,
         kupfer: float = 1.16,
-        Df: float = 1.0,
+        Df: float = 0.85,
         As: float = 2.0,
         rho: float = 0.0,
-        hardening: tuple[float, float] = (0.3, 0.5),
+        hardening: tuple[float, float] = (0.3, 0.01),
         ductility: tuple[float, float, float, float] = (
             0.08, 0.003, 2.0, 1.0e-6),
         lch: float = 1.0,
@@ -1213,7 +1216,8 @@ class _NDMaterialNS(_BridgeNamespace):
         ``-autoRegularization`` wired when ``regularize`` (default). The full
         MCFT aggregate-interlock / tension-stiffening / IMPL-EX flag surface
         is exposed here; construct :class:`LadrunoRCConcrete` directly only to
-        supply raw (non-``from_fc``) backbone points.
+        supply raw (non-``from_fc``) backbone points. Aggregate interlock
+        needs ``crack_spacing`` (or ``lch``) or it raises ``ValueError``.
 
         ``tens_stiff_c``/``beta_c``/``cracked_nu`` default to ``None``
         (emit nothing, build default applies) — see :class:`_LadrunoRC`.

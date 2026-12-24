@@ -398,10 +398,9 @@ fixed bases stay put — the sway mode you'd sketch by hand, drawn straight
 from the result slab. (The displacements are magnified ×200; at true
 scale 8 mm over a 5 m frame is invisible.)
 
-For an interactive 3-D view in a notebook, reach for
-**`results.show_web()`** — the kernel-safe web viewer. (Never call
-`results.viewer()` in a notebook; its blocking VTK+Qt loop crashes the
-kernel.)
+For an interactive 3-D view, `results.viewer()` opens the run in
+apeGmshViewer, a separate window that is safe from a notebook; it needs
+the run recorded as a `.ladruno` ([Open a model or a run in apeGmshViewer](../how-to/view-in-apegmshviewer.md)).
 
 ## What you just learned
 

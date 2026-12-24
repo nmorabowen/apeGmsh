@@ -3,7 +3,7 @@
 // fixtures/staged_activation.oracle.json, written outside the app by
 // scripts/make_viewer_results_fixtures.py), and each of the four states
 // (filtered, unstaged, ambiguous, absent) has its case. The hide itself goes
-// through renderer/visible.ts: the drawn primitives of an inactive element
+// through state/kernels/visible.ts: the drawn primitives of an inactive element
 // are not drawn.
 
 import assert from "node:assert/strict";
@@ -19,7 +19,7 @@ import { activationNow, inactiveElements, noticesOf, resultsPairing } from "../.
 import { reduce, type State } from "../../src/state/store.ts";
 import type { Definitions, SequenceZone, StageElements } from "../../src/state/types.ts";
 import { BlobStore } from "../../src/state/blobs.ts";
-import { elementMaskOf, visibleMaps } from "../../src/renderer/visible.ts";
+import { elementMaskOf, visibleMaps } from "../../src/state/kernels/visible.ts";
 import { FEM_ONLY, femIdsOf, ORACLE, stagedModelLoad, stagedResults, stagedState } from "./staged.ts";
 
 const oracle = JSON.parse(readFileSync(ORACLE, "utf8")) as { elements: number; hidden_fem_ids: Record<string, number[]> };

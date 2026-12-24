@@ -357,7 +357,8 @@ class OpenSeesTarget:
         asserts the in-process openseespy is the Ladruno fork build before
         driving any primitive, raising a clear error otherwise.  Inert for
         the subprocess paths (a stock build there fails loud on the first
-        fork-only command anyway).  ``require_fork=True`` is
+        fork-only command, or at the check a deck starts with when it holds
+        a type stock accepts and gets wrong).  ``require_fork=True`` is
         ``mode="fork"``; construction keeps the two in step.
     mode
         Which backend kind the target means.  ``"auto"`` (the default) is
@@ -365,7 +366,10 @@ class OpenSeesTarget:
         (:meth:`resolve_kind`).  ``"fork"`` pins the fork and sets
         ``require_fork=True``, so the live path asserts it.  ``"stock"``
         pins stock: a declaration for provenance and the subprocess paths,
-        which asserts nothing about the in-process build.
+        which asserts nothing about the in-process build.  ``ops.tcl`` and
+        ``ops.py`` then refuse, before writing a file, a type that stock
+        accepts and gets wrong: ``TenNodeTetrahedron`` and the fork-only
+        integrators.
         ``mode="stock"`` with ``require_fork=True`` contradicts itself and
         raises :class:`ValueError`, as does any other mode string.
     """

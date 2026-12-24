@@ -195,7 +195,7 @@ for the full broker surface.
 | couple a 6-DOF node to a solid surface  | `g.constraints.node_to_surface(master, slave)` or `_spring` | `core/ConstraintsComposite.py`                   |
 | embed a truss in a solid                | `g.constraints.embedded(host, embedded)`                 | `core/ConstraintsComposite.py`                   |
 | distributing / kinematic coupling       | `g.constraints.distributing_coupling(...)` / `kinematic_coupling(...)` | `core/ConstraintsComposite.py`                   |
-| tied-contact / mortar surface pair      | `g.constraints.tied_contact(...)` / `mortar(...)`        | `core/ConstraintsComposite.py`                   |
+| tied-contact / mortar surface pair      | `g.constraints.tied_contact(...)` / `contact(...)`        | `core/ConstraintsComposite.py`                   |
 | apply a point load                      | `with g.loads.case("dead"): g.loads.point.force(label, force=...)` | `core/LoadsComposite.py`                         |
 | apply a line or surface load            | `g.loads.line(...)` / `g.loads.surface.pressure(...)`    | `core/LoadsComposite.py`                         |
 | apply gravity / body load               | `g.loads.gravity(label, g=(0,0,-9.81), density=...)` / `g.loads.volume(...)` | `core/LoadsComposite.py`                         |
@@ -451,11 +451,10 @@ Classes:
   - `.kinematic_coupling(self, master_label, slave_label, *, master_point=None, dofs=None, name=None)`
   - `.tie(self, master_label, slave_label, *, master_entities=None, slave_entities=None, dofs=None, tolerance=1e-6, name=None)`
   - `.distributing_coupling(self, master_label, slave_label, *, master_point=None, dofs=None, weighting=None, name=None)`
-  - `.embedded(self, host_label, embedded_label, *, tolerance=1.0, name=None)`
+  - `.embedded(self, host_label, embedded_label, *, tolerance=0.0, name=None)`
   - `.node_to_surface(self, master, slave, *, dofs=None, tolerance=1e-6, name=None)`
   - `.node_to_surface_spring(self, master, slave, *, stiffness=..., dofs=None, tolerance=1e-6, name=None)`
   - `.tied_contact(self, master_label, slave_label, *, master_entities=None, slave_entities=None, dofs=None, tolerance=1e-6, name=None)`
-  - `.mortar(self, master_label, slave_label, *, master_entities=None, slave_entities=None, dofs=None, integration_order=2, name=None)`
   - `.resolve(self, node_tags, node_coords, elem_tags=None, connectivity=None, node_map=None, face_map=None)`
   - `._resolve_nodes(self, label, role, defn, node_map, all_nodes)`
   - `._resolve_faces(self, label, role, defn, face_map)`
@@ -773,7 +772,6 @@ Module-level functions only:
   - `.refine(self)`
   - `.optimize(self, *, method=None, dim_tags=None, force=False, niter=1)`
   - `.set_algorithm(self, algorithm, *, dim=None)`
-  - `.set_algorithm_by_physical(self, pg_name, algorithm, *, dim=None)`
 
 #### `mesh/_mesh_queries.py`
 - `_Queries` **[sub-composite]**
@@ -836,12 +834,9 @@ Module-level functions only:
   - `.set_transfinite_surface(self, tag, *, arrangement="Left", corner_points=None)`
   - `.set_transfinite_volume(self, tag, *, arrangement="Left", corner_points=None)`
   - `.set_transfinite_automatic(self, ...)`
-  - `.set_transfinite_by_physical(self, pg_name, *, ...)`
   - `.set_recombine(self, tags, *, dim=2)`
   - `.recombine(self)`
-  - `.set_recombine_by_physical(self, pg_name, *, dim=2)`
   - `.set_smoothing(self, tag, val, *, dim=2)`
-  - `.set_smoothing_by_physical(self, pg_name, val, *, dim=2)`
   - `.set_compound(self, dim, tags)`
   - `.remove_constraints(self, ...)`
 
@@ -1319,8 +1314,8 @@ All `@dataclass` **[def]**:
 - `MassDef` — common base: `kind`, `target`, `name`, `reduction` ("lumped"|…), `target_source`, `dofs`.
 - `PointMassDef(MassDef)` — `mass`, `rotational`.
 - `LineMassDef(MassDef)` — `linear_density`, `rotational`.
-- `SurfaceMassDef(MassDef)` — `areal_density`, `rotational`, `derive_rotational`.
-- `VolumeMassDef(MassDef)` — `density`, `rotational`, `derive_rotational`.
+- `SurfaceMassDef(MassDef)` — `areal_density`, `rotational`.
+- `VolumeMassDef(MassDef)` — `density`, `rotational`.
 
 #### `_kernel/records/_masses.py`
 - `MassRecord` **[record]** — `@dataclass(slots=True)`: `node_id`, `mass` (6-tuple), `name`; carries a `tag_rewrite_spec` **[ClassVar]**.
@@ -1346,7 +1341,6 @@ Module-level helpers:
   - `.resolve_point_consistent(self, defn, node_set)`
   - `.resolve_line_consistent(self, defn, edges)`
   - `._hrz_distribute(self, accum, conn, m_elem, gmsh_code, dofs, rot)`
-  - `._hrz_distribute_derived(self, accum, conn, rho, m_elem, gmsh_code, dofs)`
   - `.resolve_surface_consistent(self, defn, faces)`
   - `.resolve_volume_consistent(self, defn, elements)`
 

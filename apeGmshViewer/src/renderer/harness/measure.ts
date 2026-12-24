@@ -6,9 +6,11 @@ import { chainOf, contourView, deformView, elementVerdictOf } from "../../state/
 import type { GaussMode } from "../../state/types.ts";
 import { nextFrame, painted, poll, until, type HarnessConfig, type HarnessContext } from "./context.ts";
 import { addSixPlanes, removePlanes } from "./planes.ts";
+import { planeSweep } from "./planeSweep.ts";
 import { demoTarget, scriptedClick } from "./pointer.ts";
 import { contourShowsNow } from "./shown.ts";
 import { scanProblem, scanSatisfied, scrubSkipNote, type ScanWant } from "./verdicts.ts";
+import { gpuName } from "../viewportHost.ts";
 
 export async function measure(ctx: HarnessContext, t0: number, startup: { appReadyMs: number; configMs: number }) {
   const { store, viewport, bridge } = ctx;
@@ -103,7 +105,7 @@ export async function measure(ctx: HarnessContext, t0: number, startup: { appRea
           problems: chain?.problems ?? [],
         }
       : null,
-    gpu: viewport.gpuName(),
+    gpu: gpuName(viewport.renderer),
     pixelRatio: window.devicePixelRatio,
     viewport: [viewport.renderer.domElement.width, viewport.renderer.domElement.height],
     warnings: [...model.warnings],
@@ -287,5 +289,7 @@ export async function runMeasure(ctx: HarnessContext, cfg: HarnessConfig): Promi
   const clip = cfg.results ? await measureContour(ctx, cfg.results, true, false, "cell", true, false, skipped) : null;
   // V4e3: the same scrub with the six planes capped (in the JSON as `caps`; main prints no row for it). A model with no solid cell has no row.
   const caps = cfg.results && store.get().mesh!.counts.solidCells > 0 ? await measureContour(ctx, cfg.results, true, false, "cell", true, true, skipped) : null;
-  await bridge.measureDone({ ...result, contour, deform: deformed, elements, elementsDeform: elementsDeformed, elementsAveraged, elementsNode, elementsDiscrete, clip, caps, skipped: [...new Set(skipped)] });
+  // ADR 0143 S0: the plane-count sweep (`--planes-sweep`), last, because it leaves the renderer's global planes set.
+  const planesSweep = cfg.planesSweep ? await planeSweep(ctx) : null;
+  await bridge.measureDone({ ...result, planesSweep, contour, deform: deformed, elements, elementsDeform: elementsDeformed, elementsAveraged, elementsNode, elementsDiscrete, clip, caps, skipped: [...new Set(skipped)] });
 }

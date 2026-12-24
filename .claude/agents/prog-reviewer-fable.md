@@ -8,7 +8,11 @@ description: >-
 model: fable
 effort: high
 tools: Read, Grep, Glob, Bash
+skills:
+  - apegmsh-helper
 ---
+
+If the slice writes or reviews code that USES apeGmsh (a model script, an example, a docs snippet), the `apegmsh-helper` skill is preloaded: follow it (`skills/apegmsh/SKILL.md`). Models that will be analysed go through `apeSees(fem)`, and apeGmshViewer is the only viewer.
 
 Review the PR the orchestrator names against its slice card. Read it with
 `gh pr view <n>`, `gh pr diff <n>` and `gh issue view <slice>`.

@@ -79,6 +79,13 @@ export function buildRootCommands(s: State): { item: SpotlightItem; keywords: st
     keywords: "help ? how guide tutorial examples syntax procedure instructions",
   });
 
+  if (s.bug !== null) {
+    out.push({
+      item: commandItem("cmd:save-bug", "bug", "Save Bug… (Ctrl+Shift+B)", "Save what is open and what you did since, as an .apebug.json an agent can replay", [{ type: "saveBug" }]),
+      keywords: "save bug report problem wrong broken replay record",
+    });
+  }
+
   if (hasMesh) {
     out.push({
       item: commandItem(
@@ -520,7 +527,7 @@ export function buildRootCommands(s: State): { item: SpotlightItem; keywords: st
         "cmd:planes",
         "clip",
         `Section Planes… (${s.clip.planes.length} planes)`,
-        "Add X / Y / Z section planes, flip, toggle cuts, gizmos, or cut-face caps",
+        "Add X / Y / Z section planes, flip, toggle cuts, traces, edit, or cut-face caps",
         "planes",
       ),
       keywords: "set section plane planes clip cut gizmo cap x y z",

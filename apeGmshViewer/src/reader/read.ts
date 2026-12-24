@@ -23,6 +23,7 @@ import type {
   StageDef,
   ElementBlock,
   ElementMeta,
+  GeometryNodes,
   Group as ModelGroup,
   ModelFile,
   NameAlias,
@@ -37,6 +38,7 @@ import type {
 } from "../model/types.ts";
 import { SIDE_CHANNEL_DECL_VERBS } from "../schema/results.ts";
 import { flattenNumericRows } from "../mesh/sectionProfile.ts";
+import { BUILDING_KEY, readBuilding, type BuildingH5 } from "./building.ts";
 import { openH5, type H5FS } from "./h5open.ts";
 import { has } from "./h5util.ts";
 import { runOfTag } from "../model/tagRuns.ts";
@@ -209,11 +211,18 @@ export const NEUTRAL_TARGET = { major: 2, minor: 36 } as const;
  * model with such a tie has a new model_hash, which the results pairing
  * shows as a plain mismatch.
  *
+ * opensees 2.41.0 (h5-schema.md "/opensees/geometry_nodes"): `nodes_ndf`
+ * lists the nodes the deck declares only, and the optional
+ * `/opensees/geometry_nodes` group lists the mesh nodes the deck leaves out
+ * (a load-only membrane's interior) with the rigid diaphragm whose plane
+ * holds each. The app reads it (`geometryNodes`): the deformed shape places
+ * those points from the analysis nodes and never counts them as missing.
+ *
  * tests/test_app_target_drift.py fails when any `*_TARGET` here (or
  * `RESULTS_TARGET` in results.ts) differs from its Python writer's version:
  * bump it only after reading that zone's history entry in h5-schema.md.
  */
-export const OPENSEES_TARGET = { major: 2, minor: 40 } as const;
+export const OPENSEES_TARGET = { major: 2, minor: 41 } as const;
 /** The ADR 0112 zones (V2a specs): read by geometry.ts and provenance.ts. */
 export const GEOMETRY_TARGET = { major: 1, minor: 0 } as const;
 export const PROVENANCE_TARGET = { major: 1, minor: 1 } as const;
@@ -233,6 +242,12 @@ export const MODES_TARGET = { major: 1, minor: 0 } as const;
 export const SPECTRA_TARGET = { major: 1, minor: 0 } as const;
 export const ENTITIES_TARGET = { major: 1, minor: 0 } as const;
 /**
+ * The root `/building` zone (ADR 0143 Amendment 1, S2c; h5-schema.md "`/building`"):
+ * the building registration, read whole by reader/building.ts. A refused zone is
+ * one banner, and the model opens without it.
+ */
+export const BUILDING_TARGET = { major: 1, minor: 0 } as const;
+/**
  * The lowest minor of each zone this reader opens, under the zone's target
  * major (ADR 0113 D1/D7: one floor table, the only place the version check
  * reads; it equals the Python writer constants). Neutral 2.10 is the B2 layout
@@ -240,11 +255,11 @@ export const ENTITIES_TARGET = { major: 1, minor: 0 } as const;
  * first era whose files open (2.11 is the 0-based rank flip, but every 2.11
  * writer stamped a neutral zone below the neutral floor, so no 2.11 file
  * opens); the ADR 0112 zones (geometry, provenance, sequence) start at their
- * first version, and so do the `.user.h5` zones (ADR 0130). tests/test_app_floor_drift.py
+ * first version, and so do the `.user.h5` zones (ADR 0130) and `/building` (ADR 0143). tests/test_app_floor_drift.py
  * compares every row with Python's `reader_floor(zone)`.
  * TODO(V4): results 1.0 joins this table with the app's results reader.
  */
-export const ZONE_FLOOR = { neutral: 10, opensees: 12, geometry: 0, provenance: 0, sequence: 0, user_meta: 0, combinations: 0, user_results: 0, modes: 0, spectra: 0, entities: 0 } as const;
+export const ZONE_FLOOR = { neutral: 10, opensees: 12, geometry: 0, provenance: 0, sequence: 0, user_meta: 0, combinations: 0, user_results: 0, modes: 0, spectra: 0, entities: 0, building: 0 } as const;
 
 /**
  * ADR 0113 D7, the app's rule for one zone's `/meta/<key>` stamp:
@@ -376,6 +391,14 @@ class Reader {
     }
     const loads = this.readLoads(root);
     const sequence = this.readSequence(root, metaAttrs);
+    // The h5wasm module, typed with the `metadata` building.ts judges (the same objects).
+    const building = readBuilding(
+      this.h5 as unknown as BuildingH5,
+      root,
+      metaAttrs,
+      (raw, warnings) => checkZoneVersion(raw, BUILDING_KEY, BUILDING_TARGET, ZONE_FLOOR.building, warnings),
+      this.warnings,
+    );
 
     return {
       path,
@@ -390,6 +413,7 @@ class Reader {
       opensees,
       ...(loads ? { loads } : {}),
       sequence,
+      building,
       warnings: this.warnings,
       readMs: 0,
     };
@@ -546,6 +570,7 @@ class Reader {
         }
       }
     }
+    const geometryNodes = this.readGeometryNodes(g);
     return {
       version,
       objects,
@@ -553,7 +578,43 @@ class Reader {
       names,
       definitions,
       ...(computedOutlines ? { computedOutlines } : {}),
+      ...(geometryNodes ? { geometryNodes } : {}),
     };
+  }
+
+  /**
+   * `/opensees/geometry_nodes` (opensees 2.41.0): the mesh nodes the deck
+   * leaves out and the rigid diaphragm whose plane holds each. Absent below
+   * 2.41.0 and when the deck declares every node. Every index is checked.
+   */
+  private readGeometryNodes(g: H5Group): GeometryNodes | undefined {
+    if (!has(g, "geometry_nodes")) return undefined;
+    const gn = this.group(g, "geometry_nodes");
+    const tags = numbers(this.dataset(gn, "tags"));
+    const diaphragm = numbers(this.dataset(gn, "diaphragm"));
+    if (diaphragm.length !== tags.length) throw new SchemaError(`${gn.path}: diaphragm has ${diaphragm.length} rows for ${tags.length} tags`);
+    const diaphragms: { master: number; perp: 1 | 2 | 3; nodes: Float64Array }[] = [];
+    if (has(gn, "diaphragms")) {
+      const dg = this.group(gn, "diaphragms");
+      const master = numbers(this.dataset(dg, "master"));
+      const perp = numbers(this.dataset(dg, "perp_dirn"));
+      const ptr = numbers(this.dataset(dg, "nodes_ptr"));
+      const nodes = numbers(this.dataset(dg, "nodes"));
+      if (perp.length !== master.length || ptr.length !== master.length + 1 || ptr[0] !== 0 || ptr[master.length] !== nodes.length) {
+        throw new SchemaError(`${dg.path}: master, perp_dirn, nodes_ptr and nodes disagree (${master.length} masters, ${ptr.length} offsets, ${nodes.length} nodes)`);
+      }
+      for (let d = 0; d < master.length; d++) {
+        const p = perp[d]!;
+        if (p !== 1 && p !== 2 && p !== 3) throw new SchemaError(`${joinPath(dg.path, "perp_dirn")}[${d}] = ${p} is not 1, 2 or 3`);
+        if (!(ptr[d + 1]! > ptr[d]!)) throw new SchemaError(`${joinPath(dg.path, "nodes_ptr")} is not increasing at ${d}`);
+        diaphragms.push({ master: master[d]!, perp: p, nodes: nodes.slice(ptr[d]!, ptr[d + 1]!) });
+      }
+    }
+    for (let i = 0; i < diaphragm.length; i++) {
+      const d = diaphragm[i]!;
+      if (!Number.isInteger(d) || d < -1 || d >= diaphragms.length) throw new SchemaError(`${joinPath(gn.path, "diaphragm")}[${i}] = ${d} names no diaphragm of ${diaphragms.length}`);
+    }
+    return { tags, diaphragm, diaphragms };
   }
 
   private readComputedOutlines(

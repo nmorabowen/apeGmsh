@@ -60,6 +60,24 @@ export const OFFICE = {
  */
 export const CRACK_FACE: Readonly<{ plus: Hex; minus: Hex }> = { plus: "#B2182B", minus: "#2166AC" };
 
+/**
+ * Categorical minor-4 AEM interface state-code palette (0 intact, 1 cracked,
+ * 2 cut, 3 crushed, 4 separated) and rebar state palette (0 elastic, 1 yielded,
+ * 2 ruptured) (ADR 0142 Slice 5).
+ */
+export const AEM_STATE_CODE_COLORS: readonly [Hex, Hex, Hex, Hex, Hex] = [
+  "#22c55e",
+  "#f59e0b",
+  "#f97316",
+  "#d946ef",
+  "#ef4444",
+];
+export const AEM_REBAR_STATE_COLORS: readonly [Hex, Hex, Hex] = [
+  "#38bdf8",
+  "#f59e0b",
+  "#ef4444",
+];
+
 export const ROLES = ["column", "wall", "beam", "concrete", "void"] as const;
 export type Role = (typeof ROLES)[number];
 
@@ -192,7 +210,7 @@ export const DARK_ROLE: Readonly<Record<Role, Hex>> = {
   void: "#F4F6F8",
 };
 
-export const DARK = {
+const DARK_OWN = {
   /** viewport and page background (the gradient runs bg1 to bg0) */
   bg0: "#121418",
   bg1: "#1B1E24",
@@ -246,6 +264,52 @@ export const DARK = {
   halo: "#FFFFFF",
 } as const;
 
+/**
+ * ADR 0143 D5 (S1b): the purpose names the cut visuals read
+ * (internal_docs/design_apegmshviewer_building_grid.md §3.0). Each points at
+ * a value its theme already has, so the renderer reads a role, never an
+ * unrelated token that happens to share the colour.
+ */
+function cutTokens(t: ThemeOwn, rim: string, role: Readonly<Record<Role, Hex>>) {
+  return {
+    /** a user plane's trace at rest */
+    cutTrace: t.muted,
+    /** the trace under the pointer, in edit or in a drag */
+    cutTraceHot: t.text,
+    /** the trace of an inactive plane, or of every plane with "Apply cuts" off */
+    cutTraceIdle: t.dropBorder,
+    /** the drag-time fill's colour (its alpha is the renderer's CUT_FILL_ALPHA) */
+    cutFill: t.text,
+    /** the handle's arrow and knob core */
+    handle: t.text,
+    /** the 1.5 px rim around every handle part */
+    handleRim: rim,
+    /** the hovered or dragged handle part */
+    handleHot: t.selection,
+    /** grid lines on the canvas (S4) */
+    gridLine: t.muted,
+    /** level lines and the level rule (S3, S4) */
+    levelLine: t.dropBorder,
+    /** a building cut's section mark (S3) */
+    markLine: t.text,
+    /** bubble and tag backdrop (S4) */
+    bubbleFill: t.panel,
+    /** bubble stroke and text (S4) */
+    bubbleInk: t.text,
+    /** the selected bubble's stroke, the look-direction ticks (S3, S4) */
+    bubbleSelected: t.selection,
+    /** a cap's flat fill (no contour) */
+    capFill: role.concrete,
+    /** the cut outline on a cap */
+    capEdge: t.edge,
+  } as const;
+}
+
+/** A theme's own values, before the purpose names (`cutTokens`) are added. */
+type ThemeOwn = { readonly [K in keyof typeof DARK_OWN]: string };
+
+export const DARK = { ...DARK_OWN, ...cutTokens(DARK_OWN, DARK_OWN.edge, DARK_ROLE) } as const;
+
 export const THEME_MODES = ["dark", "light"] as const;
 export type ThemeMode = (typeof THEME_MODES)[number];
 export type ThemeTokens = { readonly [K in keyof typeof DARK]: string };
@@ -297,7 +361,7 @@ export const LIGHT_ROLE: Readonly<Record<Role, Hex>> = {
  * UI chrome (`#181B20`), deep-ink group and role palettes (`LIGHT_MAIN`, `LIGHT_ROLE`),
  * and dark-ink OpenSees-only / geometry lines.
  */
-export const LIGHT = {
+const LIGHT_OWN = {
   /** viewport and page background (the gradient runs bg1 to bg0) */
   bg0: "#E8ECF2",
   bg1: "#FFFFFF",
@@ -346,7 +410,9 @@ export const LIGHT = {
   /** selection core (office orange) and dark ink halo against white paper */
   selection: OFFICE.accent,
   halo: "#111318",
-} as const satisfies ThemeTokens;
+} as const satisfies ThemeOwn;
+
+export const LIGHT = { ...LIGHT_OWN, ...cutTokens(LIGHT_OWN, LIGHT_OWN.bg1, LIGHT_ROLE) } as const satisfies ThemeTokens;
 
 /** Return the token table for `mode` (`DARK` by default). */
 export function themeTokens(mode: ThemeMode = "dark"): ThemeTokens {
@@ -379,6 +445,10 @@ export function cssVariables(mode: ThemeMode = "dark"): Record<string, string> {
     "--error": t.error,
     "--error-wash": t.errorWash,
     "--error-line": t.errorLine,
+    // ADR 0143 S3: the Building card's selected bars, look triangles and focus ring, and its floor bar.
+    "--bubble-selected": t.bubbleSelected,
+    "--bubble-ink": t.bubbleInk,
+    "--level-line": t.levelLine,
     "--font": `"${FONT_FAMILY}", "Arial Narrow", "Segoe UI", system-ui, sans-serif`,
     "--mono": '"Cascadia Mono", "Consolas", ui-monospace, monospace',
   };

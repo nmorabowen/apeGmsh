@@ -207,7 +207,7 @@ what to expect:
 7. **Result extraction** — pull the specific number the problem
    statement named, compute error vs the analytical/benchmark
    reference.
-8. **Viewer check (optional)** — `g.mesh.results_viewer(...)` with a
+8. **Viewer check (optional)** — `results.viewer()` (apeGmshViewer) with a
    one-line "here's what you should see".
 
 The verification cell (section 7) follows this exact format so a

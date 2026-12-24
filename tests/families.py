@@ -25,6 +25,7 @@ from apeGmsh.opensees._internal.types import (
     Integrator,
     LinearSystem,
     ModalBasis,
+    AEM,
     MPM,
     NDMaterial,
     Numberer,
@@ -105,6 +106,7 @@ FAMILIES: tuple[Family, ...] = (
            "tests.opensees.parity.test_chain_m_command_parity:ALL_MODAL_BASIS"),
     Family("mpm", MPM,
            "tests.opensees.parity.test_mpm_command_parity:ALL_MPM"),
+    Family("aem", AEM, "tests.opensees.aem.test_mode_a:ALL_AEM"),
 )
 
 
@@ -154,35 +156,35 @@ EXCEPTIONS: dict[str, str] = {
     "apeGmsh.opensees.element.absorbing:ASDAbsorbingBoundary2D":
         _NO_ABSORBING_FAMILY + " (shipped 4c1d771a, AB-5)",
     # --- nd material: missing from ALL_ND --------------------------------
-    "apeGmsh.opensees.material.nd:PlaneStrain":
+    "apeGmsh.opensees.material.nd._wrappers:PlaneStrain":
         "shipped 46c5c46d (SSI-1) without an ALL_ND entry; wraps a 3-D NDMaterial",
-    "apeGmsh.opensees.material.nd:ASDPlasticMaterial3D":
+    "apeGmsh.opensees.material.nd._asdplastic:ASDPlasticMaterial3D":
         "shipped 46c5c46d (SSI-1) without an ALL_ND entry",
-    "apeGmsh.opensees.material.nd:ASDConcrete3D":
+    "apeGmsh.opensees.material.nd._concrete:ASDConcrete3D":
         "shipped 6d6b3745 (ADR 0044) without an ALL_ND entry",
-    "apeGmsh.opensees.material.nd:InitDefGrad":
+    "apeGmsh.opensees.material.nd._wrappers:InitDefGrad":
         "shipped in #549 (Ladruno wrappers) without an ALL_ND entry; wraps an NDMaterial",
-    "apeGmsh.opensees.material.nd:LogStrain":
+    "apeGmsh.opensees.material.nd._wrappers:LogStrain":
         "shipped in #549 (Ladruno wrappers) without an ALL_ND entry; wraps an NDMaterial",
-    "apeGmsh.opensees.material.nd:StagedStrain":
+    "apeGmsh.opensees.material.nd._wrappers:StagedStrain":
         "shipped in #549 (Ladruno wrappers) without an ALL_ND entry; wraps an NDMaterial",
-    "apeGmsh.opensees.material.nd:LadrunoConcrete3D":
+    "apeGmsh.opensees.material.nd._concrete:LadrunoConcrete3D":
         "shipped in #726 (Ladruno concrete nD) without an ALL_ND entry",
-    "apeGmsh.opensees.material.nd:LadrunoRCConcrete":
+    "apeGmsh.opensees.material.nd._rc:LadrunoRCConcrete":
         "shipped in #726 (Ladruno concrete nD) without an ALL_ND entry",
-    "apeGmsh.opensees.material.nd:LadrunoRCFiniteStrain":
+    "apeGmsh.opensees.material.nd._rc:LadrunoRCFiniteStrain":
         "shipped in #726 (Ladruno concrete nD) without an ALL_ND entry",
-    "apeGmsh.opensees.material.nd:LadrunoCohesiveHingeBiaxial":
+    "apeGmsh.opensees.material.nd._rc:LadrunoCohesiveHingeBiaxial":
         "shipped in #727 (Ladruno beam-column cluster) without an ALL_ND entry",
-    "apeGmsh.opensees.material.nd:LogStrain2D":
+    "apeGmsh.opensees.material.nd._wrappers:LogStrain2D":
         "shipped in #1169 (2-D finite strain) without an ALL_ND entry; wraps an NDMaterial",
-    "apeGmsh.opensees.material.nd:PlateRebar":
+    "apeGmsh.opensees.material.nd._wrappers:PlateRebar":
         "shipped in #1182 (shell layers) without an ALL_ND entry; wraps a UniaxialMaterial",
-    "apeGmsh.opensees.material.nd:PlateFromPlaneStress":
+    "apeGmsh.opensees.material.nd._wrappers:PlateFromPlaneStress":
         "shipped in #1182 (shell layers) without an ALL_ND entry; wraps an NDMaterial",
-    "apeGmsh.opensees.material.nd:PlaneStressRebar":
+    "apeGmsh.opensees.material.nd._wrappers:PlaneStressRebar":
         "shipped in #1182 (shell layers) without an ALL_ND entry; wraps a UniaxialMaterial",
-    "apeGmsh.opensees.material.nd:PlateFiber":
+    "apeGmsh.opensees.material.nd._wrappers:PlateFiber":
         "shipped in #1185 (PlateFiber) without an ALL_ND entry; wraps an NDMaterial",
     # --- uniaxial material: missing from ALL_UNIAXIAL --------------------
     "apeGmsh.opensees.material.uniaxial:ASDConcrete1D":

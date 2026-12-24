@@ -72,6 +72,7 @@ submodules (``_internal/build/<module>.py``) here only.
 """
 from __future__ import annotations
 
+import glob
 import os
 import sys
 import weakref
@@ -737,7 +738,8 @@ def _history_files(run: DeckRun, rec: "MPCO | Ladruno") -> list[Path]:
         n_ranks = len(run.built.fem.partitions)
         files = [path.with_name(f"{path.stem}.part-{k}{path.suffix}")
                  for k in range(n_ranks)]
-        found = set(path.parent.glob(f"{path.stem}.part-*{path.suffix}"))
+        found = set(path.parent.glob(
+            f"{glob.escape(path.stem)}.part-*{glob.escape(path.suffix)}"))
         stale = sorted(str(p.name) for p in found - set(files))
         if stale:
             raise BridgeError(

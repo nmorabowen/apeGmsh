@@ -373,7 +373,7 @@ ops.mass(pg="Roof", values=(m, m, m, 0.0, 0.0, 0.0))
 ops.mass_from_model()   # verified: tests/opensees/integration/test_mass_from_model.py::test_mass_from_model_byte_identical_to_explicit_loop
 # In 2-D the broker (mx, my, mz, Ixx, Iyy, Izz) maps by (ndm, ndf): ndf=2 -> (mx, my),
 # ndf=3 frame -> (mx, my, Izz); a default-filled mz is dropped, but a z-only
-# mass (dofs=[3]) or a non-zero Ixx/Iyy raises (so derive_rotational on a 2-D solid raises).
+# mass (dofs=[3]) or a non-zero Ixx/Iyy (from rotational=) raises.
 # verified: tests/opensees/integration/test_mass_from_model_2d.py::test_2d_frame_mass_lands_on_translations_not_rz
 
 # Nodal + element loads + prescribed (non-zero) SP — pattern-scoped.
@@ -743,7 +743,13 @@ master must carry the exact ndf (6 in 3D / 3 in 2D) and every constrained DOF
 must fit the endpoint ndf, **G3** a `mass`/`load` vector must EQUAL the node ndf
 and a `fix`/`sp` DOF must fit it — OpenSees silently drops each of these
 otherwise. The resolved per-node `ndf` (inferred ∪ stated) persists to
-`/opensees/nodes_ndf` and round-trips through `model.h5`.
+`/opensees/nodes_ndf` and round-trips through `model.h5`. From opensees 2.41.0
+it lists only the nodes the deck declares: the interior points of a
+`LadrunoMembrane(pg=...)` slab are no OpenSees node (no recorder has a result
+for them) and are listed in `/opensees/geometry_nodes` instead, with the
+`rigid_diaphragm` whose plane holds each; apeGmshViewer moves them with that
+diaphragm (else interpolates them) and never reports them missing
+(`tests/opensees/h5/test_h5_geometry_nodes.py`).
 
 ## Staged analysis — `ops.stage(name)` (ADR 0028/0029/0030/0034)
 
@@ -976,9 +982,8 @@ LAST in the stage block (after `s.reset()`, immediately before `analyze`).
   convention), not OpenSees ops tags — the bridge translates at emit.
 - **`s.tied_contact(name=)` IS a stage verb** (claim-by-name; the stage
   adapter expands the nested slaves on emit and the global pass skips
-  them — no double emission). **`s.mortar` is intentionally NOT one**:
-  since ADR 0073 `g.constraints.mortar` delegates to the fork
-  contact-tie and resolves to a `ContactRecord` on
+  them — no double emission). **A mortar contact-tie has none**:
+  `contact(formulation="mortar", tie=True)` resolves to a `ContactRecord` on
   `fem.elements.contacts` (the serial-only `emit_contacts` subsystem),
   not a claimable MP record.
   <!-- verified: tests/opensees/unit/test_stage_tied_contact_claim.py::test_tied_contact_claim_populates_stage_pool -->
@@ -1243,8 +1248,8 @@ eids — hence under `/opensees/`). They are stamped with the current bridge
 
 Persisted cuts are read back with `cuts.load_cuts_from_h5(path)`. The
 `viewer(cuts=[…])` kwarg is **retired** (ADR 0098 §1) — a cut plane is
-clip state on a view now: `results.session()` → `view.add_clip(normal,
-offset=…)`. The h5 auto-load-as-view-clips contract is owed by ADR 0098
+clip state on a view now (`results.session()` → `view.add_clip(normal,
+offset=…)`, a Qt-era surface that is retiring; apeGmshViewer has its own clip planes, `viewer.md`). The h5 auto-load-as-view-clips contract is owed by ADR 0098
 S6b, not wired yet.
 <!-- verified: tests/opensees/h5/test_h5_apesees_cuts.py::test_apesees_h5_with_cuts_writes_groups, ::test_apesees_h5_bumps_schema_version_to_2_5_0 -->
 
@@ -1386,6 +1391,14 @@ ops.run()
 # RuntimeError: OpenSeesTarget(require_fork=True) but the in-process
 # openseespy build does not look like the Ladruno fork ...
 ```
+
+**`mode="stock"` refuses what stock gets wrong.** `OpenSeesTarget(mode="stock")`
+says the decks are for stock OpenSees: `ops.tcl` / `ops.py` then raise
+`BridgeError`, with no file written, for `TenNodeTetrahedron` (6x too soft on
+stock; mesh tet4 or hexahedra) and for every fork-only integrator (stock
+openseespy warns and solves with another one; `OpenSees.exe` stops). With any other target the deck is written and
+checks for the fork at its start, so on a stock binary it stops with that same
+message.
 
 **A target is not a fork switch.** Pointing `binary=` at the fork build
 does *not* tell apeGmsh the build has `BezierTet10` — fork-only features

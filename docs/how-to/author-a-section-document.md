@@ -1,16 +1,13 @@
-# Author a section document (and open the builder)
+# Author a section document
 
 Build a cross-section as a **saveable, re-editable artifact** instead of a
 script that only runs once: a `SectionDocument` is versioned JSON that
 describes one section completely, in either the continuum lane (shapes +
 booleans + mesh → `SectionProperties`) or the fiber lane (patches + layers +
-points + RC templates → a fiber recipe). Open it in the Qt builder, tweak a
-bar diameter, re-analyze, hand it to a frame model — the round-trip section
-design actually is.
-
-The headless API below is the whole API. `launch_builder()` is an *editor*
-for it: every GUI action calls one of these methods, so nothing in the window
-is unreachable from a script.
+points + RC templates → a fiber recipe). Save it, change a bar diameter in
+the next script, re-analyze, hand it to a frame model — the round-trip
+section design actually is. The document is written in code; the API below
+is all there is.
 
 ## Recipe — an RC column (fiber lane)
 
@@ -127,43 +124,13 @@ girder = doc.to_section(ops)
 ```
 
 `handoff_snippet(doc, path="col500.section.json")` renders exactly those
-lines as paste-ready text (the builder's **Copy handoff** button); the
-continuum form re-opens the document by path and lowers it late, so numbers
-are never hand-copied out of the GUI.
+lines as paste-ready text; the continuum form re-opens the document by path
+and lowers it late, so numbers are never hand-copied between scripts.
 
 `doc.export_script("col500_build.py")` is the other direction: the plain
 apeGmsh script the document is equivalent to. It is **one-way** by design —
 round-trip editing is the JSON document's job — but it is the escape hatch
 if you ever want out of the format.
-
-## Open the builder
-
-```python
-from apeGmsh.sections import launch_builder
-
-launch_builder()                          # blank continuum document
-launch_builder("col500.section.json")     # edit an existing one
-launch_builder(doc, blocking=False)       # notebooks: %gui qt first
-```
-
-* **Canvas** (left) — outlines pre-mesh, patch/layer/bar glyphs in the fiber
-  lane. The freehand polygon tool has AutoCAD drafting aids: **F7** grid
-  snap, **F9** object snap (endpoint / midpoint / centre / quadrant /
-  intersection), **F8** ortho, and typed exact input accepting
-  `length<angle`, `dx,dy`, and absolute `x,y`.
-* **Palette** (right) — per-lane forms for shapes, booleans, bars, mesh
-  preferences, fiber items, and the materials table. With apeSteel
-  installed, a catalog box prefills the `W_face` form from any AISC v16 or
-  EN designation (in **millimetres**, apeSteel's base — and its `h` is the
-  *clear web height*, not the catalog depth `d`).
-* **Properties dock** — tick **Live** to build + analyze after each edit on
-  a worker thread (never the UI thread), and **Run M–κ** for the curve
-  above.
-* **Toolbar** — Open / Save / Undo (Ctrl+Z) / Redo (Ctrl+Y) / Copy handoff.
-
-Both optional dependencies fail soft: without apeSteel the catalog box is
-absent, without an OpenSees backend the M–κ button is greyed with guidance,
-and neither is ever required headlessly.
 
 ## Gotchas
 
@@ -173,8 +140,8 @@ and neither is ever required headlessly.
   not 16: the top and bottom rows are straight layers of 4, and each side
   contributes `bars_y - 2` interior points.
 * **`W_face`'s `h` is the clear web height** (total depth is `h + 2·tf`).
-  The catalog picker maps this for you; typing a catalog `d` by hand builds
-  a section two flange thicknesses too deep.
+  Typing a catalog `d` as `h` builds a section two flange thicknesses too
+  deep.
 * **`units` is a label.** apeGmsh is unit-agnostic; the field documents your
   choice, it never converts.
 * **Version floor.** A document opens in any loader of the same major whose

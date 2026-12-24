@@ -16,6 +16,7 @@ import * as schemaGeometry from "../src/schema/geometry.ts";
 import * as readerGeometry from "../src/reader/geometry.ts";
 import * as schemaProvenance from "../src/schema/provenance.ts";
 import * as readerProvenance from "../src/reader/provenance.ts";
+import { BASELINE } from "./contract/baseline.ts";
 import { tempDir } from "./tmpdir.ts";
 
 const app = fileURLToPath(new URL("..", import.meta.url));
@@ -305,4 +306,60 @@ test("dependency-cruiser fails when anything outside state/selectors/ imports se
   assert.match(r.out, /selectors-internal-hidden: src\/state\/planted\.ts → src\/state\/selectors\/internal\.ts/);
   assert.doesNotMatch(r.out, /selectors-internal-hidden: src\/state\/selectors\/\S+ →/, "a selector in the directory may import it");
   assert.equal(r.out.match(/error selectors-internal-hidden:/g)?.length, 2);
+});
+
+/** ADR 0145 D1 (S2): the pinned importers of the SceneInputs kernels, summed over the kernels (scripts/adr0145-baseline.json). Lowering it is welcome; raising it is a maintainer gate (D8). */
+const KERNEL_IMPORTERS_PIN = BASELINE.kernelImporters;
+
+test("dependency-cruiser fails when a file outside its pinned list imports a SceneInputs kernel, or anything imports an unlisted kernel, and exempts import type (ADR 0145 S2)", () => {
+  const dir = plant(
+    "agv-lint-kernels-",
+    {
+      "src/renderer/planted.ts":
+        'import { visibleMaps } from "../state/kernels/visible.ts";\nimport { deformedPositions } from "../state/kernels/deform.ts";\nimport type { Drawn } from "../state/kernels/visible.ts";\nexport const x = [visibleMaps, deformedPositions, null as unknown as Drawn];\n',
+      "src/state/kernels/planted.ts": "export const plantedKernel = 1;\n",
+    },
+    // A pinned importer of one kernel reaching another kernel and a kernel no list names.
+    { "src/state/hinges.ts": '\nimport { deformedPositions as plantedDeform } from "./kernels/deform.ts";\nimport { plantedKernel } from "./kernels/planted.ts";\nexport const planted = [plantedDeform, plantedKernel];\n' },
+  );
+  const r = cruise(dir);
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /kernel-importers: src\/renderer\/planted\.ts → src\/state\/kernels\/visible\.ts/);
+  assert.match(r.out, /kernel-importers: src\/renderer\/planted\.ts → src\/state\/kernels\/deform\.ts/);
+  assert.match(r.out, /kernel-importers: src\/state\/hinges\.ts → src\/state\/kernels\/deform\.ts/, "a list is per kernel");
+  assert.match(r.out, /kernel-importers: src\/state\/hinges\.ts → src\/state\/kernels\/planted\.ts/, "an unlisted kernel has no importer");
+  assert.equal(r.out.match(/error kernel-importers:/g)?.length, 4, "the type-only import is exempt");
+});
+
+test("the kernels' importer lists only shrink: their total is the pin (ADR 0145 S2, D8)", () => {
+  const config = createRequire(import.meta.url)(join(app, ".dependency-cruiser.cjs")) as { forbidden: { name: string; from: { pathNot?: string | string[] } }[] };
+  const listed = config.forbidden
+    .filter((r) => r.name === "kernel-importers" && Array.isArray(r.from.pathNot))
+    .flatMap((r) => (r.from.pathNot as string[]).filter((p) => p !== "^src/state/kernels/"));
+  assert.equal(listed.length, KERNEL_IMPORTERS_PIN, `the kernels have ${listed.length} pinned importers, the pin is ${KERNEL_IMPORTERS_PIN}: a dropped importer lowers the pin; adding one is a maintainer gate (ADR 0145 D8)`);
+});
+
+/** POSITIONS_IMPORTERS' length (scripts/adr0145-baseline.json): only the SceneInputs derivation computes positions; lowering is welcome, raising is a maintainer gate. */
+const POSITIONS_IMPORTERS_PIN = BASELINE.positionsImporters;
+
+test("dependency-cruiser fails when anything but the SceneInputs derivation imports positionsFor/deformFull, and exempts import type (ADR 0145 S2, review F4)", () => {
+  const dir = plant(
+    "agv-lint-positions-",
+    {
+      "src/renderer/planted.ts":
+        'import { positionsFor } from "./positions.ts";\nimport type { deformFull } from "./positions.ts";\nexport const x = [positionsFor, null as unknown as typeof deformFull];\n',
+    },
+    {},
+  );
+  const r = cruise(dir);
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /positions-importers: src\/renderer\/planted\.ts → src\/renderer\/positions\.ts/);
+  assert.equal(r.out.match(/error positions-importers:/g)?.length, 1, "the type-only import is exempt, and sceneInputs.ts is allowed");
+});
+
+test("the positions module's importer list only shrinks: its length is the pin (ADR 0145 S2, D8)", () => {
+  const config = createRequire(import.meta.url)(join(app, ".dependency-cruiser.cjs")) as { forbidden: { name: string; from: { pathNot?: string | string[] } }[] };
+  const rule = config.forbidden.find((r) => r.name === "positions-importers");
+  assert.ok(rule && Array.isArray(rule.from.pathNot), "the positions-importers rule lists its importers");
+  assert.equal(rule.from.pathNot.length, POSITIONS_IMPORTERS_PIN, `positions.ts has ${rule.from.pathNot.length} pinned importers, the pin is ${POSITIONS_IMPORTERS_PIN} (ADR 0145 D8)`);
 });

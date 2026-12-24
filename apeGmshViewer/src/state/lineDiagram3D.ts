@@ -46,6 +46,7 @@ export interface BeamDiagramSpan3D {
   nodeEnd?: number;
   pStart: [number, number, number];
   pEnd: [number, number, number];
+  /** its undeformed (clear) length, never the drawn chord's */
   length: number;
   xLocal: [number, number, number];
   extrudeDir: [number, number, number];
@@ -144,11 +145,16 @@ export interface BuildLineDiagram3DOptions {
   lineElement: Int32Array;
   /** Current drawn line segment positions (`Float32Array`, 6 floats per segment — deformed when `deform.on` is true). */
   drawnLinePositions: Float32Array;
+  /**
+   * The same segments undeformed: a beam's length, for its span loads and its chart, is read here, never on the drawn
+   * shape, whose exaggerated displacement stretches it. Required while `deformed`; else `drawnLinePositions` is it.
+   */
+  baseLinePositions?: Float32Array;
   /** Optional node tags per drawn line segment (2 per segment, `MeshInfo.vertexNodes.line`), used for the P0-2 element vs. cell orientation check. */
   lineNodes?: ArrayLike<number>;
   /** Optional OpenSees element connectivity `[iNode, jNode]` by `.ladruno` element ID, used for the P0-2 orientation check when `Decl.element.inlineNodes` is empty. */
   elementNodesById?: ReadonlyMap<number, readonly [number, number]>;
-  /** Optional indices of visible line segments (from `renderer/visible.ts`); if omitted, all segments in `lineElement` are considered. */
+  /** Optional indices of visible line segments (from `state/kernels/visible.ts`); if omitted, all segments in `lineElement` are considered. */
   visibleLineMap?: Int32Array;
   /** `.ladruno` single-step line-station data. */
   stepData: LadrunoLineStationStep;
@@ -228,19 +234,17 @@ function arrayDigest(arr: ArrayLike<number> | undefined | null): string {
   return `${n}:${(h1 >>> 0).toString(16)}:${(h2 >>> 0).toString(16)}`;
 }
 
-const objIds = new WeakMap<object, number>();
-let nextObjId = 1;
+/** Each object's token: 128 random bits, so no two live objects share one (odds 2^-128 a pair) and no module counter is needed (ADR 0145 D2). */
+const objIds = new WeakMap<object, string>();
 
+/** The identities of `objs` as a string: the same objects give the same digest, any other object another one. */
 export function stateObjectDigest(...objs: readonly (object | null | undefined)[]): string {
   return objs
     .map((o) => {
       if (!o) return "0";
       let id = objIds.get(o);
-      if (id === undefined) {
-        id = nextObjId++;
-        objIds.set(o, id);
-      }
-      return String(id);
+      if (id === undefined) objIds.set(o, (id = Array.from(crypto.getRandomValues(new Uint32Array(4)), (x) => x.toString(36)).join(".")));
+      return id;
     })
     .join(":");
 }
@@ -270,21 +274,21 @@ interface LineDiagram3DCacheEntry {
   geom: LineDiagram3DGeometry;
 }
 
-// One slot, shared on purpose: Effects.syncLineDiagram and LineDiagramLayer.sync pass the same options for a step, drawn positions included, so one builds and the other hits (#3315; e2b_perf Perf 1, Perf 5).
-let lastLineDiagram3DCache: LineDiagram3DCacheEntry | null = null;
-let lineDiagram3DBuildCount = 0;
+// One slot per declarations, shared on purpose: Effects.syncLineDiagram and LineDiagramLayer.sync pass the same options
+// for a step, drawn positions included, so one builds and the other hits (#3315; e2b_perf Perf 1, Perf 5). Keyed by the
+// declarations the entry is built on (ADR 0145 D2: never a module slot every viewport and every fresh run shares).
+const builds = new WeakMap<Readonly<Record<DeclPath, Decl>>, { last: LineDiagram3DCacheEntry | null; count: number }>();
 
-/** Total number of non-cached `buildLineDiagram3D` geometry builds executed. */
-// test hook: reads the counter that buildLineDiagram3D increments at `lineDiagram3DBuildCount++` (non-cached build path)
-export function getLineDiagram3DBuildCount(): number {
-  return lineDiagram3DBuildCount;
+/** The number of non-cached `buildLineDiagram3D` geometry builds executed on `decls`. */
+// test hook: reads the count that buildLineDiagram3D increments at `slot.count++` (non-cached build path)
+export function getLineDiagram3DBuildCount(decls: Readonly<Record<DeclPath, Decl>>): number {
+  return builds.get(decls)?.count ?? 0;
 }
 
-/** Reset the `buildLineDiagram3D` build counter and memoization cache (for tests). */
-// test hook: zeroes the counter that buildLineDiagram3D increments at `lineDiagram3DBuildCount++`, and clears its cache
-export function resetLineDiagram3DBuildCount(): void {
-  lineDiagram3DBuildCount = 0;
-  lastLineDiagram3DCache = null;
+/** Reset the `buildLineDiagram3D` build count and memoization cache of `decls` (for tests). */
+// test hook: zeroes the count that buildLineDiagram3D increments at `slot.count++`, and clears its cache
+export function resetLineDiagram3DBuildCount(decls: Readonly<Record<DeclPath, Decl>>): void {
+  builds.delete(decls);
 }
 
 export const SIGN_POS_RGB: readonly [number, number, number] = hexToRgb(DARK.ok);
@@ -344,6 +348,8 @@ export function buildLineDiagram3D(opts: BuildLineDiagram3DOptions): LineDiagram
   const axisChoice = localAxisForComponent(component);
   const needs3dFrame = requires3dFrame(component);
   const is2D = opts.ndm === 2;
+  if (opts.deformed && !opts.baseLinePositions) throw new RangeError("a deformed line diagram needs baseLinePositions: a beam's length is its undeformed one");
+  const baseLine = opts.baseLinePositions ?? opts.drawnLinePositions;
 
   const viewDirKey =
     plane === "screen" && opts.cameraViewDir
@@ -372,6 +378,7 @@ export function buildLineDiagram3D(opts: BuildLineDiagram3DOptions): LineDiagram
     visibleLineDigest(opts.visibleLineMap, opts.lineElement.length),
     arrayDigest(opts.lineElement),
     arrayDigest(opts.drawnLinePositions),
+    arrayDigest(opts.baseLinePositions),
     arrayDigest(opts.lineNodes),
     arrayDigest(opts.stepData.elementIndex),
     arrayDigest(opts.stepData.stationNaturalCoord),
@@ -386,7 +393,9 @@ export function buildLineDiagram3D(opts: BuildLineDiagram3DOptions): LineDiagram
     arrayDigest(opts.stepData.companionStep?.values),
   ].join("|");
 
-  const cached = lastLineDiagram3DCache;
+  let slot = builds.get(opts.decls);
+  if (!slot) builds.set(opts.decls, (slot = { last: null, count: 0 }));
+  const cached = slot.last;
   if (
     cached &&
     cached.key === cacheKey &&
@@ -408,7 +417,7 @@ export function buildLineDiagram3D(opts: BuildLineDiagram3DOptions): LineDiagram
     }
   }
 
-  lineDiagram3DBuildCount++;
+  slot.count++;
 
   // Group station rows in `stepData` by element ID.
   const stationsByEid = new Map<
@@ -535,6 +544,8 @@ export function buildLineDiagram3D(opts: BuildLineDiagram3DOptions): LineDiagram
       opts.drawnLinePositions[oEnd + 4]!,
       opts.drawnLinePositions[oEnd + 5]!,
     ];
+    let bStart: [number, number, number] = [baseLine[oStart]!, baseLine[oStart + 1]!, baseLine[oStart + 2]!];
+    let bEnd: [number, number, number] = [baseLine[oEnd + 3]!, baseLine[oEnd + 4]!, baseLine[oEnd + 5]!];
 
     // P0-2: Cross-check element connectivity (iNode, jNode) against cell corner nodes (nStart, nEnd).
     const declObj = opts.decls[decl];
@@ -559,6 +570,7 @@ export function buildLineDiagram3D(opts: BuildLineDiagram3DOptions): LineDiagram
         } else if (iNode === nEnd && jNode === nStart && iNode !== jNode) {
           // Reversed orientation: flip pStart <-> pEnd so xi = -1 sits at iNode and xLocal runs iNode -> jNode.
           [pStart, pEnd] = [pEnd, pStart];
+          [bStart, bEnd] = [bEnd, bStart];
           nodeStart = iNode;
           nodeEnd = jNode;
         } else {
@@ -578,17 +590,24 @@ export function buildLineDiagram3D(opts: BuildLineDiagram3DOptions): LineDiagram
         pStart = [pStart[0] + jnt.dI[0], pStart[1] + jnt.dI[1], pStart[2] + jnt.dI[2]];
         pEnd = [pEnd[0] + jnt.dJ[0], pEnd[1] + jnt.dJ[1], pEnd[2] + jnt.dJ[2]];
       }
+      // An end zone runs along the element: the undeformed one's is its own.
+      const base = resolveElementJointOffset(meta0.type, meta0.args, bStart, bEnd, jntByTransfTag);
+      if (base) {
+        bStart = [bStart[0] + base.dI[0], bStart[1] + base.dI[1], bStart[2] + base.dI[2]];
+        bEnd = [bEnd[0] + base.dJ[0], bEnd[1] + base.dJ[1], bEnd[2] + base.dJ[2]];
+      }
     }
 
     const dx = pEnd[0] - pStart[0];
     const dy = pEnd[1] - pStart[1];
     const dz = pEnd[2] - pStart[2];
-    const length = Math.hypot(dx, dy, dz);
-    if (!Number.isFinite(length) || length < 1e-12) {
+    const chord = Math.hypot(dx, dy, dz);
+    const length = Math.hypot(bEnd[0] - bStart[0], bEnd[1] - bStart[1], bEnd[2] - bStart[2]);
+    if (!Number.isFinite(chord) || chord < 1e-12 || !Number.isFinite(length) || length < 1e-12) {
       skippedZeroLengthBeams++;
       continue;
     }
-    const xLocal: [number, number, number] = [dx / length, dy / length, dz / length];
+    const xLocal: [number, number, number] = [dx / chord, dy / chord, dz / chord];
 
     let extrudeDir: [number, number, number];
     let zRecSource: ZRecSource;
@@ -949,7 +968,7 @@ export function buildLineDiagram3D(opts: BuildLineDiagram3DOptions): LineDiagram
     spanReasons: [...spanReasonSet],
   };
 
-  lastLineDiagram3DCache = {
+  slot.last = {
     key: cacheKey,
     decls: opts.decls,
     definitions: opts.definitions ?? null,

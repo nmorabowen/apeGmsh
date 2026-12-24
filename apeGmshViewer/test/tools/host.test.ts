@@ -81,7 +81,7 @@ test("the context names the file, not its path, and carries the step with playba
   const s = { ...onResults(2), playing: true };
   const c = toolContextOf(s);
   assert.equal(c.model, "bridge.h5");
-  assert.deepEqual(c.step, { stage: "stage_0", stageName: "push", step: 2, steps: 4, playing: true, components: ["displacement_x", "displacement_y"] });
+  assert.deepEqual(c.step, { stage: "stage_0", stageName: "push", step: 2, steps: 4, playing: true, components: ["displacement_x", "displacement_y"], reading: 0 });
   assert.equal(c.theme, "dark");
   assert.equal(toolContextOf(reduce(initialState, { type: "fileOpened", artifact: "model", path: "/m.h5" })).step, null, "no results stage, no step");
 });

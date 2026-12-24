@@ -13,29 +13,38 @@ import type { LadrunoLineStationStep } from "./reader/ladruno.ts";
 import type { BlobStore } from "./state/blobs.ts";
 import { loadGeometry } from "./state/geometry.ts";
 import { loadModel } from "./state/load.ts";
-import { columnOf, finiteRange, finiteRangeOf, gaussCellValues, gaussFields, isNodeTopology, joinElements } from "./state/contour.ts";
-import { planeDigestOf } from "./state/tensor.ts";
-import { applyPlan, cellLookup, extrapolationVerdict, planFor, planRange, type ExtrapPlan } from "./state/extrapolation.ts";
-import { collapseZeroLength, missingDrawnNodes, spatialNdm, vertexDisplacements } from "./state/deform.ts";
-import { buildLineDiagram3D, joinLadrunoElements, stateObjectDigest, visibleLineDigest } from "./state/lineDiagram.ts";
+import { gaussFields } from "./state/contour.ts";
+import { spatialNdm } from "./state/deform.ts";
+import { collapseZeroLength } from "./state/kernels/deform.ts";
 import type { StationPoints } from "./state/gaussPoints.ts";
-import { buildHinges3D, smartHingeSize } from "./state/hinges.ts";
-import { smartNodeSize } from "./state/nodes.ts";
-import { componentOf, particleRange, type ParticleFrame } from "./renderer/particles.ts";
+import type { ParticleFrame } from "./renderer/particles.ts";
+import type { AemFrame } from "./renderer/aem.ts";
+import { aemFrameJob, aemFrameKey, aemIndexJob, aemIndexWaits, type AemFrameRead, type AemIndexRead } from "./effects/aem.ts";
+import { particleFrameJob, particleFrameKey, particleHistoryJob, particleHistoryKey, particleIndexJob, particleIndexWaits, particlePickJob, particlePickKey, type ParticleFrameRead, type ParticleHistoryRead, type ParticleIndexRead } from "./effects/particles.ts";
 import type { CombinationFetch, UserResultFetch, VariantDoor } from "./renderer/contour.ts";
 import { UserFileFeed, userCombinationColumn, userResultColumn } from "./effects/user.ts";
+import { Job } from "./effects/job.ts";
+import { elementJoinJob } from "./effects/elementJoin.ts";
+import { stepJob } from "./effects/step.ts";
+import { deformJob, type DeformRead } from "./effects/deform.ts";
+import { contourRangeJob, contourScanJob, type ScanRead, type StepRange } from "./effects/contour.ts";
+import { hingeHistoryJob } from "./effects/hinges.ts";
+import { gaussSizeJob, hingeSizeJob, nodeSizeJob } from "./effects/autoSize.ts";
+import { workspacePreviewJob } from "./effects/workspacePreview.ts";
+import { resultsOpenJob, resultsReading, type ResultsOpened } from "./effects/resultsOpen.ts";
+import { lineRangeJob, lineScanJob, scanIds, type LineRange } from "./effects/lineDiagram.ts";
 import { materialTestJobOf } from "./state/materialTest.ts";
 import { materialTestCsvName, materialTestCsvOf, materialTestPointsOf } from "./state/materialTestForm.ts";
 import type { MaterialTestRun } from "./state/types.ts";
-import { contourView, crackFieldOf, shellCrackFieldOf, deformView, elementJoinKey, hingeHistoryWanted, lineDiagramClimOf, lineDiagramKeysOf, principalFieldOf, resultsPairing, sourceFor, summarizeDrawnBeams } from "./state/selectors.ts";
+import { contourView, lineDiagramKeysOf, sourceFor } from "./state/selectors.ts";
 import type { Store } from "./state/store.ts";
 import { focusOf } from "./renderer/selection.ts";
-import { elementMaskOf, visibleMaps } from "./renderer/visible.ts";
+import { elementMaskOf, visibleMaps } from "./state/kernels/visible.ts";
 import { applyTheme } from "./theme/tokens.ts";
 import { membersOf, setKindOf } from "./state/workspace.ts";
-import type { ArtifactKind, ContourScan, ElementJoinVerdict, LineDiagramBeamSummary, LineStationComponent, ParticleStageInfo, ResultsInfo, State, WorkspaceEdit, WorkspaceIn, WorkspacePageEdit, WorkspaceSaveIn } from "./state/types.ts";
+import type { ArtifactKind, ElementJoinVerdict, HingeHistory, ParticlePickInfo, ResultsInfo, State, WorkspaceEdit, WorkspaceIn, WorkspacePageEdit, WorkspaceSaveIn } from "./state/types.ts";
 import { VARIANT_DOORS, type Bridge, type FrameTarget, type OpenSet, type StudyFeed } from "./effects/bridge.ts";
-import { blobRefsOf, derivedBlocks, derivedReadOf, modelExtras, parseRefusal, provenanceStatus, sameArray, withNodes, type DerivedRead, type DisplacementData, type StepData } from "./effects/data.ts";
+import { blobRefsOf, modelExtras, parseRefusal, provenanceStatus, sameArray, withNodes, type DisplacementData, type StepData } from "./effects/data.ts";
 
 // VR4-e: the bridge types and the data helpers live in effects/bridge.ts and effects/data.ts; these names stay importable from here.
 export type { Bridge, FrameTarget, OpenSet, ParticleHarnessJob } from "./effects/bridge.ts";
@@ -45,35 +54,9 @@ export { blobRefsOf, modelExtras, parseRefusal, provenanceStatus, withNodes, typ
 /** Two animation frames: what was pushed before the call is on screen after it (the particle harness). */
 const painted = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
 
-/**
- * VR5-j4 (#3329): a thrown value as a reason, its name and message. Never
- * itself a throw: a value with no `toString` (`Object.create(null)`) or a
- * throwing getter falls back to the name, then to "unknown error".
- */
-function thrownText(err: unknown): string {
-  try {
-    return err instanceof Error ? `${err.name}: ${err.message}` : `thrown ${String(err)}`;
-  } catch {
-    try {
-      if (err instanceof Error && typeof err.name === "string") return err.name;
-    } catch {
-      // falls through to the last resort
-    }
-    return "unknown error";
-  }
-}
-
-/** VR5-j4: log a throw an effect caught (its stack, when it has one); the log itself never throws. */
-function logThrown(where: string, err: unknown): void {
-  try {
-    console.error(`apeGmshViewer: ${where}:`, err);
-  } catch {
-    console.error(`apeGmshViewer: ${where}: ${thrownText(err)}`);
-  }
-}
-
 // VR3-d: the `.user.h5` effects live in effects/user.ts; these names stay importable from here.
 export { checkCombinationDraft, saveCombinationEdit, userCombinationColumn, userResultColumn, type CombinationColumnRead, type UserTarget } from "./effects/user.ts";
+
 
 export class Effects {
   private readonly store: Store;
@@ -116,7 +99,7 @@ export class Effects {
     if (stage === null || !st || !s.results) return null;
     // Another file, or another stage of this one, never inherits these stations.
     const file = `${s.results.path}|${st.id}`;
-    const step = this.step;
+    const step = this.currentStep();
     const last = this.lastStations?.file === file ? this.lastStations : null;
     if (step && step.stage === stage) {
       const d = step.lineDiagram;
@@ -140,55 +123,65 @@ export class Effects {
     return last ? last.points : null;
   }
 
-  private syncGaussSize(s: State): void {
-    const { on, size: chosen } = s.gaussPoints;
-    if (!on || chosen !== null || !s.mesh) return;
-    const edges = this.blobs.f32(s.mesh.edgePositions);
-    const segments = edges.length ? edges : this.blobs.f32(s.mesh.linePositions);
-    const viewportPx = typeof window === "undefined" ? 900 : Math.min(window.innerWidth, window.innerHeight);
-    // Smaller than the nodes', so the two read apart when both are on.
-    const size = Math.max(2, smartNodeSize(segments, s.mesh.radius, viewportPx) - 2);
-    queueMicrotask(() => {
-      if (this.store.get().gaussPoints.size === null) this.store.dispatch({ type: "setGaussSize", size, auto: true });
-    });
-  }
-
-  private syncHingeSize(s: State): void {
-    if (!s.hinges.on || s.hinges.size !== null || !s.mesh) return;
-    const viewportPx = typeof window === "undefined" ? 900 : Math.min(window.innerWidth, window.innerHeight);
-    const size = smartHingeSize(buildHinges3D(s, this.blobs, null, null).positions, s.mesh.radius, viewportPx);
-    queueMicrotask(() => {
-      if (this.store.get().hinges.size === null) this.store.dispatch({ type: "setHinges", size, auto: true });
-    });
-  }
-
-  private syncNodeSize(s: State): void {
-    const { on, size: chosen } = s.nodes;
-    if (!on || chosen !== null || !s.mesh) return;
-    const edges = this.blobs.f32(s.mesh.edgePositions);
-    const segments = edges.length ? edges : this.blobs.f32(s.mesh.linePositions);
-    const viewportPx = typeof window === "undefined" ? 900 : Math.min(window.innerWidth, window.innerHeight);
-    const size = smartNodeSize(segments, s.mesh.radius, viewportPx);
-    queueMicrotask(() => {
-      if (this.store.get().nodes.size === null) this.store.dispatch({ type: "setNodeSize", size, auto: true });
-    });
-  }
-
   constructor(store: Store, blobs: BlobStore, bridge: Bridge, opts: { setWindowMs?: number } = {}) {
     this.store = store;
     this.blobs = blobs;
     this.bridge = bridge;
     this.user = new UserFileFeed(store, bridge);
+    this.elementJoin = new Job(elementJoinJob(blobs), store);
+    this.stepJob = new Job(stepJob(store, blobs, bridge), store);
+    this.deformJob = new Job(deformJob(blobs, () => this.currentStep()), store);
+    this.contourRange = new Job(contourRangeJob(blobs, () => this.currentStep()), store);
+    // One source of scan ids for both scans: main echoes them, so a progress report is never taken for the other's.
+    const nextScanId = scanIds();
+    const scan = contourScanJob(store, blobs, bridge, nextScanId);
+    this.contourScan = new Job(scan.spec, store);
+    const lineScan = lineScanJob(store, bridge, nextScanId);
+    this.lineScan = new Job(lineScan.spec, store);
+    this.scanProgress = (p) => {
+      scan.progress(p);
+      lineScan.progress(p);
+    };
+    this.hingeHistory = new Job(hingeHistoryJob(bridge), store);
+    this.resultsOpen = new Job(resultsOpenJob(store, blobs, bridge), store);
+    this.nodeSize = new Job(nodeSizeJob(blobs), store);
+    this.hingeSize = new Job(hingeSizeJob(blobs), store);
+    this.gaussSize = new Job(gaussSizeJob(blobs), store);
+    this.workspacePreview = new Job(workspacePreviewJob(blobs), store);
+    this.lineRange = new Job(
+      lineRangeJob(store, {
+        blobs,
+        step: () => this.currentStep(),
+        displacement: () => this.currentDisplacement(),
+        viewDir: () => (typeof this.frameTarget?.viewNormal === "function" ? this.frameTarget.viewNormal() : [0, 0, -1]),
+        // The beams the viewport draws: the step's own element activity too (SceneInputs.drawn, #3408).
+        drawnLines: (s, active) =>
+          s.mesh ? visibleMaps(s.mesh.legend, s.visibility.hidden, blobs.i32(s.mesh.lineGroup), blobs.i32(s.mesh.triGroup), elementMaskOf(s, s.mesh, blobs, active)).lineMap : undefined,
+        collapse: (base, deformed) => void collapseZeroLength(base, deformed),
+      }),
+      store,
+    );
+    // The particle reads (effects/particles.ts): the index the set calls for, then the reads over what it landed.
+    const index = particleIndexJob(store, bridge);
+    this.particleIndex = new Job(index.spec, store);
+    const particleInputs = { index: index.index, target: () => this.frameTarget };
+    this.particleFrame = new Job(particleFrameJob(store, bridge, particleInputs), store);
+    this.particlePick = new Job(particlePickJob(store, bridge, particleInputs), store);
+    this.particleHistory = new Job(particleHistoryJob(store, bridge, particleInputs), store);
+    // The AEM reads (effects/aem.ts): the index the open results file calls for, then the frame over what it landed.
+    const aemIndex = aemIndexJob(store, bridge);
+    this.aemIndex = new Job(aemIndex.spec, store);
+    this.aemFrame = new Job(aemFrameJob(store, bridge, { index: aemIndex.index }), store);
     this.setWindowMs = opts.setWindowMs ?? 1000;
     // VU9a: the sets panel's saves reach main in every mode; main writes only from the human's window and refuses the rest.
     this.carryWorkspaceSaves();
-    this.previewWorkspace();
     // A file rewritten on disk (D1 rewrites on every run) is read again; one
     // that changes mid-read is re-read when that read ends (see `open`).
     this.off.push(
-      this.store.subscribe((s) => {
+      this.store.subscribe((s, prev) => {
         const m = s.artifacts.model;
-        if (!m || !m.stale || this.reading) return;
+        // Only a change of the artifact itself (a `fileChanged`) asks for a read: an event that touches nothing of it (a job landing, a camera move) never re-reads a model that stays stale after its retries ran out.
+        if (!m || !m.stale || this.reading || m === prev.artifacts.model) return;
         if (Effects.isSet(s)) return this.scheduleSetReload();
         // A change after the retries ran out starts a fresh count.
         if (m.status === "failed" && m.path === this.retryPath && this.retries >= Effects.MAX_RETRIES) this.retries = 0;
@@ -196,9 +189,9 @@ export class Effects {
       }),
       // The geometry sibling is re-read the same way (no retries: a failed
       // read shows, and the next change reads it again).
-      this.store.subscribe((s) => {
+      this.store.subscribe((s, prev) => {
         const g = s.artifacts.geometry;
-        if (!g || !g.stale || this.readingGeometry) return;
+        if (!g || !g.stale || this.readingGeometry || g === prev.artifacts.geometry) return;
         if (Effects.isSet(s)) return this.scheduleSetReload();
         void this.openGeometry(g.path);
       }),
@@ -214,28 +207,46 @@ export class Effects {
     // selector, so the re-read re-pairs); the current results step is
     // fetched whenever the phase names a step that is not the one fetched.
     this.off.push(
-      this.store.subscribe((s) => {
-        const r = s.artifacts.results;
-        if (!r || !r.stale || this.readingResults) return;
-        void this.openResults(r.path);
+      this.store.subscribe((s) => this.resultsOpen.sync(s)),
+      // The index read, replaced or closed: the blobs it put and the stations read from it go with it, and the state's own are kept.
+      this.store.subscribe((s, prev) => {
+        if (s.results === prev.results) return;
+        this.lastStations = null;
+        this.blobs.retain(blobRefsOf(s));
       }),
-      this.store.subscribe((s) => this.syncStep(s)),
-      this.store.subscribe((s) => this.syncHingeHistory(s)),
-      // V4c1: the contour's step range and history scan follow what is shown.
-      this.store.subscribe((s) => this.syncContour(s)),
+      this.store.subscribe((s) => this.stepJob.sync(s)),
+      this.store.subscribe((s) => this.hingeHistory.sync(s)),
+      // V4c1: the contour's step range and history scan follow what is shown (Jobs, after the step's).
+      this.store.subscribe((s) => this.contourRange.sync(s)),
+      this.store.subscribe((s) => this.contourScan.sync(s)),
       // V4c2a: the picked element field's rows joined to the mesh.
       this.store.subscribe((s) => this.syncJoin(s)),
-      // V4d: the displacement of the step shown, and the count of drawn nodes without one.
-      this.store.subscribe((s) => this.syncDeform(s)),
-      // 3-D line diagram step range and history scan.
-      this.store.subscribe((s) => this.syncLineDiagram(s)),
+      // V4d: the displacement of the step shown, and the count of drawn nodes without one (a Job, after the step's).
+      this.store.subscribe((s) => this.deformJob.sync(s)),
+      // 3-D line diagram step range and history scan (Jobs, after the step's and the displacement's).
+      this.store.subscribe((s) => this.lineRange.sync(s)),
+      this.store.subscribe((s) => this.lineScan.sync(s)),
       // The node markers' size, chosen when they turn on and the size is automatic.
-      this.store.subscribe((s) => this.syncNodeSize(s)),
-      this.store.subscribe((s) => this.syncHingeSize(s)),
-      this.store.subscribe((s) => this.syncGaussSize(s)),
-      // ADR 0134 D5: the particle index the set calls for, then the frame the state names.
-      this.store.subscribe((s) => this.syncParticles(s)),
+      this.store.subscribe((s) => this.nodeSize.sync(s)),
+      this.store.subscribe((s) => this.hingeSize.sync(s)),
+      this.store.subscribe((s) => this.gaussSize.sync(s)),
+      // VU9a: the members a workspace save would take, for the sets panel.
+      this.store.subscribe((s) => this.workspacePreview.sync(s)),
+      // ADR 0134 D5: the particle index the set calls for (a Job, once the results are settled), then the frame the state names.
+      this.store.subscribe((s) => {
+        if (!particleIndexWaits(s)) this.particleIndex.sync(s);
+      }),
+      // The frame, the picked particles and their history are Jobs (after the index's); the frame is then drawn from the job's value.
+      this.store.subscribe((s) => this.particleFrame.sync(s)),
       this.store.subscribe((s) => this.syncParticleFrame(s)),
+      this.store.subscribe((s) => this.particlePick.sync(s)),
+      this.store.subscribe((s) => this.particleHistory.sync(s)),
+      // ADR 0142 D5: the Contract 2 AEM index, static stage model, and single-output frame.
+      this.store.subscribe((s) => {
+        if (!aemIndexWaits(s)) this.aemIndex.sync(s);
+      }),
+      this.store.subscribe((s) => this.aemFrame.sync(s)),
+      this.store.subscribe((s) => this.syncAemFrame(s)),
       // ADR 0135: the material tester run the state calls for.
       this.store.subscribe((s) => this.syncMaterialTest(s)),
       this.store.subscribe((s) => this.syncMaterialTestSave(s)),
@@ -245,16 +256,7 @@ export class Effects {
       if (typeof off === "function") this.off.push(off);
     }
     if (typeof this.bridge.onScanProgress === "function") {
-      const off = this.bridge.onScanProgress((p) => {
-        const run = this.scanRun;
-        if (run && p.scanId === run.id) {
-          this.store.dispatch({ type: "contourScan", scan: { key: run.key, status: "running", done: p.done, total: p.total, min: null, max: null, error: null } });
-        }
-        const lineRun = this.lineScanRun;
-        if (lineRun && p.scanId === lineRun.id) {
-          this.store.dispatch({ type: "lineDiagramScan", scan: { key: lineRun.key, status: "running", done: p.done, total: p.total, min: null, max: null, error: null } });
-        }
-      });
+      const off = this.bridge.onScanProgress((p) => this.scanProgress(p));
       if (typeof off === "function") this.off.push(off);
     }
     // frameSelection: the camera frames the selection's bounds (from the
@@ -283,8 +285,9 @@ export class Effects {
   /** Attach what `frameSelection` moves (the viewport). */
   setFrameTarget(target: FrameTarget | null): void {
     this.frameTarget = target;
-    // A particle frame pushed before the target was attached is drawn now.
+    // A particle or AEM frame pushed before the target was attached is drawn now.
     if (target !== null && this.particleShown !== null) this.pushParticles(this.particleShown);
+    if (target !== null && this.aemShown !== null) this.pushAem(this.aemShown);
   }
 
   private readingGeometry = false;
@@ -293,52 +296,31 @@ export class Effects {
 
   // -- V4b: results ----------------------------------------------------------
 
-  private readingResults = false;
-  private resultsToken = 0;
-  /** The request number of the latest step fetch; a reply with another number is dropped (latest wins). */
-  private stepSeq = 0;
-  /** What the latest fetch asked for: `<path>|<stage id>|<step>`. */
-  private stepKey: string | null = null;
-  private hingeKey: string | null = null;
-  private hingeResults: State["results"] = null;
-  private hingeSeq = 0;
-  private step: StepData | null = null;
+  /** Opens of the results file still waiting for their read to settle (`openResults`); `dispose` settles them false. */
+  private readonly resultWaiters = new Set<(ok: boolean) => void>();
+  /** The results file's index read (effects/resultsOpen.ts, a Job: ADR 0145 D5). */
+  private readonly resultsOpen: Job<ResultsOpened>;
+  /** The automatic marker sizes (effects/autoSize.ts) and the workspace save's members (effects/workspacePreview.ts): Jobs, ADR 0145 D5. */
+  private readonly nodeSize: Job<number>;
+  private readonly hingeSize: Job<number>;
+  private readonly gaussSize: Job<number>;
+  private readonly workspacePreview: Job<NonNullable<State["workspace"]["preview"]>>;
 
-  /** The current step's data, or null; never a step other than the one the store shows. */
+  /** The current step's data, or null; never a step other than the one the store shows (the step job's value: effects/step.ts). */
   currentStep(): StepData | null {
-    return this.step;
+    return this.stepJob.value(this.store.get());
   }
 
-  // -- V4c1: the contour's step range and history scan ------------------------
+  // -- V4c1: the contour's step range and history scan (effects/contour.ts, two Jobs: ADR 0145 D5) ----
 
-  /** The step data the last step range was measured on, and its key (a re-fetch or another pick measures again). */
-  private rangeFor: { key: string; data: StepData } | null = null;
-  /** The running history scan: its id (main echoes it) and key. */
-  private scanRun: { id: number; key: string } | null = null;
-  private scanSeq = 0;
-  /** Finished scans of the file read now, by key (cleared when it is read again). */
-  private readonly scanCache = new Map<string, { min: number | null; max: number | null; total: number }>();
-
-  /** Stop the running scan, in main too; its late answer is dropped. */
-  private stopScan(): void {
-    const run = this.scanRun;
-    if (!run) return;
-    this.scanRun = null;
-    if (typeof this.bridge.cancelResultsScan === "function") void this.bridge.cancelResultsScan(run.id).catch(() => undefined);
-  }
-
-  // -- 3-D line diagram step range and history scan ---------------------------
-
-  private lineRangeFor: { key: string; data: StepData } | null = null;
-  private lineScanRun: { id: number; key: string } | null = null;
-  private readonly lineScanCache = new Map<string, { min: number | null; max: number | null; total: number }>();
+  // -- 3-D line diagram step range and history scan (effects/lineDiagram.ts, two Jobs: ADR 0145 D5) ----
 
   /** The current line diagram step data and its key, or null. */
   currentLineDiagram(): { key: string; step: LadrunoLineStationStep } | null {
     const s = this.store.get();
     const ldKeys = lineDiagramKeysOf(s);
     const at = s.phase.at;
-    const data = this.step;
+    const data = this.currentStep();
     if (
       !ldKeys ||
       at?.kind !== "results" ||
@@ -353,818 +335,44 @@ export class Effects {
     return { key: ldKeys.step, step: data.lineDiagram };
   }
 
-  private stopLineScan(): void {
-    const run = this.lineScanRun;
-    if (!run) return;
-    this.lineScanRun = null;
-    if (typeof this.bridge.cancelResultsScan === "function") void this.bridge.cancelResultsScan(run.id).catch(() => undefined);
-  }
-
-  private syncLineDiagram(s: State): void {
-    const ldKeys = lineDiagramKeysOf(s);
-    if (!s.lineDiagram.on || !ldKeys || s.lineDiagram.component === null) {
-      if (this.lineScanRun) this.stopLineScan();
-      return;
-    }
-    const at = s.phase.at;
-    const data = this.step;
-    if (
-      at?.kind === "results" &&
-      data &&
-      data.stage === at.stage &&
-      data.step === at.step &&
-      s.resultStep?.status === "ready"
-    ) {
-      if (data.lineDiagramError) {
-        const rangeContextKey = `${ldKeys.step}|error|${data.lineDiagramError}`;
-        const stepMeasured = s.lineDiagram.stepRange?.key === ldKeys.step && this.lineRangeFor?.key === rangeContextKey;
-        if (!stepMeasured && !(this.lineRangeFor && this.lineRangeFor.key === rangeContextKey && this.lineRangeFor.data === data)) {
-          this.lineRangeFor = { key: rangeContextKey, data };
-          const key = ldKeys.step;
-          const notice = data.lineDiagramError;
-          queueMicrotask(() => this.store.dispatch({ type: "lineDiagramStepRange", key, min: null, max: null, notice }));
-        }
-      } else if (data.lineDiagram && data.lineDiagram.component === s.lineDiagram.component) {
-        const dv = deformView(s);
-        const deformActive = s.deform.on && (dv.state === "ready" || dv.state === "partial" || dv.state === "loading");
-        const deformCtx = s.deform.on ? `def:${dv.state}:${s.deform.scale}:${this.disp?.key ?? "none"}` : "undef";
-        const lineElementArr = s.mesh ? this.blobs.i32(s.mesh.lineElement) : null;
-        const visibleIndices = s.mesh
-          ? visibleMaps(
-              s.mesh.legend,
-              s.visibility.hidden,
-              this.blobs.i32(s.mesh.lineGroup),
-              this.blobs.i32(s.mesh.triGroup),
-              elementMaskOf(s, s.mesh, this.blobs),
-            ).lineMap
-          : undefined;
-        const visDigest = visibleLineDigest(visibleIndices, lineElementArr?.length);
-        const cameraViewDir: readonly [number, number, number] =
-          typeof this.frameTarget?.viewNormal === "function" ? this.frameTarget.viewNormal() : [0, 0, -1];
-        const planeKey =
-          s.lineDiagram.plane === "screen"
-            ? `screen:${cameraViewDir[0].toFixed(5)},${cameraViewDir[1].toFixed(5)},${cameraViewDir[2].toFixed(5)}`
-            : s.lineDiagram.plane;
-        const defsKey = `defs:${stateObjectDigest(s.decls, s.definitions, s.sequence)}`;
-        const clim = lineDiagramClimOf(s);
-        const climTuple: readonly [number, number] | null =
-          clim.mode !== "step" && clim.min !== null && clim.max !== null ? [clim.min, clim.max] : null;
-        const climKey =
-          clim.mode === "step"
-            ? "step-auto"
-            : climTuple
-              ? `${climTuple[0]}|${climTuple[1]}`
-              : "null|null";
-        const rangeContextKey = `${ldKeys.step}|st:${at.stage}|t:${data.lineDiagram.time}|${planeKey}|${deformCtx}|${visDigest}|${defsKey}|${s.mesh?.linePositions.id ?? "nomesh"}|${climKey}`;
-        const stepMeasured = s.lineDiagram.stepRange?.key === ldKeys.step && this.lineRangeFor?.key === rangeContextKey;
-        if (!stepMeasured && !(this.lineRangeFor && this.lineRangeFor.key === rangeContextKey && this.lineRangeFor.data === data)) {
-          this.lineRangeFor = { key: rangeContextKey, data };
-          let r: { min: number; max: number } | null;
-          let notice: string | null = null;
-          let drawnBeams: LineDiagramBeamSummary[] = [];
-          if (s.mesh && lineElementArr && s.results && resultsPairing(s).state === "paired") {
-            const join = joinLadrunoElements(s.decls, resultsPairing(s), s.results.elementIndexSpace);
-            if (!join.ok) {
-              r = null;
-              notice = join.reason;
-            } else {
-              const basePos = this.blobs.f32(s.mesh.linePositions);
-              let drawnLinePositions = basePos;
-              let deformApplied = false;
-              if (deformActive && this.disp && this.disp.key === dv.keys.disp && this.disp.line.d.length === basePos.length) {
-                drawnLinePositions = new Float32Array(basePos.length);
-                const scale = s.deform.scale;
-                const rawLine = this.disp.line.d;
-                for (let i = 0; i < basePos.length; i++) {
-                  drawnLinePositions[i] = basePos[i]! + scale * rawLine[i]!;
-                }
-                // Zero-length segments stay zero-length, as the viewport draws them (renderer/deform.ts deformFull), so
-                // LineDiagramLayer passes buildLineDiagram3D the same positions and its call hits this build (#3315).
-                collapseZeroLength(basePos, drawnLinePositions);
-                deformApplied = true;
-              }
-              if (s.deform.on && !deformApplied) {
-                r = null;
-                notice =
-                  dv.state === "unavailable" || dv.state === "refused"
-                    ? `Deformed line diagram hidden: displacement data is unavailable or does not match the drawn 1-D mesh (${dv.reason}).`
-                    : "Deformed line diagram hidden: displacement data is unavailable or does not match the drawn 1-D mesh.";
-              } else {
-                const lineNodes = this.blobs.get(s.mesh.vertexNodes.line) as Float64Array;
-                const activeTheme =
-                  typeof document !== "undefined" && document.documentElement?.dataset?.["theme"] === "light"
-                    ? "light"
-                    : "dark";
-                const geom = buildLineDiagram3D({
-                  decls: s.decls,
-                  definitions: s.definitions,
-                  sequence: s.sequence,
-                  resultsStage: s.results.stages[at.stage] ?? null,
-                  stageIndex: at.stage,
-                  stepTime: data.lineDiagram.time,
-                  meshElements: s.mesh.elements,
-                  lineElement: lineElementArr,
-                  drawnLinePositions,
-                  lineNodes,
-                  visibleLineMap: visibleIndices,
-                  stepData: data.lineDiagram,
-                  join,
-                  ndm: s.ndm.ndm,
-                  charLength: 0.8 * s.mesh.radius,
-                  deformed: deformApplied,
-                  scale: s.lineDiagram.scale,
-                  flipSign: s.lineDiagram.flipSign,
-                  cmap: s.lineDiagram.cmap,
-                  plane: s.lineDiagram.plane,
-                  cameraViewDir,
-                  clim: climTuple,
-                  theme: activeTheme,
-                });
-                r = geom.beams.length > 0 ? finiteRangeOf(geom.beams.map((b) => b.values)) : null;
-                notice = geom.notice;
-                drawnBeams = summarizeDrawnBeams(geom, lineNodes);
-              }
-            }
-          } else {
-            r = finiteRange([data.lineDiagram.values], false);
-            if (s.mesh && s.results) {
-              const p = resultsPairing(s);
-              if (p.state === "mismatch" || p.state === "unpairable") notice = p.reason;
-            } else if (!s.mesh) {
-              notice = "No model mesh is loaded to draw 1-D beam diagrams.";
-            }
-          }
-          const key = ldKeys.step;
-          queueMicrotask(() =>
-            this.store.dispatch({
-              type: "lineDiagramStepRange",
-              key,
-              min: r?.min ?? null,
-              max: r?.max ?? null,
-              notice,
-              drawnBeams,
-            }),
-          );
-        }
-      }
-    }
-    const want = s.lineDiagram.range === "history" ? ldKeys.scan : null;
-    if (want === (this.lineScanRun?.key ?? null)) return;
-    if (this.lineScanRun) this.stopLineScan();
-    if (want === null) return;
-    if (s.lineDiagram.scan?.key === want && s.lineDiagram.scan.status !== "running") return;
-    const cached = this.lineScanCache.get(want);
-    if (cached) {
-      queueMicrotask(() =>
-        this.store.dispatch({
-          type: "lineDiagramScan",
-          scan: { key: want, status: "done", done: cached.total, total: cached.total, min: cached.min, max: cached.max, error: null },
-        }),
-      );
-      return;
-    }
-    this.startLineScan(s, want, s.lineDiagram.component);
-  }
-
-  private startLineScan(s: State, key: string, component: LineStationComponent): void {
-    const info = s.results!;
-    const at = s.phase.at as { kind: "results"; stage: number };
-    const st = info.stages[at.stage]!;
-    const id = ++this.scanSeq;
-    this.lineScanRun = { id, key };
-    const total = st.time.length;
-    const report = (scan: ContourScan) =>
-      this.store.dispatch({ type: "lineDiagramScan", scan });
-    queueMicrotask(() => {
-      if (this.lineScanRun?.id !== id) return;
-      report({ key, status: "running", done: 0, total, min: null, max: null, error: null });
-      if (typeof this.bridge.scanResults !== "function") {
-        this.lineScanRun = null;
-        report({ key, status: "failed", done: 0, total, min: null, max: null, error: "this build has no history scan" });
-        return;
-      }
-      void this.bridge
-        .scanResults({ path: info.path, stage: st.id, components: [component], magnitude: false, scanId: id, source: "line" })
-        .catch((err: unknown) => ({ ok: false as const, scanId: id, error: err instanceof Error ? err.message : String(err) }))
-        .then((res) => {
-          if (this.lineScanRun?.id !== id || res.scanId !== id) return;
-          this.lineScanRun = null;
-          if (res.ok) {
-            this.lineScanCache.set(key, { min: res.min, max: res.max, total: res.steps });
-            report({ key, status: "done", done: res.steps, total: res.steps, min: res.min, max: res.max, error: null });
-            return;
-          }
-          if ("cancelled" in res && res.cancelled) return;
-          report({ key, status: "failed", done: 0, total, min: null, max: null, error: res.error });
-          if ("changed" in res && res.changed) this.store.dispatch({ type: "fileChanged", path: info.path });
-        });
-    });
-  }
-
-  /**
-   * Measure the step range of the pick on screen once its step data is here,
-   * and run the history scan the range mode needs: one scan at a time, for
-   * the key on screen; a new field, component, stage or file cancels it.
-   */
-  private syncContour(s: State): void {
-    const v = contourView(s);
-    if (v.state !== "ready" && v.state !== "element") {
-      if (this.scanRun) this.stopScan();
-      return;
-    }
-    const at = s.phase.at;
-    const data = this.step;
-    if (at?.kind === "results" && data && data.stage === at.stage && data.step === at.step && s.resultStep?.status === "ready") {
-      // V4c2a: an element field is measured on the step fetched with its component (a fetch without it is replaced).
-      const fetched = v.state === "ready" || data.element === v.component.key;
-      if (fetched && !v.stepMeasured && !(this.rangeFor && this.rangeFor.key === v.keys.step && this.rangeFor.data === data)) {
-        // Set before measuring: a measure that throws is not tried again for this step (VR5-j4: it is logged, never
-        // rethrown; VR5-j8: it lands as the step range's failure for its key, so nothing waits on "loading").
-        this.rangeFor = { key: v.keys.step, data };
-        let r: { min: number; max: number } | null = null;
-        let error: string | null = null;
-        try {
-          if (v.state === "element" && isNodeTopology(v.topology)) {
-            // V4c2b: a node-located topology is measured on the values it draws (extrapolation overshoots the Gauss points).
-            const plan = planFor({ ...v, topology: v.topology }, s, this.blobs);
-            r = planRange(
-              applyPlan(
-                plan,
-                v.groups.map((g) => {
-                  const vals = data.gauss[g.id];
-                  if (!(vals instanceof Float64Array)) throw new Error(`element contour: the step data has no ${v.component.key} for group ${g.id}`);
-                  return vals;
-                }),
-              ),
-            );
-          } else if (v.state === "element") {
-            r = finiteRangeOf(
-              v.groups.map((g) => {
-                const vals = data.gauss[g.id];
-                if (!(vals instanceof Float64Array)) throw new Error(`element contour: the step data has no ${v.component.key} for group ${g.id}`);
-                return gaussCellValues(vals, g.nElements, g.nGauss);
-              }),
-            );
-          } else {
-            const rows = v.component.datasets.map((d) => data.nodal[d]);
-            r = rows.every((x): x is Float64Array => x instanceof Float64Array) ? finiteRange(rows, v.component.magnitude) : null;
-          }
-        } catch (err) {
-          logThrown("the contour's step range threw", err);
-          error = thrownText(err);
-        }
-        const key = v.keys.step;
-        queueMicrotask(() => this.store.dispatch({ type: "contourStepRange", key, min: r?.min ?? null, max: r?.max ?? null, error }));
-      }
-    }
-    const want = s.contour.range === "history" ? v.keys.scan : null;
-    if (want === (this.scanRun?.key ?? null)) return;
-    if (this.scanRun) this.stopScan();
-    if (want === null) return;
-    // A scan already in the store for this key (done or failed) is not run again.
-    if (s.contour.scan?.key === want && s.contour.scan.status !== "running") return;
-    const cached = this.scanCache.get(want);
-    if (cached) {
-      queueMicrotask(() =>
-        this.store.dispatch({ type: "contourScan", scan: { key: want, status: "done", done: cached.total, total: cached.total, min: cached.min, max: cached.max, error: null } }),
-      );
-      return;
-    }
-    try {
-      // V4c2b: a node-located topology's history scan carries the plan, so main measures the values drawn.
-      const plan = v.state === "element" && isNodeTopology(v.topology) ? planFor({ ...v, topology: v.topology }, s, this.blobs) : undefined;
-      // VA6d: main's scan reads stored components only, so a derived scalar's history is scanned here, step by step.
-      const derived = v.state === "element" ? derivedReadOf(v.component, s.results!.stages[(s.phase.at as { stage: number }).stage]!, s, this.blobs) : null;
-      if (v.state === "element" && derived !== null) this.startDerivedScan(s, want, derived, v.groups, plan);
-      else this.startScan(s, want, v.component.datasets, v.component.magnitude, v.state === "element", plan);
-    } catch (err) {
-      // VR5-j4 (#3329): a scan that cannot start fails, once for its key, as a scan that fails does; never rethrown.
-      logThrown("the contour's history scan could not start", err);
-      this.failScanStart(s, want, err);
-    }
-  }
-
-  /**
-   * VR5-j4: report a history scan that threw before it started as failed. Its
-   * key is the running scan's until the failure lands, so no event in between
-   * tries it again; the landed failure then holds it (a failed scan is not run
-   * again for its key).
-   */
-  private failScanStart(s: State, key: string, err: unknown): void {
-    const st = s.results!.stages[(s.phase.at as { stage: number }).stage]!;
-    const id = ++this.scanSeq;
-    this.scanRun = { id, key };
-    const total = st.time.length;
-    const error = `the history scan could not start (${thrownText(err)})`;
-    queueMicrotask(() => {
-      if (this.scanRun?.id !== id) return;
-      this.scanRun = null;
-      this.store.dispatch({ type: "contourScan", scan: { key, status: "failed", done: 0, total, min: null, max: null, error } });
-    });
-  }
-
-  /**
-   * The joins queued and not yet landed (their keys). VR5-j2 (#3326): only these
-   * hold back a repeat; once a verdict lands, the state's `contour.join` does, and
-   * a key the state dropped (a pick that left the field) is joined again.
-   */
-  private readonly joinsInFlight = new Set<string>();
-
-  /**
-   * VR5-j4 (#3329): the last key whose join threw, the throws in a row for it,
-   * and, from the second, the refusal that stands for it until the key changes.
-   * Any other key's attempt replaces it; a join of this key that returns clears it.
-   */
-  private joinThrew: { key: string; refused: ElementJoinVerdict | null } | null = null;
-
-  /**
-   * VR5-j5 (#3330): the last verdict made, with the `decls` and `blocks` it was
-   * made from. The key does not hold those two, and `joinElements` and
-   * `cellLookup` read them, so the verdict is reused only for its key and both
-   * objects identical; any other verdict made replaces it. One entry: element
-   * F -> nodal -> F lands it again instead of joining again (about 0.75 s per
-   * 1M elements). The entry is dropped as soon as the state's `decls` or
-   * `blocks` is another object, so a closed or replaced model is not kept
-   * alive, and a join input in neither the key nor those two (a group's
-   * `nGauss` or `naturalCoords`) is not reused across a model change.
-   */
-  private lastJoin: { verdict: ElementJoinVerdict; decls: State["decls"]; blocks: State["blocks"] } | null = null;
-
-  /**
-   * V4c2a: join the picked element field's rows to the model's cells, by FEM
-   * id (state/contour.ts `joinElements`), and report the verdict. The rows
-   * exist only for a verified file (main sends them for no other), so an
-   * unverified file is never joined.
-   *
-   * VR5-j4 (#3329, card amendment): a throw while joining never leaves the
-   * store listener, so the listeners after this one (the Viewport) still run.
-   * A first throw for a key queues nothing and holds nothing, so the next event
-   * tries again (a transient fault recovers). A second throw in a row for the
-   * same key fails closed: one refused verdict whose reason names the error,
-   * and the key is not tried again until it changes (picking the field again
-   * shows the same refusal without a retry).
-   */
+  /** V4c2a: the picked element field's rows joined to the mesh (effects/elementJoin.ts, a Job: ADR 0145 D5). */
   private syncJoin(s: State): void {
-    // Drop the kept verdict on a model change (never on a key change: one entry serves F -> nodal -> F).
-    if (this.lastJoin && (this.lastJoin.decls !== s.decls || this.lastJoin.blocks !== s.blocks)) this.lastJoin = null;
-    const key = elementJoinKey(s);
-    if (key === null || s.contour.join?.key === key || this.joinsInFlight.has(key)) return;
-    const standing = this.joinThrew?.key === key ? this.joinThrew.refused : null;
-    if (standing) {
-      this.queueJoinVerdict(standing);
-      return;
-    }
-    const last = this.lastJoin;
-    if (last && last.verdict.key === key && last.decls === s.decls && last.blocks === s.blocks) {
-      // Served as a join that returned: it ends another key's run of throws, as joining again would.
-      this.joinThrew = null;
-      this.queueJoinVerdict(last.verdict);
-      return;
-    }
-    const at = s.phase.at as { kind: "results"; stage: number };
-    const st = s.results!.stages[at.stage]!;
-    const f = gaussFields(st.gauss).find((x) => x.name === s.contour.field);
-    if (!f) return;
-    let verdict: ElementJoinVerdict;
-    try {
-      const groups: { id: string; eids: Float64Array; nElements: number; nGauss: number; naturalCoords: number[][] | null }[] = [];
-      for (const gid of f.groups) {
-        const g = st.gauss.find((x) => x.id === gid);
-        const ref = g?.elementIds;
-        if (!g || !ref) return;
-        const ids = this.blobs.get(ref);
-        if (!(ids instanceof Float64Array)) throw new TypeError(`element contour: ${ref.id} is not f64`);
-        groups.push({ id: gid, eids: ids, nElements: g.nElements, nGauss: g.nGauss, naturalCoords: g.naturalCoords });
-      }
-      const j = joinElements(s.decls, groups);
-      // V4c2b: whether the joined rows can be carried to the nodes (their element types and natural coordinates).
-      verdict = j.ok
-        ? { key, ok: true, rows: j.rows, extrapolation: extrapolationVerdict(groups, cellLookup(s.decls, s.blocks, this.blobs)) }
-        : { key, ok: false, code: j.code, reason: j.reason };
-      // Only a verdict the join returned is kept; a refusal after two throws is `joinThrew`'s.
-      this.lastJoin = { verdict, decls: s.decls, blocks: s.blocks };
-    } catch (err) {
-      logThrown("the element contour's join to the mesh threw", err);
-      if (this.joinThrew?.key !== key) {
-        // The first throw for this key: nothing queued, nothing held; the next event tries again.
-        this.joinThrew = { key, refused: null };
-        return;
-      }
-      // The second in a row. "join-failed" (VR5-j7): the join itself threw, so no id was judged unknown or duplicated.
-      verdict = { key, ok: false, code: "join-failed", reason: `the join to the mesh failed twice (${thrownText(err)}): the rows cannot be joined to the mesh` };
-      this.joinThrew = { key, refused: verdict };
-    }
-    // A join that returned (joined or refused by `joinElements`) ends the run of throws.
-    if (this.joinThrew?.refused !== verdict) this.joinThrew = null;
-    this.queueJoinVerdict(verdict);
-  }
-
-  /** Queue a join verdict to land after this dispatch; its key is in flight until then. */
-  private queueJoinVerdict(verdict: ElementJoinVerdict): void {
-    const key = verdict.key;
-    // Landed or dropped (the reducer keeps it only for the key shown), it is no longer in flight.
-    this.joinsInFlight.add(key);
-    queueMicrotask(() => {
-      this.joinsInFlight.delete(key);
-      this.store.dispatch({ type: "contourElementJoin", verdict });
-    });
-  }
-
-  /**
-   * VA6d: the history range of a derived scalar. Main's scan reads one stored
-   * component, so this reads each step's tensor through the step reader (the
-   * read `fetchStep` makes), computes the scalar at every Gauss point and
-   * measures what is drawn: the element means, or the plan's node values for a
-   * node-located topology, as main's element scan does. One step at a time; a
-   * cancelled or replaced scan stops at its next step and never lands.
-   */
-  private startDerivedScan(s: State, key: string, d: DerivedRead, groups: readonly { id: string; nElements: number; nGauss: number }[], plan?: ExtrapPlan): void {
-    const info = s.results!;
-    const at = s.phase.at as { kind: "results"; stage: number };
-    const st = info.stages[at.stage]!;
-    const id = ++this.scanSeq;
-    this.scanRun = { id, key };
-    const total = st.time.length;
-    const report = (scan: ContourScan) => this.store.dispatch({ type: "contourScan", scan });
-    const fail = (error: string) => {
-      this.scanRun = null;
-      report({ key, status: "failed", done: 0, total, min: null, max: null, error });
-    };
-    const bridge = this.bridge;
-    queueMicrotask(async () => {
-      if (this.scanRun?.id !== id) return;
-      report({ key, status: "running", done: 0, total, min: null, max: null, error: null });
-      if (typeof bridge.readResultsStep !== "function") return fail("this build has no results reader");
-      let lo = Infinity;
-      let hi = -Infinity;
-      let lastProgress = performance.now();
-      for (let k = 0; k < total; k++) {
-        const res = await bridge
-          .readResultsStep({ path: info.path, stage: st.id, step: k, seq: -id, tensor: d.components })
-          .catch((err: unknown) => ({ ok: false as const, seq: -id, error: err instanceof Error ? err.message : String(err) }));
-        if (this.scanRun?.id !== id) return;
-        if (!res.ok) {
-          fail(res.error);
-          if ("changed" in res && res.changed) this.store.dispatch({ type: "fileChanged", path: info.path });
-          return;
-        }
-        let r: { min: number; max: number } | null;
-        try {
-          const blocks = derivedBlocks(d, res.tensor ?? {});
-          const ordered = groups.map((g) => {
-            const b = blocks[g.id];
-            if (!b) throw new Error(`${d.name}: no values for group ${g.id}`);
-            return b;
-          });
-          r = plan ? planRange(applyPlan(plan, ordered)) : finiteRangeOf(ordered.map((b, i) => gaussCellValues(b, groups[i]!.nElements, groups[i]!.nGauss)));
-        } catch (err) {
-          return fail(err instanceof Error ? err.message : String(err));
-        }
-        if (r && r.min < lo) lo = r.min;
-        if (r && r.max > hi) hi = r.max;
-        const now = performance.now();
-        if (k + 1 < total && now - lastProgress >= 100) {
-          lastProgress = now;
-          report({ key, status: "running", done: k + 1, total, min: null, max: null, error: null });
-        }
-      }
-      this.scanRun = null;
-      const finite = lo <= hi;
-      const min = finite ? lo : null;
-      const max = finite ? hi : null;
-      this.scanCache.set(key, { min, max, total });
-      report({ key, status: "done", done: total, total, min, max, error: null });
-    });
-  }
-
-  private startScan(s: State, key: string, components: string[], magnitude: boolean, element = false, plan?: ExtrapPlan): void {
-    const info = s.results!;
-    const at = s.phase.at as { kind: "results"; stage: number };
-    const st = info.stages[at.stage]!;
-    const id = ++this.scanSeq;
-    this.scanRun = { id, key };
-    const total = st.time.length;
-    const report = (scan: ContourScan) =>
-      this.store.dispatch({ type: "contourScan", scan });
-    queueMicrotask(() => {
-      if (this.scanRun?.id !== id) return;
-      report({ key, status: "running", done: 0, total, min: null, max: null, error: null });
-      if (typeof this.bridge.scanResults !== "function") {
-        this.scanRun = null;
-        report({ key, status: "failed", done: 0, total, min: null, max: null, error: "this build has no history scan" });
-        return;
-      }
-      void this.bridge
-        .scanResults({ path: info.path, stage: st.id, components, magnitude, scanId: id, ...(element ? { source: "element" as const } : {}), ...(plan ? { plan } : {}) })
-        .catch((err: unknown) => ({ ok: false as const, scanId: id, error: err instanceof Error ? err.message : String(err) }))
-        .then((res) => {
-          // A cancelled or replaced scan never lands.
-          if (this.scanRun?.id !== id || res.scanId !== id) return;
-          this.scanRun = null;
-          if (res.ok) {
-            this.scanCache.set(key, { min: res.min, max: res.max, total: res.steps });
-            report({ key, status: "done", done: res.steps, total: res.steps, min: res.min, max: res.max, error: null });
-            return;
-          }
-          if ("cancelled" in res && res.cancelled) return;
-          report({ key, status: "failed", done: 0, total, min: null, max: null, error: res.error });
-          if ("changed" in res && res.changed) this.store.dispatch({ type: "fileChanged", path: info.path });
-        });
-    });
+    this.elementJoin.sync(s);
   }
 
   // -- V4d: the deformed shape --------------------------------------------------
 
-  /** The displacement last computed, and the count key last counted (each recomputed only when its key changes). */
-  private disp: DisplacementData | null = null;
-  private countedFor: string | null = null;
-
-  /** The displacement of the step shown (null before it is computed); the viewport checks its key against the state's. */
+  /**
+   * The displacement of the step shown, once it is made and counted (effects/deform.ts, a Job: ADR 0145 D5); null
+   * before, and for any key but the store's current one. The viewport checks its key against the state's.
+   */
   currentDisplacement(): DisplacementData | null {
-    return this.disp;
+    return this.deformJob.value(this.store.get())?.disp ?? null;
   }
 
   /**
-   * Once the step shown is here: its displacement at every vertex (when the
-   * displacement key changed: another step, file read, mesh or axes), and the
-   * count of drawn nodes without one (when the count key changed: also the
-   * hidden set). The keys carry the results-read count, so a re-read of the
-   * same path is computed again, never reused.
+   * Read a results file's index into the store (effects/resultsOpen.ts, a Job: ADR 0145 D5): the open is the store's
+   * `fileOpened`, and this resolves, once the read settles, with whether the file is the one shown and ready. Another
+   * path opened (or the results closed) meanwhile settles it false; the same path asked again is the same read.
    */
-  private syncDeform(s: State): void {
-    const v = deformView(s);
-    if (v.state !== "loading" && v.state !== "ready" && v.state !== "partial") return;
-    const at = s.phase.at;
-    const data = this.step;
-    if (at?.kind !== "results" || !data || data.stage !== at.stage || data.step !== at.step || s.resultStep?.status !== "ready") return;
-    const mesh = s.mesh!;
-    if (this.disp?.key !== v.keys.disp) {
-      const [dx, dy, dz] = v.datasets;
-      const row = (name: string): Float64Array => {
-        const r = data.nodal[name];
-        if (!(r instanceof Float64Array)) throw new Error(`deformed shape: the step data has no ${name}`);
-        return r;
-      };
-      const rows = [row(dx), row(dy), dz === null ? null : row(dz)] as const;
-      const ids = this.blobs.get(v.nodeIds);
-      if (!(ids instanceof Float64Array)) throw new TypeError(`deformed shape: ${v.nodeIds.id} is not f64`);
-      const column = columnOf(ids);
-      const lineNodes = this.blobs.get(mesh.vertexNodes.line) as Float64Array;
-      const triNodes = this.blobs.get(mesh.vertexNodes.tri) as Float64Array;
-      const edgeNodes = this.blobs.get(mesh.vertexNodes.edge) as Float64Array;
-      const fe = mesh.frameExtrusion;
-      this.disp = {
-        key: v.keys.disp,
-        line: vertexDisplacements(lineNodes, column, rows),
-        tri: vertexDisplacements(triNodes, column, rows),
-        edge: vertexDisplacements(edgeNodes, column, rows),
-        nodal: { column, rows },
-        ...(fe
-          ? {
-              frameTri: vertexDisplacements(this.blobs.get(fe.triNodes) as Float64Array, column, rows),
-              frameEdge: vertexDisplacements(this.blobs.get(fe.edgeNodes) as Float64Array, column, rows),
-              offsetLine: vertexDisplacements(this.blobs.get(fe.offsetLineNodes) as Float64Array, column, rows),
-              offsetJoint: vertexDisplacements(this.blobs.get(fe.offsetJointNodes) as Float64Array, column, rows),
-            }
-          : {}),
-      };
-    }
-    if (s.deform.measured?.key === v.keys.count || this.countedFor === v.keys.count) return;
-    this.countedFor = v.keys.count;
-    const { lineMap, triMap } = visibleMaps(mesh.legend, s.visibility.hidden, this.blobs.i32(mesh.lineGroup), this.blobs.i32(mesh.triGroup), elementMaskOf(s, mesh, this.blobs));
-    const n = missingDrawnNodes(
-      this.blobs.get(mesh.vertexNodes.line) as Float64Array,
-      this.blobs.get(mesh.vertexNodes.tri) as Float64Array,
-      this.disp.line.missing,
-      this.disp.tri.missing,
-      lineMap,
-      triMap,
-    );
-    const key = v.keys.count;
-    queueMicrotask(() => this.store.dispatch({ type: "deformMeasured", key, drawn: n.drawn, missing: n.missing }));
-  }
-
-  /** Read a results file's index into the store; the latest open wins. */
-  async openResults(path: string): Promise<boolean> {
-    const token = ++this.resultsToken;
+  openResults(path: string): Promise<boolean> {
     this.store.dispatch({ type: "fileOpened", artifact: "results", path });
-    if (typeof this.bridge.openResults !== "function") {
-      this.store.dispatch({ type: "fileFailed", artifact: "results", path, error: "this build has no results reader" });
-      return false;
-    }
-    this.readingResults = true;
-    // A re-read invalidates the step on screen, and the stations read from it: their data may have changed.
-    this.step = null;
-    this.stepKey = null;
-    this.lastStations = null;
-    // V4c1 seam "reload": the scan of the old file stops, and its ranges are forgotten.
-    this.stopScan();
-    this.scanCache.clear();
-    this.rangeFor = null;
-    this.stopLineScan();
-    this.lineScanCache.clear();
-    this.lineRangeFor = null;
-    try {
-      const res = await this.bridge.openResults(path).catch((err: unknown) => ({ ok: false as const, error: err instanceof Error ? err.message : String(err) }));
-      if (token !== this.resultsToken) return false;
-      if (!res.ok) {
-        this.store.dispatch({ type: "fileFailed", artifact: "results", path, error: res.error });
-        return false;
-      }
-      for (const w of res.warnings) console.warn(w);
-      // V4c1: each stage's nodal `_ids` into the BlobStore; the store holds the ref.
-      // V4c2a: each gauss group's element ids too (main sends them for a verified file only).
-      const stages = res.meta.stages.map((st) => {
-        const ids = res.nodeIds?.[st.id];
-        const eids = res.elementIds?.[st.id];
-        const gauss = st.gauss.map((g) => {
-          const e = eids?.[g.id];
-          return e ? { ...g, elementIds: this.blobs.put(`results/${st.id}/gauss/${g.id}/elementIds`, e) } : g;
-        });
-        // Layer groups: their element rows, frames and thickness (a verified .ladruno's only).
-        const larr = res.layers?.[st.id];
-        const layers = st.layers?.map((g) => {
-          const a = larr?.[g.id];
-          if (!a) return g;
-          const at = `results/${st.id}/layers/${g.id}`;
-          return {
-            ...g,
-            elementIds: this.blobs.put(`${at}/elementIds`, a.elementIds),
-            quaternions: this.blobs.put(`${at}/quaternions`, a.quaternions),
-            recorded: this.blobs.put(`${at}/recorded`, a.recorded),
-            unframed: a.recorded.reduce((n, r) => n + (r ? 0 : 1), 0),
-            ...(a.thickness ? { thickness: this.blobs.put(`${at}/thickness`, a.thickness) } : {}),
-          };
-        });
-        const withLayers = layers ? { gauss, layers } : { gauss };
-        return ids ? { ...st, ...withLayers, nodeIds: this.blobs.put(`results/${st.id}/nodeIds`, ids) } : { ...st, ...withLayers };
-      });
-      this.store.dispatch({ type: "resultsLoaded", info: { ...res.meta, stages }, sizeBytes: res.sizeBytes, readMs: res.readMs, warnings: res.warnings });
-      this.blobs.retain(blobRefsOf(this.store.get()));
-      return true;
-    } finally {
-      if (token === this.resultsToken) {
-        this.readingResults = false;
-        // A change during the read: read once more (the writer may still be going).
-        const r = this.store.get().artifacts.results;
-        if (r && r.path === path && r.stale && r.status === "ready") void this.openResults(path);
-      }
-    }
-  }
-
-  /** Fetch the step the phase names when it is not the one fetched (latest wins). */
-  private syncStep(s: State): void {
-    const at = s.phase.at;
-    const info = s.results;
-    if (at?.kind !== "results" || !info || s.artifacts.results?.status !== "ready") {
-      if (this.stepKey !== null) {
-        this.stepKey = null;
-        this.step = null;
-        this.stepSeq++;
-      }
-      return;
-    }
-    const st = info.stages[at.stage];
-    if (!st) return;
-    // V4c2a: an element contour on screen fetches its one Gauss component with the step (only once its
-    // rows joined the mesh of a verified file: `contourView` is `element` for no other).
-    const v = contourView(s);
-    const element = v.state === "element" ? v.component.key : null;
-    // VA6d: a derived scalar is no dataset: its tensor components are read with the step (the Principal card's
-    // `tensor` read) and the scalar computed at every Gauss point when the step lands (`fetchStep`).
-    const derived = v.state === "element" ? derivedReadOf(v.component, st, s, this.blobs) : null;
-    // The Gauss markers place beam stations from any one component's slab (the stations do not depend on it).
-    const lineDiagram =
-      s.lineDiagram.on && s.lineDiagram.component !== null && st.lineStations?.includes(s.lineDiagram.component)
-        ? s.lineDiagram.component
-        : s.gaussPoints.on
-          ? (st.lineStations?.[0] ?? null)
-          : null;
-    // The Principal card reads the components of its tensor field (a verified file's only: `principalFieldOf`).
-    // The Cracks card reads its nine crack-vector components the same way.
-    const components = [
-      ...new Set([...((s.principal.on ? principalFieldOf(s)?.components : undefined) ?? []), ...((s.cracks.on ? crackFieldOf(s)?.components : undefined) ?? []), ...(derived?.components ?? [])]),
-    ];
-    const tensor = components.length ? components : null;
-    // The Cracks card's layered shells: their crack-vector components at the two outer layers.
-    const shellField = s.cracks.on ? shellCrackFieldOf(s) : null;
-    const layers = shellField && shellField.groups.length ? { components: shellField.components, pick: "faces" as const } : null;
-    const springs = s.springs.on && (st.springs ?? 0) > 0;
-    // VA6d: a derived scalar's step also names the model's plane map, so a model re-read that changes it is fetched again.
-    const plane = derived !== null ? `|plane:${planeDigestOf(s.decls)}` : "";
-    const base = `${info.path}|${st.id}|${at.step}|${element ?? ""}${plane}|${lineDiagram ?? ""}|${tensor?.join(",") ?? ""}|${layers ? `layers:${layers.components.join(",")}` : ""}`;
-    const hinges = s.hinges.on && (st.hinges ?? 0) > 0;
-    const key = `${base}|${springs ? "springs" : ""}|${hinges ? "hinges" : ""}`;
-    // A card turned off keeps the step fetched with its data: it is only not drawn, and nothing is re-read.
-    const held = this.stepKey?.startsWith(`${base}|`) ? this.stepKey.slice(base.length + 1).split("|") : null;
-    if (key === this.stepKey || (held?.length === 2 && (!springs || held[0] === "springs") && (!hinges || held[1] === "hinges"))) return;
-    this.stepKey = key;
-    const seq = ++this.stepSeq;
-    this.step = null;
-    // Not from inside this listener: the other listeners have not seen `s` yet.
-    queueMicrotask(() => void this.fetchStep(info.path, at.stage, st.id, at.step, seq, element, lineDiagram, tensor, springs, derived, hinges, layers));
-  }
-
-  private async fetchStep(
-    path: string,
-    stage: number,
-    stageId: string,
-    step: number,
-    seq: number,
-    element: string | null = null,
-    lineDiagram: LineStationComponent | null = null,
-    tensor: string[] | null = null,
-    springs = false,
-    derived: DerivedRead | null = null,
-    hinges = false,
-    layers: { components: string[]; pick: "faces" | "all" } | null = null,
-  ): Promise<void> {
-    if (seq !== this.stepSeq) return;
-    this.store.dispatch({ type: "resultStep", status: { stage, step, status: "loading", error: null } });
-    if (typeof this.bridge.readResultsStep !== "function") {
-      this.store.dispatch({ type: "resultStep", status: { stage, step, status: "failed", error: "this build has no results reader" } });
-      return;
-    }
-    const res = await this.bridge
-      .readResultsStep({
-        path,
-        stage: stageId,
-        step,
-        seq,
-        // A derived scalar is computed here from the tensor read, never asked of main by name.
-        ...(element !== null && derived === null ? { element } : {}),
-        ...(lineDiagram !== null ? { lineDiagram } : {}),
-        ...(tensor !== null ? { tensor } : {}),
-        ...(layers !== null ? { layers } : {}),
-        ...(springs ? { springs } : {}),
-        ...(hinges ? { hinges } : {}),
-      })
-      .catch((err: unknown) => ({ ok: false as const, seq, error: err instanceof Error ? err.message : String(err) }));
-    // Latest wins: a slow reply for an older request never paints over a newer step.
-    if (seq !== this.stepSeq || res.seq !== seq) return;
-    if (!res.ok) {
-      this.store.dispatch({ type: "resultStep", status: { stage, step, status: "failed", error: res.error } });
-      // The file is not the one indexed (main checked): mark it changed, so it is re-indexed and the step fetched again.
-      if ("changed" in res && res.changed) this.store.dispatch({ type: "fileChanged", path });
-      return;
-    }
-    let gauss = res.gauss ?? {};
-    if (derived !== null) {
-      // VA6d: the derived scalar at every Gauss point of each group, where the element component would be.
-      try {
-        gauss = derivedBlocks(derived, res.tensor ?? {});
-      } catch (err) {
-        this.store.dispatch({ type: "resultStep", status: { stage, step, status: "failed", error: err instanceof Error ? err.message : String(err) } });
-        return;
-      }
-    }
-    this.step = {
-      stage,
-      step,
-      nodal: res.nodal,
-      element,
-      gauss,
-      ...(res.tensor ? { tensor: res.tensor } : {}),
-      ...(res.layers ? { layers: res.layers } : {}),
-      lineDiagram: res.lineDiagram ?? null,
-      lineDiagramError: res.lineDiagramError ?? null,
-      ...(springs ? { springs: res.springs ?? null, springsError: res.springsError ?? null } : {}),
-      ...(hinges ? { hinges: res.hinges ?? null, hingesError: res.hingesError ?? null } : {}),
-    };
-    this.store.dispatch({ type: "resultStep", status: { stage, step, status: "ready", error: null } });
-    // A failed springs read says why on the card; the next good one clears it.
-    if (springs) {
-      const notice = res.springs ? null : (res.springsError ?? "the step's spring forces were not read");
-      if (this.store.get().springs.notice !== notice) this.store.dispatch({ type: "setSprings", notice });
-    }
-    if (hinges) {
-      const notice = res.hinges ? null : `The step's hingeSummary was not read: ${res.hingesError ?? "no reason given"}`;
-      if (this.store.get().hinges.notice !== notice) this.store.dispatch({ type: "setHinges", notice });
-    }
-  }
-
-  /** Keep the Hinges card's history on the element and stage it plots. */
-  private syncHingeHistory(s: State): void {
-    const wanted = hingeHistoryWanted(s);
-    const target = wanted && !("refused" in wanted) ? wanted : null;
-    const key = target ? `${target.path}|${target.stageId}|${target.element}` : null;
-    // Another results object is another read of the file: its history is read again.
-    if (key === this.hingeKey && s.results === this.hingeResults) return;
-    this.hingeKey = key;
-    this.hingeResults = s.results;
-    const seq = ++this.hingeSeq;
-    if (s.hinges.history !== null) queueMicrotask(() => this.store.dispatch({ type: "setHinges", history: null }));
-    if (target && typeof this.bridge.readHingeHistory === "function") queueMicrotask(() => void this.fetchHingeHistory(target, seq));
-  }
-
-  private async fetchHingeHistory(t: { path: string; stage: number; stageId: string; element: number }, seq: number): Promise<void> {
-    const res = await this.bridge.readHingeHistory!({ path: t.path, stage: t.stageId, element: t.element, seq }).catch((err: unknown) => ({ ok: false as const, seq, error: err instanceof Error ? err.message : String(err) }));
-    if (seq !== this.hingeSeq) return;
-    if (!res.ok) {
-      this.store.dispatch({ type: "setHinges", history: null, notice: `The hinge history was not read: ${res.error}` });
-      return;
-    }
-    this.store.dispatch({ type: "setHinges", history: { stage: t.stage, element: t.element, time: Array.from(res.time), values: Array.from(res.values) } });
+    return new Promise<boolean>((resolve) => {
+      let off: () => void = () => {};
+      const settle = (ok: boolean): void => {
+        this.resultWaiters.delete(settle);
+        off();
+        resolve(ok);
+      };
+      const check = (s: State): void => {
+        const r = s.artifacts.results;
+        if (r?.path === path && resultsReading(s)) return;
+        settle(r?.path === path && r.status === "ready");
+      };
+      this.resultWaiters.add(settle);
+      off = this.store.subscribe(check);
+      check(this.store.get());
+    });
   }
 
   /** A loaded model with a loaded geometry sibling: their rewrites reload as one set. */
@@ -1280,7 +488,16 @@ export class Effects {
       this.store.dispatch({ type: "fileFailed", artifact: "geometry", path, error: err instanceof Error ? err.message : String(err) });
       return false;
     } finally {
-      if (token === this.geometryToken) this.readingGeometry = false;
+      if (token === this.geometryToken) {
+        this.readingGeometry = false;
+        // A change that arrived during this read: read once more (a set reads with its model, so the pair lands together). The
+        // reducer keeps `stale` through the landing for it; the listener ignores events that touch nothing of the artifact.
+        const g = this.store.get().artifacts.geometry;
+        if (g && g.path === path && g.stale) {
+          if (Effects.isSet(this.store.get())) this.scheduleSetReload();
+          else void this.openGeometry(path);
+        }
+      }
     }
   }
 
@@ -1354,16 +571,12 @@ export class Effects {
       this.store.dispatch({ type: "fileClosed", artifact: "geometry" });
     }
     if (set.results) void this.openResults(set.results);
-    else {
-      this.resultsToken++;
-      this.store.dispatch({ type: "fileClosed", artifact: "results" });
-    }
+    else this.store.dispatch({ type: "fileClosed", artifact: "results" });
     if (set.model) void this.open(set.model);
     else this.store.dispatch({ type: "fileClosed", artifact: "model" });
     // ADR 0134 D5 (M2-S4 #2983, replacing #2985's refusal): the set's `<stem>.particles.h5` is drawn when
     // its results hold no particle stage, a set that holds nothing else too, with its notice (`syncParticles`).
-    this.particleSetPath = set.particles ?? null;
-    this.syncParticles(this.store.get());
+    this.store.dispatch({ type: "particleSetNamed", path: set.particles ?? null });
   }
 
   // -- ADR 0135 D5: the material tester ------------------------------------------
@@ -1428,158 +641,38 @@ export class Effects {
 
   // -- ADR 0134 D5: the particles -----------------------------------------------
 
-  /** the set's `<stem>.particles.h5`, from the last `openSet`; null when the set has none */
-  private particleSetPath: string | null = null;
-  /** what the particle index was read for: the source, path and results index (a re-read results file is re-indexed) */
-  private particleFor: { source: "results" | "set"; path: string; results: ResultsInfo | null } | null = null;
-  private particleToken = 0;
-  /** the seeded set, read whole: served here, one output, never asked of main again */
-  private particleSetData: { path: string; ids: Float64Array; positions: Float64Array; values: Record<string, Float64Array> } | null = null;
-  /** the particle frame pushed or being read: its key, request number, and the read generation (a re-read disposes the stage's buffers) */
-  private particleKey: string | null = null;
-  private particleSeq = 0;
-  private particleGen = 0;
+  /** The particle index the set calls for (effects/particles.ts, a Job: ADR 0145 D5). */
+  private readonly particleIndex: Job<ParticleIndexRead>;
   /** the source and path whose first frame was fitted (a set with no mesh frames the camera on its particles once) */
   private particleFitted: string | null = null;
   /** the frame pushed last (null: none drawn), kept for a target attached after it */
   private particleShown: ParticleFrame | null = null;
+  /** the frame job's value last pushed: a frame is pushed once per value, whatever else the store says */
+  private particlePushed: ParticleFrameRead | null = null;
+  /** The particle frame the state names (effects/particles.ts, a Job: ADR 0145 D5). */
+  private readonly particleFrame: Job<ParticleFrameRead>;
+  /** Amendment 5: the picked particles' values and their history (effects/particles.ts, Jobs: ADR 0145 D5). */
+  private readonly particlePick: Job<ParticlePickInfo["rows"]>;
+  private readonly particleHistory: Job<ParticleHistoryRead>;
 
-  /** Which particles the store should hold: the results' particle stages, else the set's seeded set, else none. */
-  private particleSource(s: State): { source: "results" | "set"; path: string } | null | "wait" {
-    const r = s.artifacts.results;
-    if (r && (r.status === "opened" || (r.status === "ready" && r.stale))) return "wait";
-    if (r?.status === "ready" && s.results && s.results.stages.some((st) => st.unread.some((u) => u.startsWith("ON_PARTICLES")))) return { source: "results", path: s.results.path };
-    if (this.particleSetPath !== null) return { source: "set", path: this.particleSetPath };
-    return null;
-  }
-
-  /** Read the particle index the set calls for, when it is not the one read (latest wins). */
-  private syncParticles(s: State): void {
-    const want = this.particleSource(s);
-    if (want === "wait") return;
-    const had = this.particleFor;
-    if (want === null) {
-      if (had === null && s.particles === null) return;
-      this.particleFor = null;
-      this.particleToken++;
-      this.particleSetData = null;
-      queueMicrotask(() => {
-        if (this.store.get().particles !== null) this.store.dispatch({ type: "particlesClosed" });
-      });
-      return;
-    }
-    const results = want.source === "results" ? s.results : null;
-    if (had && had.source === want.source && had.path === want.path && had.results === results) return;
-    this.particleFor = { ...want, results };
-    const token = ++this.particleToken;
-    queueMicrotask(() => void this.readParticleIndex(want.source, want.path, token));
-  }
-
-  private async readParticleIndex(source: "results" | "set", path: string, token: number): Promise<void> {
-    if (token !== this.particleToken) return;
-    this.store.dispatch({ type: "particlesOpened", source, path });
-    const failed = (error: string) => {
-      if (token === this.particleToken) this.store.dispatch({ type: "particlesFailed", path, error });
-    };
-    const caught = (err: unknown) => ({ ok: false as const, error: err instanceof Error ? err.message : String(err) });
-    if (source === "results") {
-      if (typeof this.bridge.particleIndex !== "function") return failed("this build's bridge has no particle reader (main's particles:index)");
-      const res = await this.bridge.particleIndex(path).catch(caught);
-      if (token !== this.particleToken) return;
-      if (!res.ok) {
-        failed(res.error);
-        // The file is not the one indexed: it is re-indexed, then its particles are read again.
-        if ("changed" in res && res.changed) this.store.dispatch({ type: "fileChanged", path });
-        return;
-      }
-      this.particleSetData = null;
-      this.particleGen++;
-      this.store.dispatch({ type: "particlesLoaded", source, path, stages: res.stages, unread: res.unread });
-      return;
-    }
-    if (typeof this.bridge.particleSet !== "function") return failed("this build's bridge has no particle-set reader (main's particles:set)");
-    const res = await this.bridge.particleSet().catch(caught);
-    if (token !== this.particleToken) return;
-    if (!res.ok) return failed(res.error);
-    this.particleSetData = { path: res.path, ids: res.ids, positions: res.positions, values: res.values };
-    this.particleGen++;
-    this.store.dispatch({ type: "particlesLoaded", source, path, stages: [res.stage], unread: [] });
-  }
-
-  /** Push the particle frame the state names to the viewport when it is not the one pushed (latest wins). */
+  /** Push the particle frame the job made for the state's key to the viewport, once per frame; nothing wanted takes the frame off. A frame still being read leaves the last one drawn. */
   private syncParticleFrame(s: State): void {
-    const p = s.particles;
-    const st = p?.status === "ready" ? p.stages[p.stage] : undefined;
-    if (!p || !st || !p.on || st.nOutputs === 0) {
-      if (this.particleKey !== null || this.particleShown !== null) {
-        this.particleKey = null;
-        this.particleSeq++;
+    if (particleFrameKey(s) === null) {
+      if (this.particleShown !== null || this.particlePushed !== null) {
+        this.particlePushed = null;
         this.pushParticles(null);
       }
       return;
     }
-    const colour = p.colour;
-    const key = `${p.source}|${p.path}|${this.particleGen}|${st.id}|${p.output}|${colour ? `${colour.field}/${colour.component}` : "plain"}|${p.grid}|${s.contour.cmap}`;
-    if (key === this.particleKey) return;
-    this.particleKey = key;
-    const seq = ++this.particleSeq;
-    queueMicrotask(() => void this.fetchParticleFrame(seq, p.source, p.path, p.stage, st, p.output, colour, p.grid, s.contour.cmap, s.mesh === null && s.geometry === null));
-  }
-
-  private async fetchParticleFrame(
-    seq: number,
-    source: "results" | "set",
-    path: string,
-    stage: number,
-    st: ParticleStageInfo,
-    output: number,
-    colour: { field: string; component: number } | null,
-    grid: boolean,
-    cmap: State["contour"]["cmap"],
-    noScene: boolean,
-  ): Promise<void> {
-    if (seq !== this.particleSeq) return;
-    const report = (status: "loading" | "ready" | "failed", error: string | null, count = 0, noValue = 0, range: { min: number; max: number } | null = null) =>
-      this.store.dispatch({ type: "particleFrame", frame: { stage, output, status, error, count, noValue, range } });
-    report("loading", null);
-    let positions: Float64Array;
-    let values: Float64Array | null = null;
-    let nComp = 0;
-    try {
-      if (source === "set") {
-        const d = this.particleSetData;
-        if (!d || d.path !== path) throw new Error(`the particle set ${path} is not read`);
-        positions = d.positions;
-        if (colour) {
-          values = d.values[colour.field] ?? null;
-          if (values === null) throw new Error(`the particle set has no ${colour.field}`);
-          nComp = values.length / (d.ids.length || 1);
-        }
-      } else {
-        if (typeof this.bridge.readParticleOutput !== "function") throw new Error("this build's bridge has no particle reader (main's particles:readOutput)");
-        const res = await this.bridge.readParticleOutput({ path, stage: st.id, output, field: colour?.field ?? null, seq });
-        if (seq !== this.particleSeq || res.seq !== seq) return;
-        if (!res.ok) {
-          report("failed", res.error);
-          if ("changed" in res && res.changed) this.store.dispatch({ type: "fileChanged", path });
-          return;
-        }
-        positions = res.positions;
-        values = res.values;
-        nComp = res.nComp;
-      }
-      if (seq !== this.particleSeq) return;
-      const scalar = colour && values ? componentOf(values, nComp, colour.component) : null;
-      const r = scalar ? particleRange(scalar) : { range: null, noValue: 0 };
-      const fitKey = `${source}|${path}`;
-      const fit = noScene && this.particleFitted !== fitKey;
-      if (fit) this.particleFitted = fitKey;
-      const frame: ParticleFrame = { stageKey: `${source}|${path}|${this.particleGen}|${st.id}`, ndm: st.ndm, positions, scalar, range: r.range, cmap, grid: grid ? st.grid : null, fit };
-      this.pushParticles(frame);
-      report("ready", null, positions.length / st.ndm, r.noValue, r.range);
-    } catch (err) {
-      if (seq === this.particleSeq) report("failed", err instanceof Error ? err.message : String(err));
-    }
+    const v = this.particleFrame.value(s);
+    if (v === null || v === this.particlePushed) return;
+    this.particlePushed = v;
+    // A set with no mesh frames the camera on its particles once, the first frame pushed.
+    const p = s.particles!;
+    const fitKey = `${p.source}|${p.path}`;
+    const fit = s.mesh === null && s.geometry === null && this.particleFitted !== fitKey;
+    if (fit) this.particleFitted = fitKey;
+    this.pushParticles({ ...v.frame, fit });
   }
 
   /** Hand a particle frame (or none) to the frame target; a target that cannot draw particles fails loudly. */
@@ -1596,6 +689,61 @@ export class Effects {
     return this.particleShown;
   }
 
+  // -- ADR 0142 D5: the Contract 2 AEM blocks and interfaces (effects/aem.ts, two Jobs: ADR 0145 D5) ----
+
+  /** The AEM index the open results file calls for. */
+  private readonly aemIndex: Job<AemIndexRead>;
+  /** The AEM frame the state names. */
+  private readonly aemFrame: Job<AemFrameRead>;
+  /** the path whose first frame was fitted (a file with no mesh frames the camera on its blocks once) */
+  private aemFitted: string | null = null;
+  /** the frame pushed last (null: none drawn), kept for a target attached after it */
+  private aemShown: AemFrame | null = null;
+  /** the frame job's value last pushed: a frame is pushed once per value, whatever else the store says */
+  private aemPushed: AemFrameRead | null = null;
+
+  /** Push the AEM frame the job made for the state's key to the viewport, once per frame; nothing wanted takes the frame off. A frame still being read leaves the last one drawn. */
+  private syncAemFrame(s: State): void {
+    if (s.aem === null) this.aemFitted = null;
+    if (aemFrameKey(s) === null) {
+      if (this.aemShown !== null || this.aemPushed !== null) {
+        this.aemPushed = null;
+        this.pushAem(null);
+      }
+      return;
+    }
+    const v = this.aemFrame.value(s);
+    if (v === null || v === this.aemPushed) return;
+    this.aemPushed = v;
+    // A file with no mesh frames the camera on its blocks once, the first frame pushed.
+    const path = s.aem!.path;
+    const fit = s.mesh === null && s.geometry === null && this.aemFitted !== path;
+    if (fit) this.aemFitted = path;
+    this.pushAem({ ...v.frame, fit });
+  }
+
+  /** Hand an AEM frame (or none) to the frame target, when it draws them. */
+  private pushAem(frame: AemFrame | null): void {
+    this.aemShown = frame;
+    const t = this.frameTarget;
+    if (t === null || typeof t.showAem !== "function") return;
+    t.showAem(frame);
+  }
+
+  /** ADR 0145 D5 (S9a): the element join, the first effect on a Job. */
+  private readonly elementJoin: Job<ElementJoinVerdict>;
+  /** The results step the phase names (effects/step.ts, a Job: ADR 0145 D5). */
+  private readonly stepJob: Job<StepData>;
+  /** The displacement of the step shown and its count of drawn nodes without one (effects/deform.ts, a Job: ADR 0145 D5). */
+  private readonly deformJob: Job<DeformRead>;
+  private readonly contourRange: Job<StepRange>;
+  private readonly contourScan: Job<ScanRead>;
+  private readonly lineRange: Job<LineRange>;
+  private readonly lineScan: Job<ScanRead>;
+  /** One hinged element's history over the stage shown (effects/hinges.ts, a Job: ADR 0145 D5). */
+  private readonly hingeHistory: Job<HingeHistory>;
+  private readonly scanProgress: (p: Parameters<Parameters<NonNullable<Bridge["onScanProgress"]>>[0]>[0]) => void;
+
   /**
    * ADR 0134 D5: main's particle measure or capture run (main/modes/measure.ts). It
    * opens the job's set, waits for the first frame on screen, then either captures the
@@ -1610,8 +758,8 @@ export class Effects {
       this.until((x) => {
         const p = x.particles;
         if (p?.status === "failed") throw new Error(`the particles did not read: ${p.error}`);
-        if (p?.frame?.status === "failed") throw new Error(`the particle frame did not read: ${p.frame.error}`);
-        return p?.status === "ready" && p.frame?.status === "ready" && p.frame.stage === p.stage && p.frame.output === p.output;
+        if (p?.frame?.status === "failed" && p.frame.key === particleFrameKey(x)) throw new Error(`the particle frame did not read: ${p.frame.error}`);
+        return p?.status === "ready" && p.frame?.status === "ready" && p.frame.stage === p.stage && p.frame.output === p.output && p.frame.key === particleFrameKey(x);
       }, ms);
     /** The frame the state names read and pushed, then on screen (two animation frames). */
     const frameReady = async (ms: number): Promise<State> => {
@@ -1624,7 +772,24 @@ export class Effects {
     if (job.colour) this.store.dispatch({ type: "setParticleColour", colour: job.colour });
     if (job.output !== null) this.store.dispatch({ type: "setParticleOutput", output: job.output });
     if (job.grid) this.store.dispatch({ type: "setParticleGrid", on: true });
+    // Amendment 5: body colour, hidden bodies, picks and the history field; a capture waits for the pick and history reads.
+    if (job.byBody) this.store.dispatch({ type: "setParticleByBody", on: true });
+    for (const b of job.hidden ?? []) this.store.dispatch({ type: "setParticleBodyShown", body: b, shown: false });
+    if ((job.picked ?? []).length > 0) this.store.dispatch({ type: "pickParticles", ids: job.picked, mode: "replace" });
+    if (job.history) this.store.dispatch({ type: "setParticleHistory", history: job.history });
+    if (job.relative) this.store.dispatch({ type: "setParticleHistoryRelative", on: true });
     s = await frameReady(60000);
+    if ((job.picked ?? []).length > 0) {
+      s = await this.until((x) => {
+        const p = x.particles;
+        const pick = p?.pickInfo;
+        const hist = p?.historyData;
+        if (pick?.status === "failed" && pick.key === particlePickKey(x)) throw new Error(`the picked particles did not read: ${pick.error}`);
+        if (hist?.status === "failed" && hist.key === particleHistoryKey(x)) throw new Error(`the particle history did not read: ${hist.error}`);
+        return pick?.status === "ready" && pick.output === p!.output && pick.key === particlePickKey(x) && hist?.status === "ready" && hist.key === particleHistoryKey(x);
+      }, 120000);
+      await painted();
+    }
     // A still is framed on the particle cloud, centred (owner D7 on #2992), as the fit view frames it.
     if (job.op === "capture") {
       this.store.dispatch({ type: "setCamera", to: "fit" });
@@ -1712,6 +877,26 @@ export class Effects {
     if (this.setTimer !== null) clearTimeout(this.setTimer);
     this.setTimer = null;
     for (const f of this.off.splice(0)) f();
+    this.elementJoin.dispose();
+    this.stepJob.dispose();
+    this.deformJob.dispose();
+    this.contourRange.dispose();
+    this.contourScan.dispose();
+    this.lineRange.dispose();
+    this.lineScan.dispose();
+    this.hingeHistory.dispose();
+    this.resultsOpen.dispose();
+    this.nodeSize.dispose();
+    this.hingeSize.dispose();
+    this.gaussSize.dispose();
+    this.workspacePreview.dispose();
+    for (const settle of [...this.resultWaiters]) settle(false);
+    this.particleIndex.dispose();
+    this.particleFrame.dispose();
+    this.particlePick.dispose();
+    this.particleHistory.dispose();
+    this.aemIndex.dispose();
+    this.aemFrame.dispose();
   }
 
   /** Jump to the user code that declared something; without V2f it says so. */
@@ -1826,21 +1011,6 @@ export class Effects {
   /** The node table of the model on screen, from the BlobStore; null when the mesh was built without it. */
   private nodeTable(s: State): { ids: ArrayLike<number>; xyz: ArrayLike<number> } | null {
     return s.mesh?.nodes ? { ids: this.blobs.get(s.mesh.nodes.ids) as ArrayLike<number>, xyz: this.blobs.get(s.mesh.nodes.xyz) as ArrayLike<number> } : null;
-  }
-
-  /** VU9a: the members a save would take, recomputed when the selection, the kind or the mesh changes, so the panel lists them. */
-  private previewWorkspace(): void {
-    this.off.push(
-      this.store.subscribe((s, prev) => {
-        if (s.selection === prev.selection && s.mesh === prev.mesh && s.decls === prev.decls) return;
-        queueMicrotask(() => {
-          const now = this.store.get();
-          const kind = setKindOf(now);
-          const m = membersOf(now, kind, this.nodeTable(now));
-          this.store.dispatch({ type: "workspacePreview", preview: m.ok ? { kind, ids: m.ids, notes: m.notes } : { kind, reason: m.reason } });
-        });
-      }),
-    );
   }
 
   /** VU9a: a `workspaceSave` request the effects have not carried yet goes to main (every mode: main refuses where only the human's window writes). */

@@ -52,7 +52,7 @@ from typing import TYPE_CHECKING, NamedTuple
 import numpy as np
 from numpy import ndarray
 
-from ..fem._shape_functions import get_shape_functions
+from ..fem._shape_functions import get_shape_functions, hex8_N, quad4_N
 from ..opensees._element_capabilities import GMSH_HEX20_TO_SERENDIPITY
 from ._gauss_extrapolation import _GMSH_CODE_BY_PARENT_DIM_NPE, _PARENT_DIM
 
@@ -82,13 +82,11 @@ class WarnGaussCoordsApproximate(UserWarning):
 
 def _hex8_shape_functions(natural_xyz: ndarray) -> ndarray:
     """Single-IP wrapper around ``hex8_N`` — input ``(3,)``, output ``(8,)``."""
-    from ..fem._shape_functions import hex8_N
     return hex8_N(np.asarray(natural_xyz, dtype=np.float64).reshape(1, 3))[0]
 
 
 def _quad4_shape_functions(natural_xy: ndarray) -> ndarray:
     """Single-IP wrapper around ``quad4_N`` — input ``(2,)``, output ``(4,)``."""
-    from ..fem._shape_functions import quad4_N
     return quad4_N(np.asarray(natural_xy, dtype=np.float64).reshape(1, 2))[0]
 
 

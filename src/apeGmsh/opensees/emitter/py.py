@@ -17,6 +17,11 @@ from __future__ import annotations
 
 from .._internal.analyze_rc import COMMIT_ABORT_MESSAGE, COMMIT_ABORT_RC
 from .._internal.build.errors import BridgeError
+from .._internal.build.fork_types import (
+    TET10_FORK_GUARD,
+    fork_type_guards,
+    integrator_fork_guard,
+)
 from .._internal.build.stage_emit import (
     ASDSHELL_PDELTA_GUARD,
     LADRUNO_NODE_REGION_GUARD,
@@ -37,9 +42,9 @@ import io
 import math
 import os
 import re
-from typing import Any, Callable, Literal, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Literal, Sequence
 
-from .caps import TargetCaps
+from .caps import TargetCaps, is_fork_chain
 from .base import SUBDIVIDE_TOKEN
 from .base import (
     NUMPY_VALUE_TYPES,
@@ -51,6 +56,9 @@ from .base import (
 # One stamp format for both decks; the Tcl module owns it.
 from .tcl import DECK_BANNER, provenance_stamp
 
+
+if TYPE_CHECKING:
+    from .._internal.aem_file import AEMFile
 
 __all__ = [
     "DECK_RUN_SCHEMA", "DECK_RUN_SUFFIX", "PyEmitter", "deck_run_body",
@@ -568,6 +576,10 @@ def _refuse_nonfinite_ramp(
         )
 
 
+#: Stands for the AEM model file until the line is rendered.
+_AEM_PATH = "@aem-model@"
+
+
 def _ops_call(method: str, *args: Any) -> str:
     """Render an ``ops.<method>(...)`` source line.
 
@@ -621,6 +633,9 @@ class PyEmitter:
     )
 
     def __init__(self, *, backend: BackendInfo | None = None) -> None:
+        # The build the deck is for, None for any: a pinned stock deck
+        # refuses a type stock gets wrong (``fork_type_guards``).
+        self._backend = backend
         # ``_lines`` is a :class:`_LineBuf` so ``partition_open`` can
         # toggle a per-rank indent without every ``append`` call site
         # needing to know. All existing primitives keep calling
@@ -1015,6 +1030,9 @@ class PyEmitter:
             self._require_fork_floors((ASDSHELL_PDELTA_GUARD,))
         if is_membrane_wp208(ele_type, args):
             self._require_fork_floors((MEMBRANE_WP208_GUARD,))
+        if ele_type == "TenNodeTetrahedron":
+            self._require_fork_floors(
+                fork_type_guards(TET10_FORK_GUARD, self._backend))
         self._lines.append(_ops_call("element", ele_type, tag, *args))
 
     # -- Time series --------------------------------------------------------
@@ -1072,7 +1090,18 @@ class PyEmitter:
         if kind == "mpco" and args and self._run_record:
             for line in deck_run_unlink("py", str(args[0])):
                 self._lines.append(line)
+        if kind == "ladruno" and self._aem_file is not None and self._aem_file.path:
+            # Beside the deck, whatever the working directory (ADR 0146 D4).
+            args = (args[0], "-aemModel", _AEM_PATH, *args[1:])
+            self._lines.append("import os")
+            self._lines.append(_ops_call("recorder", kind, *args).replace(
+                repr(_AEM_PATH), "os.path.join(os.path.dirname(os.path.abspath(__file__)), "
+                                 f'"{self._aem_file.path.name}")'))
+            return
         self._lines.append(_ops_call("recorder", kind, *args))
+
+    #: The model file of an emit with AEM blocks (ADR 0146 D4).
+    _aem_file: "AEMFile | None" = None
 
     def recorder_declaration_begin(
         self,
@@ -1117,6 +1146,9 @@ class PyEmitter:
         self._lines.append(_ops_call("algorithm", a_type, *args))
 
     def integrator(self, i_type: str, *args: int | float | str) -> None:
+        if is_fork_chain("integrator", i_type):
+            self._require_fork_floors(
+                fork_type_guards(integrator_fork_guard(i_type), self._backend))
         self._lines.append(_ops_call("integrator", i_type, *args))
 
     def analysis(self, a_type: str) -> None:

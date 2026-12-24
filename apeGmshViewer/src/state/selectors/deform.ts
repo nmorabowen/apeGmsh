@@ -2,7 +2,7 @@
 import { type BlobRef, type State } from "../types.ts";
 import { displacementAxes } from "../deform.ts";
 import { resultsPairing } from "../activation.ts";
-import { combinationDeform, combinationSign } from "./internal.ts";
+import { combinationDeform, combinationSign, stepReadFailure } from "./internal.ts";
 
 // -- V4d: the deformed shape ----------------------------------------------------
 
@@ -76,9 +76,17 @@ export function deformOf(s: State): { ok: true; draw: DeformDraw } | { ok: false
       ghost: s.deform.ghost,
       stageName: st.name || st.id,
       nodeIds: st.nodeIds,
-      keys: { disp, count: `${disp}|hidden ${s.visibility.hidden.join(",")}` },
+      keys: { disp, count: `${disp}|hidden ${hiddenKey(s.visibility.hidden)}` },
     },
   };
+}
+
+/** The hidden list as one string, made once per list: an isolate can hide every element, and this is asked on each hover. */
+const hiddenKeys = new WeakMap<readonly string[], string>();
+function hiddenKey(hidden: readonly string[]): string {
+  let key = hiddenKeys.get(hidden);
+  if (key === undefined) hiddenKeys.set(hidden, (key = hidden.join(",")));
+  return key;
 }
 
 /** What the deformed shape draws, or why it does not (V4d). */
@@ -86,8 +94,14 @@ export function deformView(s: State): DeformView {
   if (!s.deform.on) return { state: "off" };
   const d = deformOf(s);
   if (!d.ok) return { state: d.state, reason: d.reason };
+  // #3412: no count is coming for a step whose read failed for good (the job waits for a step that is read). Before
+  // `measured`, whose key does not name everything a read asks for.
+  const failed = stepReadFailure(s);
+  if (failed !== null) return { state: "refused", reason: failed };
   const m = s.deform.measured;
   if (!m || m.key !== d.draw.keys.count) return { state: "loading", ...d.draw };
+  // ADR 0145 D5: the displacement of the step shown could not be made; the mesh is drawn undeformed and the banner says why.
+  if (m.error !== undefined) return { state: "refused", reason: m.error };
   return m.missing > 0 ? { state: "partial", drawn: m.drawn, missing: m.missing, ...d.draw } : { state: "ready", drawn: m.drawn, ...d.draw };
 }
 

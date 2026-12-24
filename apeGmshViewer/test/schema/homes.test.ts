@@ -34,6 +34,7 @@ test("a declared-units string the parser does not know is refused (null), a know
 test("state/results.ts re-exports the results-file vocabulary from src/schema/results.ts", () => {
   for (const k of Object.keys(schemaResults)) assert.equal((stateResults as Record<string, unknown>)[k], (schemaResults as Record<string, unknown>)[k], k);
   assert.deepEqual(Object.keys(schemaResults).sort(), [
+    "AEM_UNREAD",
     "PARTICLES_UNREAD",
     "SIDE_CHANNEL_DECL_FROM",
     "SIDE_CHANNEL_DECL_VERBS",
