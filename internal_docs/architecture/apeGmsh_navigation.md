@@ -451,7 +451,7 @@ Classes:
   - `.kinematic_coupling(self, master_label, slave_label, *, master_point=None, dofs=None, name=None)`
   - `.tie(self, master_label, slave_label, *, master_entities=None, slave_entities=None, dofs=None, tolerance=1e-6, name=None)`
   - `.distributing_coupling(self, master_label, slave_label, *, master_point=None, dofs=None, weighting=None, name=None)`
-  - `.embedded(self, host_label, embedded_label, *, tolerance=1.0, name=None)`
+  - `.embedded(self, host_label, embedded_label, *, tolerance=0.0, name=None)`
   - `.node_to_surface(self, master, slave, *, dofs=None, tolerance=1e-6, name=None)`
   - `.node_to_surface_spring(self, master, slave, *, stiffness=..., dofs=None, tolerance=1e-6, name=None)`
   - `.tied_contact(self, master_label, slave_label, *, master_entities=None, slave_entities=None, dofs=None, tolerance=1e-6, name=None)`

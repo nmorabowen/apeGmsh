@@ -892,6 +892,32 @@ class TestResolveEmbedded(unittest.TestCase):
         # Weights must be non-negative (point is inside).
         self.assertTrue((records[0].weights >= -1e-12).all())
 
+    def test_elongated_tri3_host_picks_the_nearest_containing_wall(self):
+        # Two parallel walls, z = 5 (listed first) and z = 0, each 40
+        # rows of 100 x 1 quads split in two. The node sits 0.5 off the
+        # z = 0 wall, inside a triangle whose centroid is not among the
+        # 16 nearest; the same triangle of the other wall also contains
+        # its projection.
+        coords: dict[int, tuple[float, float, float]] = {}
+        host = []
+        for z in (5.0, 0.0):
+            for row in range(41):
+                coords[len(coords) + 1] = (0.0, float(row), z)
+                coords[len(coords) + 1] = (100.0, float(row), z)
+            base = len(coords) - 82
+            for row in range(40):
+                a, b, d, c = (base + 2 * row + k for k in (1, 2, 3, 4))
+                host += [[a, b, c], [a, c, d]]
+        coords[999] = (1.0, 20.005, 0.5)
+        r = _make_resolver(coords)
+        records = r.resolve_embedded(
+            EmbeddedDef(master_label="h", slave_label="e"),
+            np.array(host, dtype=int), {999})
+        self.assertEqual(len(records), 1)
+        corners = np.array([coords[n] for n in records[0].master_nodes])
+        np.testing.assert_allclose(
+            records[0].weights @ corners, [1.0, 20.005, 0.0], atol=1e-9)
+
 
 # ---------------------------------------------------------------------
 # Phase 2 — barycentric-excess tolerance gate

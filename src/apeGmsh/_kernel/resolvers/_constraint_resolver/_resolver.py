@@ -13,7 +13,8 @@ nothing in here imports Gmsh or OpenSees.
 
 from __future__ import annotations
 
-from typing import Sequence
+from itertools import chain
+from typing import Iterator, Sequence
 
 import numpy as np
 from numpy import ndarray
@@ -109,6 +110,38 @@ def _barycentric_tet4(
     weights = np.array([u, v, w, x], dtype=float)
     excess = -float(weights.min())
     return weights, max(excess, 0.0), np.array([v, w, x], dtype=float)
+
+
+def _containing_subelement(
+    p: ndarray,
+    host_coords: ndarray,
+    bary_tol: float,
+) -> Iterator[int]:
+    """Yield the host sub-element that contains *p*, or nothing.
+
+    Checks every sub-element whose bounding box holds *p*, so the answer
+    does not depend on element shape or grading. A tri3 box is widened by
+    a tenth of its size because an embedded node may sit slightly off the
+    triangle plane; when several triangles contain the projection, the
+    one closest to *p* wins.
+    """
+    lo, hi = host_coords.min(axis=1), host_coords.max(axis=1)
+    is_tri = host_coords.shape[1] == 3
+    pad = (0.1 if is_tri else 1e-5) * (hi - lo).max(axis=1, keepdims=True)
+    in_box = np.all((lo - pad <= p) & (p <= hi + pad), axis=1)
+    barycentric = _barycentric_tri3 if is_tri else _barycentric_tet4
+
+    found: int | None = None
+    found_off = float("inf")
+    for ei in np.flatnonzero(in_box):
+        weights, excess, _ = barycentric(p, host_coords[ei])
+        if excess is None or excess > bary_tol:
+            continue
+        off = float(np.linalg.norm(weights @ host_coords[ei] - p))
+        if off < found_off:
+            found, found_off = int(ei), off
+    if found is not None:
+        yield found
 
 
 class ConstraintResolver:
@@ -1244,7 +1277,12 @@ class ConstraintResolver:
             best_record: InterpolationRecord | None = None
             best_excess = float("inf")
 
-            for ei in cand:
+            # The nearest centroids are only a first guess: on elongated
+            # or graded hosts the element that contains the node may not
+            # be among them. The full search is a generator, so it runs
+            # only when no guess contains the node (no ``break`` below).
+            for ei in chain(
+                cand, _containing_subelement(p, host_coords, bary_tol)):
                 corners = host_coords[ei]
                 if npe == 3:
                     weights, excess, xi_eta = _barycentric_tri3(p, corners)
