@@ -873,7 +873,7 @@ class LoadsComposite(_DeclarationsMixin):
         # fragment_all() replaced.
         own = [(d, t) for d, t in dts if d == dim]
         entities = mesh.entities(own, what, dim)
-        if self._names_a_part(target):
+        if self._part_can_lose_tags(target, dim):
             self._refuse_lost_tags(own, what, mesh, dim)
         blocks = [
             (t, *block) for d, t in entities
@@ -909,16 +909,20 @@ class LoadsComposite(_DeclarationsMixin):
                 f"its own with those tags, for example in fragment_all(dim=3)."
                 f" Give the load a physical group or a label.")
 
-    def _names_a_part(self, target) -> bool:
-        """Whether *target*, once resolved, is the name of a part.
+    def _part_can_lose_tags(self, target, dim: int) -> bool:
+        """Whether *target* is a part with entities above dimension *dim*.
 
-        A label or a physical group of the same name comes first.
+        A boolean updates the entities it takes, not what bounds them.  A
+        label or a physical group of the same name comes before the part.
         """
         import gmsh
         from .Labels import add_prefix
         parts = getattr(self._parent, "parts", None)
         if not isinstance(target, str) or parts is None \
                 or target not in parts.instances:
+            return False
+        if not any(tags for d, tags in parts.instances[target].entities.items()
+                   if d > dim):
             return False
         names = {gmsh.model.getPhysicalName(d, t)
                  for d, t in gmsh.model.getPhysicalGroups()}
@@ -1375,24 +1379,29 @@ class LoadsComposite(_DeclarationsMixin):
         face_map=None,
     ) -> LoadSet:
         """Resolve all stored LoadDefs into a :class:`LoadSet`."""
+        with self._one_target_mesh():
+            return self._resolve_all(
+                node_tags, node_coords, elem_tags, connectivity, node_map)
+
+    def _resolve_all(self, node_tags, node_coords, elem_tags, connectivity,
+                     node_map) -> LoadSet:
         resolver = LoadResolver(
             node_tags, node_coords, elem_tags, connectivity,
         )
         all_nodes = set(int(t) for t in node_tags)
         records: list = []
-        with self._one_target_mesh():
-            for defn in self.load_defs:
-                cfg = _DISPATCH[type(defn)]
-                key = (defn.reduction, defn.target_form)
-                method_name = cfg.get(key)
-                if method_name is None:
-                    raise ValueError(
-                        f"{type(defn).__name__} does not support "
-                        f"reduction={defn.reduction!r}, target_form={defn.target_form!r}"
-                    )
-                method = getattr(self, method_name)
-                result = method(resolver, defn, node_map, all_nodes)
-                records.extend(result)
+        for defn in self.load_defs:
+            cfg = _DISPATCH[type(defn)]
+            key = (defn.reduction, defn.target_form)
+            method_name = cfg.get(key)
+            if method_name is None:
+                raise ValueError(
+                    f"{type(defn).__name__} does not support "
+                    f"reduction={defn.reduction!r}, target_form={defn.target_form!r}"
+                )
+            method = getattr(self, method_name)
+            result = method(resolver, defn, node_map, all_nodes)
+            records.extend(result)
         self.load_records = records
         return LoadSet(records)
 

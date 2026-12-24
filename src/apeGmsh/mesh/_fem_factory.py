@@ -536,16 +536,20 @@ def _from_gmsh(
             # without them and nobody has selected the part yet.
             #
             # A lost tag can come back as the tag of a partition entity,
-            # somewhere else.  So those do not count by themselves.
+            # somewhere else.  So those do not count by themselves, except
+            # in the highest dimension of the part, where none gets lost.
             present = set(gmsh.model.getEntities())
             mesh = TargetMesh()
             for label, inst in parts._instances.items():
                 e_ids: set[int] = set()
+                top = max((d for d, ts in inst.entities.items() if ts),
+                          default=0)
                 own = [(int(d), int(t))
                        for d in sorted(inst.entities.keys(), reverse=True)
                        for t in inst.entities[d]
                        if (int(d), int(t)) in present
-                       and _source_entity(int(d), int(t)) == int(t)]
+                       and (d == top
+                            or _source_entity(int(d), int(t)) == int(t))]
                 for d, t in mesh.entities(own, f"Part {label!r}", dim=4):
                     _, etags_list, _ = gmsh.model.mesh.getElements(d, t)
                     for arr in etags_list:

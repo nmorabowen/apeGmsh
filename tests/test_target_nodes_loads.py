@@ -671,6 +671,27 @@ def test_a_part_registered_after_partition(g):
     assert set(fem.elements.select("late").ids) == elements
 
 
+def test_a_part_of_partition_entities(g):
+    """Registered as such.  It is not the volume they were cut from."""
+    _mesh(g, _embedded)
+    g.mesh.partitioning.partition(2)
+    pieces = [t for d, t in gmsh.model.getEntities(3) if t != 1]
+    for i, tag in enumerate(pieces):
+        g.parts.register(f"piece{i}", [(3, tag)])
+    total = np.zeros(3)
+    for i, tag in enumerate(pieces):
+        own = _gmsh_elements([(3, tag)])
+        name = {"target": f"piece{i}"}
+        assert set(_resolve(g, "gravity-element", name)[1]) == own
+        total += sum(_resolve(g, "gravity-tributary", name)[0].values())[:3]
+    np.testing.assert_allclose(total, (0, 0, -1), atol=1e-9)
+    g.loads.load_defs.clear()
+    fem = g.mesh.queries.get_fem_data(dim=None)
+    for i, tag in enumerate(pieces):
+        assert set(fem.elements.select(f"piece{i}").ids) == _gmsh_elements(
+            [(3, tag)])
+
+
 def test_a_mesh_whose_duplicate_nodes_were_merged(g):
     """Gmsh no longer lists the merged nodes on the second block: main found
     none of the 16 on the joint, and 12 on the top."""
