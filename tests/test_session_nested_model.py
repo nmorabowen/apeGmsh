@@ -473,7 +473,7 @@ def test_the_session_a_part_began_in_ends_before_the_part(raw, tmp_path):
         assert gmsh.model.getCurrent() == "mine" and _volumes() == [7]
 
 
-@pytest.mark.filterwarnings("error::apeGmsh._session.SessionModelWarning")
+@pytest.mark.filterwarnings("error:.* cannot be made current again")
 def test_any_session_used_last_before_the_next_begins():
     """With a model of the user, three sessions, any session used last before
     the third begins, and any order of ends: after each end every open
