@@ -21,22 +21,16 @@ W = dict(bf=0.15, tf=0.01, h=0.2, tw=0.007, length=1.0)
 
 
 @pytest.fixture(autouse=True)
-def _clean_gmsh():
+def _clean_gmsh(monkeypatch):
     """No gmsh runtime and no open session, before and after."""
-    def reset():
-        if gmsh.isInitialized():
-            gmsh.finalize()
-        _session_mod._GMSH_INIT_COUNT = 0
-        _session_mod._GMSH_IS_USERS = False
-        _session_mod._OPEN_MODELS.clear()
-
-    saved = (_session_mod._GMSH_INIT_COUNT, _session_mod._GMSH_IS_USERS,
-             list(_session_mod._OPEN_MODELS))
-    reset()
+    if gmsh.isInitialized():
+        gmsh.finalize()
+    for name, value in (("_GMSH_INIT_COUNT", 0), ("_GMSH_IS_USERS", False),
+                        ("_OPEN_MODELS", [])):
+        monkeypatch.setattr(_session_mod, name, value, raising=False)
     yield
-    reset()
-    _session_mod._GMSH_INIT_COUNT, _session_mod._GMSH_IS_USERS = saved[:2]
-    _session_mod._OPEN_MODELS.extend(saved[2])
+    if gmsh.isInitialized():
+        gmsh.finalize()
 
 
 def _open(name: str, **kw) -> apeGmsh:
@@ -437,6 +431,21 @@ def test_what_an_ended_session_holds_can_be_read():
                     lambda: FEMData.from_gmsh(dim=3, session=g1)):
         with pytest.raises(_session_mod.SessionModelError, match="'g1' has ended"):
             extract()
+    g2.end()
+
+
+def test_fem_data_are_never_read_from_the_model_of_another_session():
+    g1 = _open("g1")
+    g2 = _open("g2")
+    _box(g2, 2)
+    g2.mesh.sizing.set_global_size(1.0)
+    g2.mesh.generation.generate(dim=3)
+    with pytest.raises(_session_mod.SessionModelError, match="'g1'.*'g2'"):
+        FEMData.from_gmsh(dim=3, session=g1)
+    g1.end()
+    with pytest.raises(_session_mod.SessionModelError, match="'g1' has ended"):
+        FEMData.from_gmsh(dim=3, session=g1)
+    assert len(FEMData.from_gmsh(dim=3, session=g2).nodes.ids) > 0
     g2.end()
 
 
