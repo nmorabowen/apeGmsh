@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import gmsh
@@ -32,38 +32,48 @@ _Hosts = dict[DimTag, set[DimTag]]
 
 
 @dataclass(eq=False)
+class _Joint:
+    """A side that a shape that was cut had with one that was not.  They can
+    come apart there, so it can be two things now."""
+    cut: set[DimTag]            #: its pieces, on the shape that was cut
+    rest: set[DimTag]           #: what it is on the other one
+    #: the shapes that it was a side of, and all sides that each of these had
+    #: in the dimension of this one: of those cut, and of the others
+    cut_shapes: dict[DimTag, set[DimTag]]
+    rest_shapes: dict[DimTag, set[DimTag]]
+
+    def of(self, name: set[DimTag]) -> set[DimTag]:
+        """What a name has of it: the one on the shape that the name has too,
+        as a part does, or has most of the sides of.  If that does not tell,
+        the one that did not change."""
+        def share(shapes: dict[DimTag, set[DimTag]]) -> float:
+            return max((1. if e in name else len(sides & name) / len(sides)
+                        for e, sides in shapes.items()), default=0.)
+        return (self.cut if share(self.cut_shapes) > share(self.rest_shapes)
+                else self.rest)
+
+
+@dataclass(eq=False)
 class Became:
     """What an operation made of the shapes that it took."""
     old: dict[DimTag, set[DimTag]] = field(default_factory=dict)
-    #: A side that a shape that was cut has with one that was not.  The two can
-    #: come apart there, so it has two answers: its pieces on the first shape,
-    #: and what it is on the second.
-    between: dict[DimTag, tuple[set[DimTag], set[DimTag]]] = field(
-        default_factory=dict)
+    joints: dict[DimTag, _Joint] = field(default_factory=dict)
     #: inputs that are still there beside their pieces (``removeObject=False``)
     kept: set[DimTag] = field(default_factory=set)
 
     def __contains__(self, shape: DimTag) -> bool:
-        return shape in self.old or shape in self.between
+        return shape in self.old or shape in self.joints
 
     def of(self, shapes: Iterable[DimTag]) -> list[DimTag]:
-        """What *shapes* are now, each once.
-
-        A side that is in ``between`` goes with the shape that was cut if
-        *shapes* has other sides of it, and stays with the other one if not.
-        """
-        shapes = list(shapes)
-        cut = any(e in self.old for e in shapes)
-        out: dict[DimTag, None] = {}
-        for e in shapes:
-            if e in self.old:
-                now = self.old[e]
-            elif e in self.between:
-                now = self.between[e][0 if cut else 1]
+        """What *shapes*, all those of one name, are now, each once."""
+        name = set(shapes)
+        out: set[DimTag] = set()
+        for e in name:
+            if e in self.joints:
+                out |= self.joints[e].of(name)
             else:
-                now = {e}
-            out.update(dict.fromkeys(sorted(now)))
-        return list(out)
+                out |= self.old.get(e, {e})
+        return sorted(out)
 
 
 # ---------------------------------------------------------------------------
@@ -78,14 +88,12 @@ def closure(shapes: Iterable[DimTag]) -> set[DimTag]:
         d, t = front.pop()
         if d == 0:
             continue
-        low = [(d - 1, int(b)) for b in gmsh.model.getAdjacencies(d, t)[1]]
+        low = _sides((d, t))
         if d > 1:
-            low += [(int(k), int(b))
-                    for k, b in gmsh.model.mesh.getEmbedded(d, t)]
-        for e in low:
-            if e not in out:
-                out.add(e)
-                front.append(e)
+            low |= {(int(k), int(b))
+                    for k, b in gmsh.model.mesh.getEmbedded(d, t)}
+        front += low - out
+        out |= low
     return out
 
 
@@ -103,6 +111,12 @@ def _bounded_by(shape: DimTag) -> list[DimTag]:
     """The shapes that *shape* is a side of."""
     d, t = shape
     return [(d + 1, int(u)) for u in gmsh.model.getAdjacencies(d, t)[0]]
+
+
+def _sides(shape: DimTag) -> set[DimTag]:
+    """The sides of *shape* of the next lower dimension."""
+    d, t = shape
+    return {(d - 1, int(b)) for b in gmsh.model.getAdjacencies(d, t)[1]}
 
 
 def _above(shapes: Iterable[DimTag], hosts: _Hosts) -> set[DimTag]:
@@ -324,6 +338,14 @@ def fragment(
             [e for e in given if not _above([e], hosts) - goes],
             reach_of_removed, hosts, by)
 
+    joints = {}
+    for e in low & (reach_of_removed - goes):
+        above = {u: {x for x in closure([u]) if x[0] == e[0]}
+                 for u in _above([e], hosts)}
+        joints[e] = ({u: sides for u, sides in above.items() if u in goes},
+                     {u: sides for u, sides in above.items()
+                      if u not in reach_of_removed})
+
     # The map is wrong for a shape that comes after one that it is a side of.
     if with_sides:
         first = sorted(low & goes | removed)
@@ -348,8 +370,8 @@ def fragment(
     became = Became(kept=set(given) - removed)
     for e, image in zip(inputs, images):
         new = _same_dim(e, image) & live
-        if e in reach_of_removed and e in low - goes:
-            became.between[e] = new, {e}
+        if e in joints:
+            became.joints[e] = _Joint(new, {e}, *joints[e])
         else:
             became.old[e] = new
     if around:
@@ -403,9 +425,9 @@ def _join(around: set[DimTag], became: Became, cut: Iterable[DimTag],
           back: set[DimTag]) -> Became:
     """Join *around* to the pieces of *cut*, and return what became of all."""
     occ = gmsh.model.occ
-    live = _occ_entities()
-    pieces = {n for e in cut for n in became.old[e]} & live
-    inputs = sorted((closure(around) | closure(pieces) | back) & live)
+    before = _occ_entities()
+    pieces = {n for e in cut for n in became.old[e]} & before
+    inputs = sorted((closure(around) | closure(pieces) | back) & before)
     hosts = guests()
     _, images = occ.fragment(inputs, [])
     images = images or [[e] for e in inputs]
@@ -414,10 +436,12 @@ def _join(around: set[DimTag], became: Became, cut: Iterable[DimTag],
     then = {e: _same_dim(e, m) & live for e, m in zip(inputs, images)}
 
     def after(new: set[DimTag]) -> set[DimTag]:
-        return set().union(*(then.get(n, {n}) for n in new)) & live
+        # A piece that was removed before is not in *before*, and its tag can
+        # be that of another shape now.
+        return set().union(*(then.get(n, {n}) for n in new & before))
 
     return Became(
         {**then, **{e: after(new) for e, new in became.old.items()}},
-        {e: (after(on), after(off))
-         for e, (on, off) in became.between.items()},
+        {e: replace(j, cut=after(j.cut), rest=after(j.rest))
+         for e, j in became.joints.items()},
         became.kept)
