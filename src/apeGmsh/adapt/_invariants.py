@@ -443,7 +443,8 @@ def _role_entities(g: Any, defn: Any, role: str, explicit_field: Optional[str],
         return _tagged(role, part)
     if lookup == "pg":
         return _tagged(role, _physical_group_entities(label))
-    return _tagged(role, resolve_to_dimtags(label, default_dim=2, session=g))
+    # A plain number is any shape that has it, as in ``_resolve_faces``.
+    return _tagged(role, resolve_to_dimtags(label, default_dim=3, session=g))
 
 
 def _constraint_entities(g: Any, defn: Any, xyz_of: Mapping[int, tuple[float, ...]]

@@ -3915,8 +3915,9 @@ class ConstraintsComposite(_DeclarationsMixin):
                 f"the constraint; pass {role}_entities= to scope it.")
         from ._helpers import resolve_to_dimtags
         try:
+            # A plain number is any shape that has it, solids first.
             dimtags = resolve_to_dimtags(
-                label, default_dim=2, session=self._parent)
+                label, default_dim=3, session=self._parent)
         except KeyError:
             raise ValueError(
                 f"{kind} {role}: {label!r} is not a part, physical "
