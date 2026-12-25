@@ -4,7 +4,7 @@ from __future__ import annotations
 import itertools
 import warnings
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Iterable, Iterator, Sequence
 
 import gmsh
@@ -247,8 +247,12 @@ class _PartsFragmentationMixin:
             for s in inst._shapes:
                 now = [s]
                 if s.entity in became and not (s.lost or s.replaced_by):
-                    now = [_Shape(e, model.form(e), left=s.left)
-                           for e in became.of([s.entity])]
+                    # A shape that the call keeps is of the part, and so are
+                    # its pieces.
+                    kept = s.entity in became.kept and model.has(s)
+                    now = [s] * kept + [
+                        _Shape(e, model.form(e), left=s.left)
+                        for e in became.of([s.entity])]
                 for n in now:
                     first = shapes.setdefault(
                         (n.entity, bool(n.lost or n.replaced_by)), n)

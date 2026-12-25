@@ -561,10 +561,10 @@ def test_the_entities_are_listed_once_per_resolve(g, monkeypatch):
 
 
 # ---------------------------------------------------------------------
-# A part whose tags a boolean replaced
+# A part whose tags a fragment or a fuse replaced
 # ---------------------------------------------------------------------
 
-#: name -> (the two parts, the one that loses tags, its size)
+#: name -> (the two parts, the one whose sides are replaced, its size)
 FRAGMENTED: dict = {
     "stacked": (((0, 0, 0, 1, 1, 1), (0, 0, 1, 1, 1, 1)), "b", 1),
     "smaller-on-larger": (((0, 0, 0, 2, 2, 1), (.5, .5, 1, 1, 1, 1)), "a", 4),
@@ -599,14 +599,13 @@ def _lost(g, part):
     "partition", (None, _metis(1), _metis(2), _metis(6), _scattered(3)),
     ids=("plain", "1", "2", "6", "scattered"))
 def test_a_body_load_on_a_fragmented_part(g, model, partition):
-    """fragment_all() leaves old point tags in the part.  They do not matter
-    to its volumes, and a partition entity with such a tag is not its own."""
+    """The part has its volumes, and no tag that is not in the model: a
+    partition entity with such a tag would not be its own."""
     dim = _fragmented(g, model)
     _, part, size = FRAGMENTED[model]
-    lost = _lost(g, part)
-    assert lost and {d for d, _ in lost} == {0}
+    assert not _lost(g, "a") + _lost(g, "b")
     own = {p: [(d, t) for d, ts in g.parts.get(p).entities.items()
-               for t in ts if (d, t) not in lost] for p in "ab"}
+               for t in ts] for p in "ab"}
     elements = {p: _gmsh_elements(dts) for p, dts in own.items()}
     body = _gmsh_elements([dt for dt in own[part] if dt[0] == dim])
     names = [f"{verb}-{form}" for verb in ("gravity", "volume")
@@ -634,58 +633,81 @@ def test_a_body_load_on_a_fragmented_part(g, model, partition):
 @pytest.mark.parametrize(
     "partition", (None, _metis(1), _metis(2), _metis(6), _scattered(3)),
     ids=("plain", "1", "2", "6", "scattered"))
-def test_a_part_that_lost_faces_and_curves_refuses(g, partition):
-    """fragment_all(dim=3) does not update them.  Main loaded five of the six
-    faces, and on a partitioned mesh a piece of another face."""
+def test_a_part_loads_all_its_faces_and_curves(g, partition):
+    """The joint of two unit cubes is one face, with the tag that it has in
+    the lower one.  The upper cube still has six faces of area 1 and twelve
+    edges of length 1."""
     _fragmented(g, "stacked", dim=3)
-    lost = _lost(g, "b")
-    assert {d for d, _ in lost} == {0, 1, 2}
+    part = g.parts.get("b").entities
+    assert not _lost(g, "b")
+    elements = {d: _gmsh_elements([(d, t) for t in part[d]]) for d in (1, 2)}
     if partition:
         partition(g)
-    for name, dim in (("surface.traction-tributary", 2),
-                      ("surface.traction-element", 2),
-                      ("line-consistent", 1), ("line-varying-element", 1)):
-        tag = min(t for d, t in lost if d == dim)
-        noun = {1: "Curve", 2: "Surface"}[dim]
-        with pytest.raises(ValueError, match=(
-                rf"^Target 'b': {noun}(s \[)? ?{tag}\b.*not")):
-            _resolve(g, name, {"target": "b"})
-    nodes, _ = _resolve(g, "gravity-tributary", {"target": "b"})
-    np.testing.assert_allclose(
-        sum(nodes.values())[:3], (0, 0, -1), atol=1e-9)
+    for name, total in (("surface.traction-tributary", 6),
+                        ("line-consistent", 12), ("gravity-tributary", 1)):
+        nodes, _ = _resolve(g, name, {"target": "b"})
+        np.testing.assert_allclose(
+            sum(nodes.values())[:3], (0, 0, -total), atol=1e-9)
+    for name, dim in (("surface.traction-element", 2),
+                      ("line-varying-element", 1)):
+        assert set(_resolve(g, name, {"target": "b"})[1]) == elements[dim]
 
 
 _LOWER, _UPPER = (0, 0, 0, 1, 1, 1), (0, 0, 1, 1, 1, 1)
-#: name -> (the boxes, how they are joined, the entity that the part had,
-#: the partitions that give its tag to an entity of their own)
+#: name -> (the entity that the part had, the partitions that give its tag to
+#: an entity of their own).  That one is a piece of the face, or of the curve,
+#: that replaced the lost one.  It is inside its bounding box.
 REPLACED: dict = {
-    "roof-fragment_all": (
-        (_LOWER, _UPPER), "fragment_all", (2, 12), (1, 2, 6, 16)),
-    "roof-boolean": ((_LOWER, _UPPER), "fragment", (2, 12), (1, 2, 6, 16)),
-    "edge-fragment_all": (
-        (_LOWER, _UPPER), "fragment_all", (1, 24), (1, 2, 6, 16)),
-    "edge-boolean": ((_LOWER, _UPPER), "fragment", (1, 24), (1, 2, 6, 16)),
-    # The one that comes back is a piece of the face, or of the curve, that
-    # replaced the lost one.  It is inside its bounding box.
-    "side-fuse": ((_UPPER, _LOWER), "fuse", (2, 7), (3, 6)),
-    "post-fuse": ((_UPPER, _LOWER), "fuse", (1, 13), (2, 3, 6)),
+    "side-fuse": ((2, 7), (3, 6)),
+    "post-fuse": ((1, 13), (2, 3, 6)),
 }
 
 
-@pytest.mark.parametrize("model, n_parts", [
-    (name, n) for name, row in REPLACED.items() for n in (0, *row[3])])
-def test_a_part_of_a_replaced_face_or_curve_refuses(g, model, n_parts):
-    """The part is the face itself, not a solid with that face.  Its load
-    went to another face, and ``select`` gave the elements of that one."""
-    boxes, how, lost, _ = REPLACED[model]
-    for i, box in enumerate(boxes, 1):
+@pytest.mark.parametrize("n_parts", (0, 1, 2, 6, 16))
+@pytest.mark.parametrize("how", ("fragment_all", "fragment"))
+@pytest.mark.parametrize("had", ((2, 11), (1, 17), (2, 12), (1, 24)), ids=(
+    "joint", "edge-of-joint", "roof", "edge-of-roof"))
+def test_a_part_of_a_face_or_a_curve_follows_it(g, had, how, n_parts):
+    """The part is a face or an edge of the upper cube.  At the joint the
+    fragment leaves only the one of the lower cube, with another tag."""
+    for i, box in enumerate((_LOWER, _UPPER), 1):
         g.model.geometry.add_box(*box)
         g.parts.register(f"solid{i}", [(3, i)])
-    g.parts.register("it", [lost])
+    g.parts.register("it", [had])
+    place = gmsh.model.occ.getBoundingBox(*had)
     if how == "fragment_all":
         g.parts.fragment_all(dim=3)
     else:
-        getattr(g.model.boolean, how)([1], [2], dim=3)
+        g.model.boolean.fragment([1], [2], dim=3)
+    assert (had in gmsh.model.getEntities()) is (place[5] > 1.5)
+    now, = ((d, t) for d, ts in g.parts.get("it").entities.items() for t in ts)
+    np.testing.assert_allclose(
+        gmsh.model.occ.getBoundingBox(*now), place, atol=1e-6)
+    g.mesh.sizing.set_global_size(0.4)
+    g.mesh.generation.generate(dim=3)
+    want = _gmsh_elements([now])
+    if n_parts:
+        g.mesh.partitioning.partition(n_parts)
+    verb = {1: "line", 2: "surface.traction"}[had[0]]
+    nodes, _ = _resolve(g, f"{verb}-tributary", {"target": "it"})
+    np.testing.assert_allclose(sum(nodes.values())[:3], (0, 0, -1), atol=1e-9)
+    assert set(_resolve(g, f"{verb}-element", {"target": "it"})[1]) == want
+    g.loads.load_defs.clear()
+    fem = g.mesh.queries.get_fem_data(dim=None)
+    assert set(fem.elements.select("it").ids) == want
+
+
+@pytest.mark.parametrize("model, n_parts", [
+    (name, n) for name, row in REPLACED.items() for n in (0, *row[1])])
+def test_a_part_of_a_fused_face_or_curve_refuses(g, model, n_parts):
+    """The part is the face itself, not a solid with that face.  Its load
+    went to another face, and ``select`` gave the elements of that one."""
+    lost, _ = REPLACED[model]
+    for i, box in enumerate((_UPPER, _LOWER), 1):
+        g.model.geometry.add_box(*box)
+        g.parts.register(f"solid{i}", [(3, i)])
+    g.parts.register("it", [lost])
+    g.model.boolean.fuse([1], [2], dim=3)
     assert lost not in gmsh.model.getEntities()
     g.mesh.sizing.set_global_size(0.4)
     g.mesh.generation.generate(dim=3)
@@ -712,26 +734,25 @@ def test_a_part_of_a_replaced_face_or_curve_refuses(g, model, n_parts):
 
 
 @pytest.mark.parametrize("n_parts", (0, 1, 2, 6))
-def test_a_part_of_faces_that_lost_some_refuses(g, n_parts):
-    """``select`` gives the elements of those that are left, as on a plain
-    mesh."""
+def test_a_part_of_the_faces_of_a_solid_keeps_all_six(g, n_parts):
+    """One of them is the joint, which has the tag of the lower cube now."""
     for i, box in enumerate((_LOWER, _UPPER), 1):
         g.model.geometry.add_box(*box)
         g.parts.register(f"solid{i}", [(3, i)])
     g.parts.register("skin", gmsh.model.getBoundary([(3, 2)], oriented=False))
     g.parts.fragment_all(dim=3)
-    left = [(2, t) for t in g.parts.get("skin").entities[2]
-            if (2, t) in gmsh.model.getEntities()]
+    faces = [(2, t) for t in g.parts.get("skin").entities[2]]
+    assert sorted(faces) == sorted(gmsh.model.getBoundary(
+        [(3, t) for t in g.parts.get("solid2").entities[3]], oriented=False))
     g.mesh.sizing.set_global_size(0.4)
     g.mesh.generation.generate(dim=3)
-    want = _gmsh_elements(left)
-    assert want and len(left) < 6
+    want = _gmsh_elements(faces)
     if n_parts:
         g.mesh.partitioning.partition(n_parts)
     fem = g.mesh.queries.get_fem_data(dim=None)
     assert set(fem.elements.select("skin").ids) == want
-    with pytest.raises(ValueError, match="^Target 'skin': Surface"):
-        _resolve(g, "surface.traction-tributary", {"target": "skin"})
+    nodes, _ = _resolve(g, "surface.traction-tributary", {"target": "skin"})
+    np.testing.assert_allclose(sum(nodes.values())[:3], (0, 0, -6), atol=1e-9)
 
 
 def _by_height(g):
@@ -747,67 +768,59 @@ def _by_height(g):
 
 @pytest.mark.parametrize("how", ("fragment_all", "fragment"))
 @pytest.mark.parametrize(
-    "partition, alone", (
-        (None, False), (_metis(1), True), (_metis(2), False),
-        (_by_height, True)),
+    "partition", (None, _metis(1), _metis(2), _by_height),
     ids=("plain", "1", "2", "by-height"))
-def test_a_part_that_kept_one_face_and_lost_another_refuses(
-        g, how, partition, alone):
-    """Partitioned, the tag of the lost roof can be that of the only piece of
-    the face that is left.  The part then looks like a physical group with
-    all its pieces, and half of the load was gone."""
-    kept, lost = (2, 1), (2, 12)
+def test_a_part_of_two_faces_loads_both(g, how, partition):
+    """A side of the lower cube keeps its tag, and the bottom of the upper one
+    is the top of the lower one now."""
+    side, bottom = (2, 1), (2, 11)
     for i, box in enumerate((_LOWER, _UPPER), 1):
         g.model.geometry.add_box(*box)
         g.parts.register(f"solid{i}", [(3, i)])
-    g.parts.register("it", [kept, lost])
+    g.parts.register("it", [side, bottom])
     if how == "fragment_all":
         g.parts.fragment_all(dim=3)
     else:
         g.model.boolean.fragment([1], [2], dim=3)
-    assert lost not in gmsh.model.getEntities()
+    assert bottom not in gmsh.model.getEntities()
+    faces = [(2, t) for t in g.parts.get("it").entities[2]]
+    assert sorted(gmsh.model.occ.getCenterOfMass(*f)[2] for f in faces) \
+        == pytest.approx([.5, 1])
     g.mesh.sizing.set_global_size(0.4)
     g.mesh.generation.generate(dim=3)
-    want = _gmsh_elements([kept])
+    want = _gmsh_elements(faces)
     if partition:
         partition(g)
-        pieces = [dt for dt in gmsh.model.getEntities(2)
-                  if gmsh.model.getParent(*dt) == kept]
-        assert (pieces == [lost]) is alone
-    text = r"s \[12\] come from partition" if partition else " 12 is not in"
-    for name in ("surface.traction-tributary", "surface.traction-element",
-                 "surface.pressure-consistent"):
-        with pytest.raises(ValueError, match=f"^Target 'it': Surface{text}"):
-            _resolve(g, name, {"target": "it"})
+    nodes, _ = _resolve(g, "surface.traction-tributary", {"target": "it"})
+    np.testing.assert_allclose(sum(nodes.values())[:3], (0, 0, -2), atol=1e-9)
+    assert set(_resolve(
+        g, "surface.traction-element", {"target": "it"})[1]) == want
     g.loads.load_defs.clear()
     fem = g.mesh.queries.get_fem_data(dim=None)
     assert set(fem.elements.select("it").ids) == want
 
 
 @pytest.mark.parametrize("partition", (None, _metis(2)), ids=("plain", "2"))
-def test_a_part_of_a_plane_model_that_lost_a_curve_refuses(g, partition):
-    """``fragment_all(dim=2)`` replaces the joint edge of "b".  Main loaded
-    three of its four edges."""
+def test_a_part_of_a_plane_model_loads_its_four_edges(g, partition):
+    """``fragment_all(dim=2)`` replaces the joint edge of "b"."""
     _fragmented(g, "plates", dim=2)
-    (lost,) = (t for d, t in _lost(g, "b") if d == 1)
-    text = f" {lost} is not in the model"
+    edges = _gmsh_elements([(1, t) for t in g.parts.get("b").entities[1]])
     if partition:
         partition(g)
-        text = rf"s \[{lost}\] come from partition"
-    for name in ("line-tributary", "line-element"):
-        with pytest.raises(ValueError, match=f"^Target 'b': Curve{text}"):
-            _resolve(g, name, {"target": "b"}, dim=2)
+    nodes, _ = _resolve(g, "line-tributary", {"target": "b"}, dim=2)
+    np.testing.assert_allclose(sum(nodes.values())[:3], (0, 0, -4), atol=1e-9)
+    assert set(_resolve(
+        g, "line-element", {"target": "b"}, dim=2)[1]) == edges
 
 
 @pytest.mark.parametrize(
     "partition", (None, _metis(2), _metis(6)), ids=("plain", "2", "6"))
 @pytest.mark.parametrize("how", ("fragment_all", "dim", "fragment"))
 @pytest.mark.parametrize("model", FRAGMENTED)
-def test_a_group_made_after_the_boolean_has_the_whole_boundary(
+def test_a_part_loads_the_same_as_a_group_of_its_boundary(
         g, model, how, partition):
-    """The advice for a part that lost a face or an edge.  A group made before
-    the boolean can lose the same one (#3544), so the message says when."""
-    boxes, loser, _ = FRAGMENTED[model]
+    """The group is made after the fragment, from the solids of the part."""
+    boxes = FRAGMENTED[model][0]
     dim = 3 if len(boxes[0]) == 6 else 2
     for name, box in zip("ab", boxes):
         with g.parts.part(name):
@@ -831,16 +844,12 @@ def test_a_group_made_after_the_boolean_has_the_whole_boundary(
     if partition:
         partition(g)
     verb = {3: "surface.traction-tributary", 2: "line-tributary"}[dim]
-    if how != "fragment_all":  # after which no tag of the part is missing
-        with pytest.raises(ValueError, match=(
-                f"^Target '{loser}': .*Give the load a physical group or a "
-                f"label made after ")):
-            _resolve(g, verb, {"target": loser}, dim)
-    for part, box in zip("ab", boxes):  # and here, where the message is read
+    for part, box in zip("ab", boxes):
         x, y, *z = box[3:]
         size = 2 * (x*y + y*z[0] + x*z[0]) if z else 2 * (x + y)
         g.labels.add(dim - 1, boundary(part), name=f"meshed_{part}")
-        for target in ({"pg": f"unmeshed_{part}"}, {"label": f"meshed_{part}"}):
+        for target in ({"pg": f"unmeshed_{part}"}, {"label": f"meshed_{part}"},
+                       {"target": part}):
             nodes, _ = _resolve(g, verb, target, dim)
             np.testing.assert_allclose(
                 sum(nodes.values())[:3], (0, 0, -size), atol=1e-9)

@@ -40,6 +40,8 @@ class Became:
     #: and what it is on the second.
     between: dict[DimTag, tuple[set[DimTag], set[DimTag]]] = field(
         default_factory=dict)
+    #: inputs that are still there beside their pieces (``removeObject=False``)
+    kept: set[DimTag] = field(default_factory=set)
 
     def __contains__(self, shape: DimTag) -> bool:
         return shape in self.old or shape in self.between
@@ -343,7 +345,7 @@ def fragment(
         occ.synchronize()
 
     live = _occ_entities()
-    became = Became()
+    became = Became(kept=set(given) - removed)
     for e, image in zip(inputs, images):
         new = _same_dim(e, image) & live
         if e in reach_of_removed and e in low - goes:
@@ -417,4 +419,5 @@ def _join(around: set[DimTag], became: Became, cut: Iterable[DimTag],
     return Became(
         {**then, **{e: after(new) for e, new in became.old.items()}},
         {e: (after(on), after(off))
-         for e, (on, off) in became.between.items()})
+         for e, (on, off) in became.between.items()},
+        became.kept)
