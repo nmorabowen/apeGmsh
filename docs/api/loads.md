@@ -84,6 +84,9 @@ ramp raises a `ValueError` until you say how to measure it:
 | `"each"`  | Each curve on its own.                                                           |
 | `"chain"` | The curves that touch, as one line. One open path, all in the same direction.    |
 
+A single closed curve, such as a circle, that touches no other curve is
+measured from its own point, whatever `along` is.
+
 ```python
 # A girder that fragment_all() cut at its columns:
 g.loads.line("Girder", magnitude=(10e3, 20e3), span=(0.25, 0.75),

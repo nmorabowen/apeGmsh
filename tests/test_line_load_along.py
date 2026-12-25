@@ -503,6 +503,20 @@ def test_a_callable_gives_the_value_in_the_middle_of_the_loaded_part(g, n):
         assert p[2] == pytest.approx(-10 - 1.25 * (x[0] + y[0]))
 
 
+@pytest.mark.parametrize("n", (1, 2, 4))
+def test_a_callable_on_a_span_off_the_centre_has_the_right_total(g, n):
+    """q(x) = 10 x on the second half of 4 m: 60, and not the 40 of its value
+    at the middle of each element, one element included."""
+    _straight(g, n)
+    records = _load(g, magnitude=lambda p: 10.0 * p[0], span=(.5, 1.0))
+    assert _resultants(records, np.zeros(3))[0][2] == pytest.approx(-60.0)
+    if n == 1:
+        assert records[0].params == {
+            "wx": 0.0, "wy": 0.0, "wz": -30.0,
+            "wx_end": 0.0, "wy_end": 0.0, "wz_end": -30.0,
+            "aL": 0.5, "bL": 1.0}
+
+
 def _arch(g):
     """Half a circle of radius 2 in the XZ plane, in 7 elements."""
     a, c, b = _points(g, (2, 0, 0), (0, 0, 0), (-2, 0, 0))

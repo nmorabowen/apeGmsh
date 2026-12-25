@@ -344,7 +344,9 @@ ramp raises a `ValueError` until you say what to measure along:
   all run in the same direction.
 
 Curves touch when they share a mesh node, or when ends of them are at the
-same place. A uniform load over the full length needs none of this.
+same place. A uniform load over the full length needs none of this. A single
+closed curve, such as a circle, that touches no other curve is measured from
+its own point, whatever `along` is.
 
 A ramp or a partial load in a 3-D model needs the Ladruno fork. So does
 `ops.run()` in a 2-D model.

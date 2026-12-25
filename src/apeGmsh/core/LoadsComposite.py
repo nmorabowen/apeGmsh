@@ -664,7 +664,12 @@ class LoadsComposite(_DeclarationsMixin):
               path and all run in the same direction. Lines that do not
               touch the chain are chains of their own.
 
-            It changes nothing for a uniform load over the full length.
+            A single closed curve, such as a circle, that touches no
+            other line is measured from its own point, whatever
+            ``along`` is.
+
+            ``along`` changes nothing for a uniform load over the full
+            length.
         reduction : ``"tributary"`` or ``"consistent"``, default
             ``"tributary"``
             How distributed loads are reduced to nodal records.
