@@ -301,6 +301,14 @@ def test_a_tie_between_two_numbers_keeps_the_solids(g):
     assert sorted(tied["numbers"]) == sorted(tied["names"])
 
 
+def test_adapt_reads_the_numbers_of_a_tie_as_the_tie_does(g):
+    from apeGmsh.adapt._invariants import _constraint_entities
+    two_boxes(g)
+    defn = g.constraints.tie(1, 2, tolerance=1e-3)
+    assert _constraint_entities(g, defn, {}) == {
+        ("master", 3, 1), ("slave", 3, 2)}
+
+
 # ---------------------------------------------------------------------
 # A plain number does what its (dim, tag) pair does
 # ---------------------------------------------------------------------
