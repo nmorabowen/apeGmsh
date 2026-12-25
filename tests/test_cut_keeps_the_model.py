@@ -323,16 +323,13 @@ def test_what_remove_left_of_a_part_is_an_orphan(g, what):
 def test_a_slab_on_a_solid_that_was_removed_is_not_an_orphan(
         g, order, parts):
     """The part of it on the solid is a side of the solid too."""
-    draw = {"solid": lambda: _draw(g, 3, PEDESTAL),
-            "slab": lambda: _draw(g, *OTHERS["slab"])}
+    shapes = {"solid": (3, _draw(g, 3, PEDESTAL)),
+              "slab": (2, _draw(g, *OTHERS["slab"]))}
     if parts == 1:
-        with g.parts.part("both"):
-            for name in order:
-                draw[name]()
+        g.parts.register("both", [shapes[name] for name in order])
     else:
         for name in order:
-            with g.parts.part(name):
-                draw[name]()
+            g.parts.register(name, [shapes[name]])
     g.parts.fragment_all()
     g.model.queries.remove(_pedestal(), dim=3)
     g.model.geometry.remove_orphans()
