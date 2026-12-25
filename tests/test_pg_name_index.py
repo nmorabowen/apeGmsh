@@ -10,7 +10,9 @@ which must keep their semantics and stay correct after raw
 """
 from __future__ import annotations
 
+import statistics
 import time
+from contextlib import contextmanager
 
 import gmsh
 import pytest
@@ -306,7 +308,35 @@ def test_entities_by_name_uses_the_index(g):
 
 # ---------------------------------------------------------------------
 # Cost
+#
+# One run against one run failed CI whenever a shared runner stalled in
+# the middle of either (#2722).  Each pair is timed back to back on
+# fresh models, and the median of the pairs is judged, so up to two
+# disturbed pairs do not change the verdict.
 # ---------------------------------------------------------------------
+
+_PAIRS = 5
+
+
+@contextmanager
+def _scratch_model(name: str):
+    """A fresh gmsh model, dropped on exit; back to the session's own."""
+    gmsh.model.add(name)
+    try:
+        yield
+    finally:
+        gmsh.model.remove()
+        gmsh.model.setCurrent("test")
+
+
+def _assert_median_cost(time_pair, *, factor: float, slack: float):
+    """``t_ours < factor * t_raw + slack``, for the median of the pairs.
+
+    ``time_pair(i)`` returns ``(t_ours, t_raw)``.
+    """
+    pairs = [time_pair(i) for i in range(_PAIRS)]
+    of_bound = [ours / (factor * raw + slack) for ours, raw in pairs]
+    assert statistics.median(of_bound) < 1.0, (of_bound, pairs)
 
 
 def test_named_add_cost_tracks_raw_gmsh(g):
@@ -318,25 +348,32 @@ def test_named_add_cost_tracks_raw_gmsh(g):
     hundreds of times raw.
     """
     n = 4000
-    lines = _lines(2 * n)
-    raw, ours = lines[:n], lines[n:]
 
-    t0 = time.perf_counter()
-    for i, ln in enumerate(raw):
-        t = gmsh.model.addPhysicalGroup(1, [ln])
-        gmsh.model.setPhysicalName(1, t, f"R{i}")
-    t_raw = time.perf_counter() - t0
+    def time_pair(i: int) -> tuple[float, float]:
+        # Dropping the model also spares end() from extracting every
+        # group for model.h5, which is O(G * E) in gmsh.
+        with _scratch_model(f"add_{i}"):
+            lines = _lines(2 * n)
+            raw, ours = lines[:n], lines[n:]
 
-    t0 = time.perf_counter()
-    for i, ln in enumerate(ours):
-        g.physical.add_curve([ln], name=f"FR_{i}")
-    t_ours = time.perf_counter() - t0
+            t0 = time.perf_counter()
+            for j, ln in enumerate(raw):
+                t = gmsh.model.addPhysicalGroup(1, [ln])
+                gmsh.model.setPhysicalName(1, t, f"R{j}")
+            t_raw = time.perf_counter() - t0
 
-    assert g.physical.get_tag(1, f"FR_{n - 1}") is not None
-    assert t_ours < 3.0 * t_raw + 0.5, (t_ours, t_raw)
-    # end() extracts every group for model.h5, which is itself O(G * E)
-    # in gmsh; clearing them keeps this test about add().
-    g.physical.remove_all()
+            # Names unique to the pair: the session's provenance store
+            # outlives the model and skips a name it already holds, so a
+            # reused name would be declared for the first time only once.
+            t0 = time.perf_counter()
+            for j, ln in enumerate(ours):
+                g.physical.add_curve([ln], name=f"FR_{i}_{j}")
+            t_ours = time.perf_counter() - t0
+
+            assert g.physical.get_tag(1, f"FR_{i}_{n - 1}") is not None
+        return t_ours, t_raw
+
+    _assert_median_cost(time_pair, factor=3.0, slack=0.5)
 
 
 # ---------------------------------------------------------------------
@@ -517,32 +554,35 @@ def test_labelled_fragment_cost_tracks_raw_gmsh(g):
     """
     n_walls, per_wall = 150, 6
 
-    gmsh.model.add("raw_reference")
-    walls, frames = _labelled_fragment_case(n_walls, per_wall)
-    t0 = time.perf_counter()
-    gmsh.model.occ.fragment(
-        [(2, w) for w in walls], [(1, f) for f in frames])
-    gmsh.model.occ.synchronize()
-    t_raw = time.perf_counter() - t0
-    gmsh.model.remove()
-    gmsh.model.setCurrent("test")
+    def time_pair(i: int) -> tuple[float, float]:
+        with _scratch_model(f"raw_reference_{i}"):
+            walls, frames = _labelled_fragment_case(n_walls, per_wall)
+            t0 = time.perf_counter()
+            gmsh.model.occ.fragment(
+                [(2, w) for w in walls], [(1, f) for f in frames])
+            gmsh.model.occ.synchronize()
+            t_raw = time.perf_counter() - t0
 
-    walls, frames = _labelled_fragment_case(n_walls, per_wall)
-    for i, w in enumerate(walls):
-        g.labels.add(2, [w], name=f"PN_{i}")
-    for j, f in enumerate(frames):
-        g.labels.add(1, [f], name=f"FR_{j}")
+        with _scratch_model(f"labelled_{i}"):
+            walls, frames = _labelled_fragment_case(n_walls, per_wall)
+            for k, w in enumerate(walls):
+                g.labels.add(2, [w], name=f"PN_{k}")
+            for j, f in enumerate(frames):
+                g.labels.add(1, [f], name=f"FR_{j}")
 
-    t0 = time.perf_counter()
-    g.model.boolean.fragment(
-        [f"PN_{i}" for i in range(n_walls)],
-        [f"FR_{j}" for j in range(len(frames))],
-        dim=2,
-    )
-    t_ours = time.perf_counter() - t0
+            t0 = time.perf_counter()
+            g.model.boolean.fragment(
+                [f"PN_{k}" for k in range(n_walls)],
+                [f"FR_{j}" for j in range(len(frames))],
+                dim=2,
+            )
+            t_ours = time.perf_counter() - t0
 
-    assert len(g.labels.entities(f"FR_{len(frames) - 1}", dim=1)) == 2
-    assert t_ours < 2.0 * t_raw + 0.1, (t_ours, t_raw)
+            last = f"FR_{len(frames) - 1}"
+            assert len(g.labels.entities(last, dim=1)) == 2
+        return t_ours, t_raw
+
+    _assert_median_cost(time_pair, factor=2.0, slack=0.1)
 
 
 def test_remap_without_the_bulk_gmsh_call(g, monkeypatch):
