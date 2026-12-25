@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import weakref
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Iterator, TypeVar
+from typing import TYPE_CHECKING, Iterator, NamedTuple, TypeVar
 
 import numpy as np
 
@@ -38,7 +38,12 @@ from apeGmsh._kernel.defs.loads import (
     PointLoadDef,
     SurfaceLoadDef,
 )
-from apeGmsh._kernel.resolvers._load_resolver import LoadResolver, _direction_vec
+from apeGmsh._kernel.resolvers._load_resolver import (
+    LineElement,
+    LoadResolver,
+    _direction_vec,
+    line_end_values,
+)
 from apeGmsh._kernel.record_sets import NodalLoadSet as LoadSet
 from apeGmsh._kernel.records._loads import LoadRecord
 
@@ -162,6 +167,222 @@ def entities_of_part(
         if not model and pieces == cut:
             return cut, []
     return model, cut
+
+
+class _Line(NamedTuple):
+    """A curve as its mesh elements, from its first point to its last one."""
+    tag: int
+    #: element -> its length, and whether it is oriented along the line
+    elements: dict[int, tuple[float, bool]]
+    first: int
+    last: int
+    #: node -> its coordinates
+    nodes: dict[int, np.ndarray]
+
+
+def _path(ends: list[tuple[int, int]]) -> list[tuple[int, bool]] | None:
+    """The one path that the edges *ends*, pairs of nodes, make.
+
+    ``(index, whether it is walked from its first node)`` of each edge in
+    turn.  A closed path begins at the first node of the first edge.
+    ``None`` if there is a branch, or more than one path.
+    """
+    at: dict[int, list[int]] = {}
+    for i, pair in enumerate(ends):
+        for n in pair:
+            at.setdefault(n, []).append(i)
+    tips = [n for n, edges in at.items() if len(edges) == 1]
+    if any(len(edges) > 2 for edges in at.values()) or len(tips) > 2:
+        return None
+    node = tips[0] if tips else ends[0][0]
+    path: list[tuple[int, bool]] = []
+    used: set[int] = set()
+    while (i := next((i for i in at[node] if i not in used), None)) is not None:
+        used.add(i)
+        forward = ends[i][0] == node
+        path.append((i, forward))
+        node = ends[i][1] if forward else ends[i][0]
+    return path if len(path) == len(ends) else None
+
+
+def _reversed(path: list[tuple[int, bool]]) -> list[tuple[int, bool]]:
+    return [(i, not forward) for i, forward in reversed(path)]
+
+
+def _places(points: list[np.ndarray], tol: float) -> list[int]:
+    """A number for the place of each point, the same within *tol*."""
+    cells: dict[tuple[int, ...], list[int]] = {}
+    place: list[int] = []
+    steps = [(i, j, k) for i in (-1, 0, 1) for j in (-1, 0, 1)
+             for k in (-1, 0, 1)]
+    for n, p in enumerate(points):
+        cell = [int(c) for c in np.floor(p / tol)]
+        near = (m for step in steps for m in cells.get(
+            tuple(c + d for c, d in zip(cell, step)), ())
+            if np.linalg.norm(points[m] - p) <= tol)
+        place.append(place[found] if (found := next(near, None)) is not None
+                     else n)
+        cells.setdefault(tuple(cell), []).append(n)
+    return place
+
+
+def _tolerance(points: list[np.ndarray]) -> float:
+    """How near two points of a target are at the same place."""
+    return 1e-6 * (float(np.linalg.norm(np.ptp(points, axis=0))) or 1.0)
+
+
+def _xyz(p: np.ndarray) -> str:
+    return "(" + ", ".join(f"{c:.9g}" for c in p) + ")"
+
+
+def _line_of(curve: int, edges: list[tuple], what: str) -> _Line:
+    """*curve* of the model, whose mesh elements are *edges*.
+
+    ``(element, _, first node, last node, their two coordinates, _)`` each.
+    Neither their order nor their orientation has to be that of the curve.
+    """
+    nodes = {n: p for e in edges for n, p in ((e[2], e[4]), (e[3], e[5]))}
+    path = _path([(e[2], e[3]) for e in edges])
+    if path is None:
+        # crack() and a mesh from a file can give each element its own nodes
+        points = list(nodes.values())
+        place = dict(zip(nodes, _places(points, _tolerance(points))))
+        path = _path([(place[e[2]], place[e[3]]) for e in edges])
+    if path is None:
+        raise ValueError(
+            f"{what}: the mesh elements of curve {curve} are not one path, so "
+            f"a partial span or a ramp cannot be measured along it.")
+    path = _from_first_point(curve, path, edges, what)
+    (i, fwd), (j, fwd_j) = path[0], path[-1]
+    return _Line(
+        curve,
+        {edges[k][0]: (float(np.linalg.norm(edges[k][5] - edges[k][4])), f)
+         for k, f in path},
+        edges[i][2 if fwd else 3], edges[j][3 if fwd_j else 2], nodes)
+
+
+def _from_first_point(
+    curve: int, path: list[tuple[int, bool]], edges: list[tuple], what: str,
+) -> list[tuple[int, bool]]:
+    """*path* from the first point of *curve* to its last one.
+
+    The geometry says which end is the first.  Without it (a ``.msh`` file of
+    version 2.2, a mesh that was moved) the orientation of the elements does,
+    if they agree.
+    """
+    import gmsh
+
+    begins = [edges[i][4 if forward else 5] for i, forward in path]
+    end = edges[path[-1][0]][5 if path[-1][1] else 4]
+    tips = [np.array(gmsh.model.getValue(0, t, []))
+            for _, t in gmsh.model.getBoundary(
+                [(1, curve)], combined=False, oriented=False)]
+    tol = _tolerance([*begins, end])
+    near = 1e3 * tol
+
+    if np.linalg.norm(begins[0] - end) <= tol:
+        off = [float(np.linalg.norm(p - tips[0])) for p in begins] \
+            if tips else [np.inf]
+        if min(off) > near:
+            raise ValueError(
+                f"{what}: curve {curve} is closed and the model does not say "
+                f"where it begins, so a partial span or a ramp cannot be "
+                f"measured along it. Split it into open curves.")
+        first = off.index(min(off))
+        path = path[first:] + path[:first]
+        if not gmsh.model.getType(1, curve).startswith("Discrete"):
+            after, before = (
+                float(gmsh.model.getParametrization(1, curve, p)[0])
+                for p in (begins[(first + 1) % len(path)], begins[first - 1]))
+            if after != before:
+                return path if after < before else _reversed(path)
+    elif len(tips) == 2:
+        as_is, turned = (
+            float(max(np.linalg.norm(begins[0] - p), np.linalg.norm(end - q)))
+            for p, q in (tips, tips[::-1]))
+        if min(as_is, turned) <= near:
+            return path if as_is < turned else _reversed(path)
+    forward = {step[1] for step in path}
+    if len(forward) > 1:
+        raise ValueError(
+            f"{what}: the model does not say which end of curve {curve} is "
+            f"the first, and its mesh elements do not agree on it, so a "
+            f"partial span or a ramp cannot be measured along it.")
+    return path if forward == {True} else _reversed(path)
+
+
+def _meetings(lines: list[_Line]) -> list[tuple[np.ndarray, list[tuple[int, int]]]]:
+    """Where two or more *lines* touch: the point, and ``(line, how)`` each.
+
+    *how* is 0 if the line begins there, 1 if it ends there and 2 if it goes
+    through.  Lines touch if they share a mesh node, or if ends of them are
+    at the same place.
+    """
+    ends = [(k, how, n) for k, line in enumerate(lines)
+            for how, n in enumerate((line.first, line.last))]
+    points = [lines[k].nodes[n] for k, _, n in ends]
+    tol = _tolerance([p for line in lines for p in line.nodes.values()])
+    met: dict[object, tuple[np.ndarray, list[tuple[int, int]]]] = {}
+    place_of: dict[int, object] = {}
+    for (k, how, n), place, p in zip(ends, _places(points, tol), points):
+        key = place_of.setdefault(n, ("place", place))
+        met.setdefault(key, (p, []))[1].append((k, how))
+    for k, line in enumerate(lines):
+        for n, p in line.nodes.items():
+            if n not in (line.first, line.last):
+                met.setdefault(place_of.get(n, ("node", n)), (p, []))[
+                    1].append((k, 2))
+    return [(p, who) for p, who in met.values()
+            if len({k for k, _ in who}) > 1]
+
+
+def _chains(lines: list[_Line], along: str | None, what: str) -> list[list[_Line]]:
+    """The lines to measure, each as the curves it is made of, in order."""
+    if along == "each":
+        return [[line] for line in lines]
+    each = ("along='each' to measure every line on its own, from its first "
+            "point to its last one")
+    follows: dict[int, int] = {}
+    for p, who in _meetings(lines):
+        tags = sorted({lines[k].tag for k, _ in who})
+        if along is None:
+            raise ValueError(
+                f"{what}: lines {tags} touch at {_xyz(p)}, so it is not clear "
+                f"what a partial span or a ramp is measured along. Give "
+                f"g.loads.line() {each}, or along='chain' to measure lines "
+                f"that touch as one line.")
+        hows = sorted(how for _, how in who)
+        if len(who) > 2 or 2 in hows:
+            raise ValueError(
+                f"{what}: along='chain' needs one path, and lines {tags} "
+                f"branch or cross at {_xyz(p)}. Give each path a load of its "
+                f"own, or use {each}.")
+        if hows != [0, 1]:
+            raise ValueError(
+                f"{what}: along='chain' needs lines that all run in the same "
+                f"direction, and lines {tags} both "
+                f"{'end' if hows[0] else 'begin'} at {_xyz(p)}. Draw one of "
+                f"them from its other end, give each a load of its own, or "
+                f"use {each}.")
+        (before, _), (after, _) = sorted(who, key=lambda w: -w[1])
+        follows[before] = after
+    chains = []
+    left = dict.fromkeys(range(len(lines)))
+    later = set(follows.values())
+    for k in [k for k in left if k not in later]:
+        chain = []
+        at: int | None = k
+        while at is not None:
+            del left[at]
+            chain.append(lines[at])
+            at = follows.get(at)
+        chains.append(chain)
+    if left:
+        tags = sorted(lines[k].tag for k in left)
+        raise ValueError(
+            f"{what}: along='chain' needs a first point, and lines {tags} "
+            f"close a loop. Give the load to fewer of them, or use {each}.")
+    return chains
 
 
 class LoadsComposite(_DeclarationsMixin):
@@ -323,7 +544,7 @@ class LoadsComposite(_DeclarationsMixin):
     def line(self, target=None, *, pg=None, label=None, tag=None,
              magnitude=None, direction=(0., 0., -1.),
              q_xyz=None, normal=False, away_from=None,
-             span=(0.0, 1.0),
+             span=(0.0, 1.0), along=None,
              reduction="tributary", target_form="nodal",
              basis="lagrange", name=None) -> LineLoadDef:
         """Distributed load (force per unit length) along the curve(s)
@@ -377,8 +598,9 @@ class LoadsComposite(_DeclarationsMixin):
             Explicit-source overrides. See class docstring.
         magnitude : float, 2-tuple of float, or callable, optional
             Scalar force per unit length (or ``(q_start, q_end)`` for
-            a trapezoidal element-form load). Required if ``q_xyz`` is
-            ``None``. Required when ``normal=True``.
+            a trapezoidal element-form load: the values at the two ends
+            of ``span``, measured along the line). Required if ``q_xyz``
+            is ``None``. Required when ``normal=True``.
 
             May also be a **callable** ``q(xyz) -> float`` that
             receives the ``(x, y, z)`` coordinate as a length-3
@@ -409,18 +631,45 @@ class LoadsComposite(_DeclarationsMixin):
             ``q_xyz`` or ``normal=True`` is given.
         q_xyz : (qx, qy, qz) or ((qx1, qy1, qz1), (qx2, qy2, qz2)), optional
             Explicit force-per-length vector — overrides
-            ``magnitude`` × ``direction``.
+            ``magnitude`` × ``direction``. Two vectors are the values
+            at the two ends of ``span``, along the line.
         normal : bool, default False
             If ``True``, treat the load as a pressure normal to each
             edge, acting in the plane of the loaded curves (fitted
-            from the curve geometry — any plane, not just XY).
+            from the curve geometry — any plane, not just XY). With
+            ``target_form="element"`` each element gets the load along
+            its own normal, and two magnitudes give its size.
         away_from : (x, y, z), optional
             Reference point for ``normal=True`` direction
             disambiguation.
         span : (aL, bL), default ``(0.0, 1.0)``
-            Normalized start and end positions along each beam element
-            (``0.0 <= aL < bL <= 1.0``). Only supported when
-            ``target_form="element"``.
+            The loaded part of the line, as fractions of its length
+            (``0.0 <= aL < bL <= 1.0``), from its first point to its
+            last one. Each mesh element gets its own part, so the load
+            does not depend on the mesh. The length is that of the mesh
+            elements, end to end. A line is one curve of the model, also
+            after ``partition()``. With a callable ``magnitude`` an
+            element takes the value at the middle of its loaded part.
+            Only supported when ``target_form="element"``.
+        along : None, "each" or "chain", default None
+            What a partial ``span`` or a ramp is measured along when
+            lines of the target touch: they share a mesh node, or ends
+            of them are at the same place.
+
+            * ``None``: raises ``ValueError`` when the load is resolved.
+              Lines that do not touch are measured one by one.
+            * ``"each"``: every line on its own.
+            * ``"chain"``: lines that touch are one line, such as a
+              girder that ``fragment_all()`` cut. They must be one open
+              path and all run in the same direction. Lines that do not
+              touch the chain are chains of their own.
+
+            A single closed curve, such as a circle, that touches no
+            other line is measured from its own point, whatever
+            ``along`` is.
+
+            ``along`` changes nothing for a uniform load over the full
+            length.
         reduction : ``"tributary"`` or ``"consistent"``, default
             ``"tributary"``
             How distributed loads are reduced to nodal records.
@@ -448,8 +697,11 @@ class LoadsComposite(_DeclarationsMixin):
         Raises
         ------
         ValueError
-            If neither ``magnitude`` nor ``q_xyz`` is supplied, or
-            ``normal=True`` is set without ``magnitude``.
+            If neither ``magnitude`` nor ``q_xyz`` is supplied,
+            ``normal=True`` is set without ``magnitude``, or ``along``
+            has another value. When the load is resolved: if lines touch
+            and ``along`` does not say how to measure them, or if a
+            chain is not one open path in one direction.
         KeyError
             If ``target`` doesn't resolve.
 
@@ -479,6 +731,17 @@ class LoadsComposite(_DeclarationsMixin):
                 "Girder",
                 magnitude=25e3,
                 direction=(0, 0, -1),
+                target_form="element",
+            )
+
+        A ramp from 10 to 20 kN/m over the middle half of a girder that
+        the columns cut into several curves::
+
+            g.loads.line(
+                "Girder",
+                magnitude=(10e3, 20e3),
+                span=(0.25, 0.75),
+                along="chain",
                 target_form="element",
             )
         """
@@ -542,7 +805,7 @@ class LoadsComposite(_DeclarationsMixin):
             magnitude=0.0 if magnitude is None else magnitude,
             direction=direction, q_xyz=q_xyz,
             normal=normal, away_from=away_from,
-            span=span_norm,
+            span=span_norm, along=along,
             reduction=reduction, target_form=target_form, basis=basis,
         ))
 
@@ -1921,13 +2184,29 @@ class LoadsComposite(_DeclarationsMixin):
         For the non-varying paths a callable ``defn.magnitude`` is
         sampled once at the edge midpoint (constant per edge).
         """
+        edges = list(self._iter_curve_edges(defn, src, resolver))
+        mag_fn = (lambda p: self._eval_magnitude(defn.magnitude, p))
+        items: list = []
+        for (_eid, row, n_first, n_last, p1, p2, _ct), n_hat in zip(
+                edges, self._edge_normals(defn, edges)):
+            if n_hat is None:
+                continue
+            if varying:
+                items.append(([int(n) for n in row], n_hat, mag_fn))
+                continue
+            q = mag_fn(0.5 * (p1 + p2)) * n_hat
+            if full:
+                items.append(([int(n) for n in row], q))
+            else:
+                items.append((n_first, n_last, q))
+        return items
+
+    def _edge_normals(self, defn, edges: list[tuple]) -> list[np.ndarray | None]:
+        """The unit normal that a positive magnitude pushes along, for each of
+        *edges* (:meth:`_iter_curve_edges`).  ``None`` for an edge without
+        length."""
         away = (np.asarray(defn.away_from, dtype=float)
                 if defn.away_from is not None else None)
-        edges = list(self._iter_curve_edges(defn, src, resolver))
-        if not edges:
-            return []
-        mag_fn = (lambda p: self._eval_magnitude(defn.magnitude, p))
-
         # Plane normal.  away path → one fit over all loaded points
         # (falling back to include away_from when the curves are a
         # single straight segment); surface path → per-curve from the
@@ -1944,30 +2223,16 @@ class LoadsComposite(_DeclarationsMixin):
                 plane_global = self._fit_plane_normal(
                     np.vstack([fit_pts, away.reshape(1, 3)]))
 
-        items: list = []
-        for _eid, row, n_first, n_last, p1, p2, ctag in edges:
+        normals: list[np.ndarray | None] = []
+        for _eid, _row, _nf, _nl, p1, p2, ctag in edges:
             if away is not None:
                 P, sign = plane_global, None
             else:
                 if ctag not in surf_cache:
                     surf_cache[ctag] = self._curve_inplane_frame(ctag)
                 sign, P = surf_cache[ctag]
-            if varying:
-                n_hat = self._edge_normal_q(1.0, p1, p2, P, sign, away)
-                if n_hat is None:
-                    continue
-                items.append(([int(n) for n in row], n_hat, mag_fn))
-                continue
-            mag = self._eval_magnitude(
-                defn.magnitude, 0.5 * (p1 + p2))
-            q = self._edge_normal_q(mag, p1, p2, P, sign, away)
-            if q is None:
-                continue
-            if full:
-                items.append(([int(n) for n in row], q))
-            else:
-                items.append((n_first, n_last, q))
-        return items
+            normals.append(self._edge_normal_q(1.0, p1, p2, P, sign, away))
+        return normals
 
     def _collect_line_vector_items(self, defn, src, resolver, *,
                                    full: bool, varying: bool = False):
@@ -2001,21 +2266,60 @@ class LoadsComposite(_DeclarationsMixin):
 
     def _resolve_line_element(self, resolver, defn, node_map, all_nodes):
         src = getattr(defn, 'target_source', 'auto')
-        if callable(defn.magnitude) and defn.q_xyz is None:
-            dvec = _direction_vec(defn.direction)
-            items: list = []
-            for eid, _row, _nf, _nl, p1, p2, _ct in \
-                    self._iter_curve_edges(defn, src, resolver):
-                mag = self._eval_magnitude(
-                    defn.magnitude, 0.5 * (p1 + p2))
-                q = mag * dvec
-                items.append(
-                    (eid, (float(q[0]), float(q[1]), float(q[2]))))
-            return resolver.resolve_line_element_varying(defn, items)
-        dts = self._resolve_entities(defn.target, source=src, expected_dim=1)
-        eids = [int(e) for _, _, etags, _ in self._element_blocks(
-            dts, defn.target, 1) for e in etags]
-        return resolver.resolve_line_element(defn, eids)
+        measured = defn.span != (0.0, 1.0) or not np.array_equal(
+            *line_end_values(defn))
+        if not (measured or defn.normal or callable(defn.magnitude)):
+            # The same on every element, wherever it is.
+            dts = self._resolve_entities(
+                defn.target, source=src, expected_dim=1)
+            return resolver.resolve_line_element(defn, [
+                LineElement(int(e)) for _, _, etags, _ in self._element_blocks(
+                    dts, defn.target, 1) for e in etags])
+        edges = list(self._iter_curve_edges(defn, src, resolver))
+        normals = (self._edge_normals(defn, edges) if defn.normal
+                   else [None] * len(edges))
+        at = self._along_lines(defn, edges) if measured else {}
+        records = resolver.resolve_line_element(defn, [
+            LineElement(eid, at[eid] if measured else (0.0, 1.0), (p1, p2), n)
+            for (eid, _r, _nf, _nl, p1, p2, _ct), n in zip(edges, normals)
+            if n is not None or not defn.normal
+        ], self._eval_magnitude)
+        assert records, f"Target {defn.target!r}: no element takes the load."
+        return records
+
+    def _along_lines(
+        self, defn, edges: list[tuple],
+    ) -> dict[int, tuple[float, float]]:
+        """Where the first and the last node of each element are along its
+        line, from 0 to 1 (:class:`LineElement`).
+
+        A line is one curve of the model, with all the pieces that
+        ``partition()`` made of it, or with ``along="chain"`` the curves that
+        touch.  Its length is that of its mesh elements, end to end.
+        """
+        what = f"Target {defn.target!r}"
+        mesh = self._target_mesh or TargetMesh()
+        curve_of = {tag: mesh.sources([(1, tag)], what)[0][1]
+                    for tag in dict.fromkeys(edge[-1] for edge in edges)}
+        # by element: a target can name a curve twice
+        curves: dict[int, dict[int, tuple]] = {}
+        for edge in edges:
+            curves.setdefault(curve_of[edge[-1]], {})[edge[0]] = edge
+        lines = [_line_of(curve, list(own.values()), what)
+                 for curve, own in curves.items()]
+        at: dict[int, tuple[float, float]] = {}
+        for chain in _chains(lines, defn.along, what):
+            steps = [(eid, *step) for line in chain
+                     for eid, step in line.elements.items()]
+            ends = np.cumsum([0.0, *(length for _, length, _ in steps)])
+            if not ends[-1] > 0.0:
+                raise ValueError(
+                    f"{what}: curve {chain[0].tag} has no length.")
+            stations = (ends / ends[-1]).tolist()
+            for (eid, _, forward), i, j in zip(
+                    steps, stations, stations[1:]):
+                at[eid] = (i, j) if forward else (j, i)
+        return at
 
     def _resolve_surface_tributary(self, resolver, defn, node_map, all_nodes):
         src = getattr(defn, 'target_source', 'auto')

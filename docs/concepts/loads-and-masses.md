@@ -2,7 +2,7 @@
 
 This page explains how the loads, prescribed displacements, and masses you
 declare against *names* become the per-node numbers a solver actually
-consumes — the declare-then-resolve pipeline, why everything resolves to
+consumes — the declare-then-resolve pipeline, why loads resolve by default to
 nodal records, the split between geometry-side *cases* and bridge-side
 *patterns*, and where mass differs from weight.
 
@@ -109,15 +109,19 @@ you forget the basis, the bridge warns at `build()`
 (`WarnLoadBasisMismatch`) when an imported case's loads land on an element
 family whose basis disagrees. See ADR 0091.
 
-There are, deliberately, no element loads. You will not find an `eleLoad`
-anywhere in this pipeline — every `g.loads` verb resolves to nodal force
-records, and the OpenSees bridge consumes nothing else (ADR 0051). Nodal
-records are the portable currency: every solver understands "apply this
-force to this node", they survive the `model.h5` round-trip, and they
-compose across modules. The honest cost is that nodal lumping of a beam's
-span load drops the fixed-end moments the native `beamUniform` would
-carry — a known, logged trade, not an oversight. If that moment
-distribution matters to your answer, refine the beam into more elements.
+Nodal records are the default: every solver understands "apply this force
+to this node". The cost is that nodal lumping of a beam's span load drops
+the fixed-end moments that OpenSees' own `beamUniform` carries. If that
+moment distribution matters to your answer, refine the beam into more
+elements, or pass `target_form="element"`, which gives each beam element a
+`beamUniform` of its own.
+
+In that form a line load can also cover part of the line
+(`span=(0.25, 0.75)`) or vary along it (`magnitude=(q_start, q_end)`). Both
+are measured along the line, from its first point to its last one, so the
+load does not change with the mesh. When lines of the target touch, say what
+the load is measured along: `along="each"` line, or the `"chain"` that they
+form. See [the load API](../api/loads.md#part-of-a-line-and-ramps).
 
 ## Cases on the geometry, patterns on the bridge
 

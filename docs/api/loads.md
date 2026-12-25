@@ -67,6 +67,35 @@ Use **element form** for beam-element line loads
 element, or any solver-side load that you don't want decomposed at
 the apeGmsh layer.
 
+### Part of a line, and ramps
+
+`g.loads.line(..., target_form="element")` takes `span=(aL, bL)` for a load
+on part of the line, and two magnitudes (or two `q_xyz` vectors) for one that
+varies linearly over the span. Both are measured along the line, from its
+first point to its last one, and not along each mesh element, so the result
+does not depend on the mesh.
+
+A line is one curve. When curves of the target touch, a partial span or a
+ramp raises a `ValueError` until you say how to measure it:
+
+| `along`   | Measured along                                                                   |
+| --------- | -------------------------------------------------------------------------------- |
+| `None`    | Each curve, if none of them touch. Otherwise it raises.                          |
+| `"each"`  | Each curve on its own.                                                           |
+| `"chain"` | The curves that touch, as one line. One open path, all in the same direction.    |
+
+A single closed curve, such as a circle, that touches no other curve is
+measured from its own point, whatever `along` is.
+
+```python
+# A girder that fragment_all() cut at its columns:
+g.loads.line("Girder", magnitude=(10e3, 20e3), span=(0.25, 0.75),
+             along="chain", target_form="element")
+```
+
+`p.beam_uniform(span=...)` on the bridge is OpenSees' own load: its span and
+its ramp are those of each element.
+
 ## Target identification
 
 All factory methods accept a flexible positional `target` argument

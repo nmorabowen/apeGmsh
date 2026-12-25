@@ -18,7 +18,7 @@ from apeGmsh.core.loads import (
     PointLoadDef,
     SurfaceLoadDef,
 )
-from apeGmsh._kernel.resolvers._load_resolver import LoadResolver
+from apeGmsh._kernel.resolvers._load_resolver import LineElement, LoadResolver
 from apeGmsh._kernel.records import ElementLoadRecord, NodalLoadRecord
 
 
@@ -304,7 +304,8 @@ class TestElementFormOutput(unittest.TestCase):
             target="edge", q_xyz=(0.0, -5.0, 0.0),
             pattern="live",
         )
-        records = r.resolve_line_element(defn, element_ids=[100, 101])
+        records = r.resolve_line_element(
+            defn, [LineElement(100), LineElement(101)])
         self.assertEqual(len(records), 2)
         for rec, eid in zip(records, [100, 101]):
             self.assertIsInstance(rec, ElementLoadRecord)

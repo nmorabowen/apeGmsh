@@ -424,6 +424,8 @@ ops.element.LadrunoMembrane(
 # 2. Trigger membrane surface load and/or partial/trapezoidal beam loads inside a Plain pattern
 with ops.pattern.Plain(series=ops.timeSeries.Linear()) as p:
     p.surface_load(pg="Slab")
+    # span and ramp are per ELEMENT (as in OpenSees): right only with one element per beam.
+    # Along a beam with several elements: g.loads.line(..., target_form="element", span=, magnitude=(a, b))
     p.beam_uniform(pg="Beams", wy=(-4e3, -8e3), span=(0.25, 0.75))
 
 # 3. Reconstruct exact piecewise-cubic V(x) and M(x) span diagrams from endpoint forces + sub-segment loads

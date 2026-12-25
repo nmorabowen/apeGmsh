@@ -1280,7 +1280,7 @@
     },
     "g.loads.line": {
       "doc": "Distributed load (force per unit length) along the curve(s)",
-      "signature": "line(target=None, *, pg=None, label=None, tag=None, magnitude=None, direction=(0.0, 0.0, -1.0), q_xyz=None, normal=False, away_from=None, span=(0.0, 1.0), reduction='tributary', target_form='nodal', basis='lagrange', name=None) -> 'LineLoadDef'",
+      "signature": "line(target=None, *, pg=None, label=None, tag=None, magnitude=None, direction=(0.0, 0.0, -1.0), q_xyz=None, normal=False, away_from=None, span=(0.0, 1.0), along=None, reduction='tributary', target_form='nodal', basis='lagrange', name=None) -> 'LineLoadDef'",
       "skill": "references/api-cheatsheet.md",
       "symbol": "g.loads.line"
     },
