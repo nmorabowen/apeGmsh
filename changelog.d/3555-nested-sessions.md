@@ -7,8 +7,9 @@ added with `g.parts.add` was there twice.
 - **Run a model again if it made a `Part`, or a section of `apeGmsh.sections`, inside an open `apeGmsh` session.** Parts
   made before the session was opened were right.
 - When a session ends, the model that was current when it began is current again, also after an error, and the model of
-  the ended session is removed. `SessionModelWarning` says when the earlier model cannot be made current. This holds in any
-  order of ends, and for sessions with the same name (sessions without a `model_name` in one script have the same name).
+  the ended session is removed. If the earlier model was that of a session that has ended too, an open session is current.
+  `SessionModelWarning` says when the earlier model cannot be made current. This holds in any order of ends, and for
+  sessions with the same name (sessions without a `model_name` in one script have the same name).
 - With two sessions open, a call such as `g1.model.geometry.add_box(...)` works on the model of `g1`, and `g1.end()`
   writes the model of `g1`. If that is not possible (a newer open session or raw model has the same name, or the model was
   removed with raw Gmsh), `SessionModelError` names both sessions.
