@@ -23,9 +23,9 @@ solid 1, `g.model.boolean.cut(1, 2, dim=2)` deleted solid 2, and `g.model.transf
   `remove_orphans()`, or a part or STEP file saved from such a model, lacks the hole. With a list of curves as the path
   the void was right.
 - **Did you make a point, line or surface with `sync=False`, and give its plain number to a call before
-  `g.model.sync()`? Check it.** If the model had a line or a point with that number, the call took that one, without an
-  error: `extrude(1, ...)` extruded line 1 and not the new surface 1, and `fuse(1, 2, dim=2)` left the two plates apart.
-  `load_step()`, `load_iges()` and `load_brep()` with `fuse=True, sync=False` did not join the plates either. All of
+  `g.model.sync()`? Check it.** If the model had another shape with that number, also a line or a point, the call took
+  that one, without an error: `extrude(1, ...)` extruded line 1 and not the new surface 1, and `fuse(1, 2, dim=2)` left
+  the two plates apart. `load_step()`, `load_iges()` and `load_brep()` with `fuse=True, sync=False` did not join the plates either. All of
   these take the new shape now. This is not so for a solid made with `sync=False`, where nothing changes: call
   `g.model.sync()` first.
 - **Do you give `mass`, `center_of_mass` or `bounding_box` of `g.model.queries` a NumPy integer with `dim=0`, `1` or `2`?
