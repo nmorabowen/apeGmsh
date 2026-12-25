@@ -798,7 +798,7 @@ def reconstruct_beam_span_diagrams(
     model
         Optional :class:`~apeGmsh.opensees.OpenSeesModel` providing element
         connectivity and ``PatternRecord.ele_loads``. Defaults to
-        ``results.model`` when bound.
+        ``results.model`` when bound. A mode stage takes none of its loads.
     subsegment_loads
         Optional ``LadrunoMembrane`` sub-segment loads, passed either as a
         pre-parsed mapping ``{frame_tag: [BeamSpanSegmentLoad, ...]}`` or as
@@ -847,8 +847,10 @@ def reconstruct_beam_span_diagrams(
             return ops_to_fem[ops_tag]
         return ops_tag
 
+    # A mode's end forces balance no pattern of the model.
+    is_mode = results._stage_id is not None and results.kind == "mode"
     loads_by_eid: dict[int, list[BeamSpanSegmentLoad]] = {}
-    if resolved_model is not None:
+    if resolved_model is not None and not is_mode:
         patterns: list[Any] = list(_call_or_attr(resolved_model, "patterns", ()))
         for stg in _call_or_attr(resolved_model, "stages", ()):
             patterns.extend(_call_or_attr(stg, "patterns", ()))

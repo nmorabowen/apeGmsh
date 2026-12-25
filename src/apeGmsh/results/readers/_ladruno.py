@@ -1248,6 +1248,11 @@ class LadrunoReader:
         no word. An ``element_ids`` that selects no row reads empty."""
         if stage_id not in self._mode_refs:
             return
+        # The listing leaves out a token of another level (``section.force``),
+        # which ``read_elements`` reads.
+        found = self._mode_element_results(stage_id)
+        if level is ResultLevel.ELEMENTS and found and component in found[0]:
+            return
         listed = self.available_components(stage_id, level)
         if component not in listed:
             raise ModeElementResultsMissing(

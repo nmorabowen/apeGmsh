@@ -12,12 +12,13 @@ from __future__ import annotations
 
 import warnings
 from pathlib import Path
+from types import SimpleNamespace
 
 import h5py
 import numpy as np
 import pytest
 
-from apeGmsh.results import Results
+from apeGmsh.results import Results, reconstruct_beam_span_diagrams
 from apeGmsh.results.readers._ladruno import LadrunoReader
 from apeGmsh.results.readers._ladruno_element_io import MissingElementResults
 from apeGmsh.results.readers._ladruno_multi import LadrunoMultiPartitionReader
@@ -114,6 +115,10 @@ def test_ids_and_time_select_as_on_any_stage(tmp_path: Path) -> None:
         # Recorded, but not for this element: an empty selection, not a refusal.
         none = r.read_gauss("stage_0_mode_2", "stress_xx", element_ids=np.array([1]))
         assert none.values.shape == (1, 0)
+        # The same for a token the element listing leaves to another level.
+        assert r.read_elements("stage_0_mode_2", "section.force").values.shape == (1, 1, 6)
+        none = r.read_elements("stage_0_mode_2", "section.force", element_ids=np.array([1]))
+        assert none.element_ids.size == 0
 
 
 def test_a_mode_stage_lists_what_it_serves(tmp_path: Path) -> None:
@@ -207,6 +212,25 @@ def test_the_app_draws_no_element_result_of_a_mode(tmp_path: Path) -> None:
         assert shape["field"] == "MODES_OF_VIBRATION(U)"
         with pytest.raises(ContourDataError, match="mode"):
             _app_contour(results, "stage_0_mode_1", "stress_xx")
+
+
+def test_a_span_diagram_of_a_mode_takes_no_load_of_the_model(tmp_path: Path) -> None:
+    """A mode's end forces balance no pattern: its diagram is the straight line
+    between them, whatever ``eleLoad`` the model holds."""
+    model = SimpleNamespace(
+        ndm=2, stages=(), elements=[SimpleNamespace(tag=1, fem_eid=1, connectivity=(1, 2))],
+        nodes=[SimpleNamespace(tag=1, coords=(0.0, 0.0, 0.0)),
+               SimpleNamespace(tag=2, coords=(0.0, 3.0, 0.0))],
+        patterns=[SimpleNamespace(ele_loads=[SimpleNamespace(
+            args=("-ele", 1, "-type", "-beamUniform", -10.0, 0.0))])])
+    path = write_modes(tmp_path / "m.ladruno", host_steps=True)
+    with Results.from_ladruno(path) as results:
+        host, mode = (reconstruct_beam_span_diagrams(results.stage(sid), model=model)[1]
+                      for sid in (HOST, "stage_0_mode_1"))
+    v1 = modal_values("localForce", BEAM)[0, 0, 1]
+    np.testing.assert_allclose(mode.Vy, mode.Vy[0], rtol=1e-12)
+    assert abs(mode.Vy[0]) == pytest.approx(abs(v1), rel=1e-12)
+    assert np.ptp(host.Vy) == pytest.approx(30.0)  # the stage's own has the load
 
 
 # ---- what is refused -----------------------------------------------------------

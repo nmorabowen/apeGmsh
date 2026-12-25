@@ -11,4 +11,5 @@ element buckets with one row per mode, and the datasets `MODE` and `LAMBDA` that
 - A file without the group refuses as before. A component or a mode the group does not hold refuses by name, and so
   does a set whose `LAMBDA` disagrees with the shapes' by more than 1e-9 or whose rows do not match `MODE`.
 - The stage that holds the modes ignores the group. Partitioned files merge as for any element result.
+- `reconstruct_beam_span_diagrams` on a mode stage takes no `eleLoad` of the model: a mode's end forces balance none.
 - An app still of a mode's Gauss component stays refused: the app does not read these results.
