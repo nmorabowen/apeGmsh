@@ -488,6 +488,18 @@ export function buildRootCommands(s: State): { item: SpotlightItem; keywords: st
     });
     out.push({
       item: commandItem(
+        "cmd:toggle-missing-markers",
+        "deform",
+        s.deform.markers ? "Hide Missing-Displacement Markers" : "Show Missing-Displacement Markers",
+        `Markers on nodes with no displacement are currently ${s.deform.markers ? "ON" : "OFF"}`,
+        [{ type: "setMissingMarkers", on: !s.deform.markers }],
+        s.deform.markers,
+        [{ type: "setMissingMarkers", on: !s.deform.markers }],
+      ),
+      keywords: "set deform missing displacement node markers dots squares toggle",
+    });
+    out.push({
+      item: commandItem(
         "cmd:toggle-line-diagram",
         "diagram",
         s.lineDiagram.on ? "Turn Off 3-D Line Diagrams" : "Turn On 3-D Line Diagrams",
