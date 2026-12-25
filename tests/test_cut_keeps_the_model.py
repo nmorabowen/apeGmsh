@@ -1,0 +1,332 @@
+"""slice(), cut_by_plane() and cut_by_surface() leave what they do not cut (#3552).
+
+The oracle is what was drawn: the volume, area or length of the entities that
+lie in the box of each shape, and their centre.
+"""
+from __future__ import annotations
+
+import gmsh
+import numpy as np
+import pytest
+
+#: The target, and what stands on it, beside it and far from it.
+PEDESTAL = (1, 1, 0, 3, 3, 1.5)
+OTHERS = {
+    "block": (3, (3, 1, 0, 4, 3, 1.5)),
+    "slab": (2, (0, 0, 1.5, 4, 4, 1.5)),
+    "roof": (2, (0, 0, 2.5, 4, 4, 2.5)),
+    "column": (1, (2, 2, 1.5, 2, 2, 2.5)),
+    "beam": (1, (0, 2, 1.5, 4, 2, 1.5)),
+    "brace": (1, (0, 0, 1.5, 0, 0, 2.2)),
+}
+
+
+def _draw(g, dim, box):
+    x, y, z, a, b, c = box
+    add = g.model.geometry
+    if dim == 3:
+        return add.add_box(x, y, z, a - x, b - y, c - z)
+    if dim == 2:
+        return add.add_rectangle(x, y, z, a - x, b - y)
+    return add.add_line(add.add_point(x, y, z), add.add_point(a, b, c))
+
+
+def _raw(dim, box):
+    """The same with gmsh only."""
+    x, y, z, a, b, c = box
+    occ = gmsh.model.occ
+    if dim == 3:
+        return occ.addBox(x, y, z, a - x, b - y, c - z)
+    if dim == 2:
+        return occ.addRectangle(x, y, z, a - x, b - y)
+    return occ.addLine(occ.addPoint(x, y, z), occ.addPoint(a, b, c))
+
+
+def _size(entities):
+    """Their volume, area or length, and centre."""
+    sizes = [gmsh.model.occ.getMass(*e) for e in entities]
+    centres = [gmsh.model.occ.getCenterOfMass(*e) for e in entities]
+    return (round(sum(sizes), 6), *np.round(
+        np.average(centres, axis=0, weights=sizes), 6) + 0.)
+
+
+def _lying_in(dim, box):
+    e = 1e-3
+    gmsh.model.occ.synchronize()
+    return gmsh.model.getEntitiesInBoundingBox(
+        *np.subtract(box[:3], e), *np.add(box[3:], e), dim)
+
+
+def _drawn(dim, box):
+    side = np.subtract(box[3:], box[:3])
+    return (float(np.prod(side[side > 0])), *np.add(box[:3], box[3:]) / 2)
+
+
+def _pedestal():
+    return [t for _, t in _lying_in(3, PEDESTAL)]
+
+
+CUTS = {
+    "slice": lambda g, axis, at: g.model.geometry.slice(
+        _pedestal(), axis=axis, offset=at),
+    "cut_by_plane": lambda g, axis, at: g.model.geometry.cut_by_plane(
+        _pedestal(), g.model.geometry.add_axis_cutting_plane(axis, offset=at),
+        keep_plane=False),
+    "cut_by_surface": lambda g, axis, at: g.model.geometry.cut_by_surface(
+        _pedestal(), g.model.geometry.add_axis_cutting_plane(axis, offset=at),
+        keep_surface=False),
+}
+CUTS["cut_by_plane, plane kept"] = lambda g, axis, at: (
+    g.model.geometry.cut_by_plane(
+        _pedestal(), g.model.geometry.add_axis_cutting_plane(axis, offset=at)))
+
+
+def _raw_fragment(g):
+    ents = [e for d in (3, 2, 1) for e in gmsh.model.occ.getEntities(d)]
+    gmsh.model.occ.fragment(ents[:1], ents[1:])
+    gmsh.model.occ.synchronize()
+
+
+JOINTS = {
+    "none": lambda g: None,
+    "fragment_all": lambda g: g.parts.fragment_all(),
+    "make_conformal": lambda g: g.model.queries.make_conformal(
+        dims=[2, 3]),
+    "remove_duplicates": lambda g: g.model.queries.remove_duplicates(),
+    "gmsh": _raw_fragment,
+}
+
+
+def _as_parts(g, tmp_path):
+    for name, (dim, box) in OTHERS.items():
+        with g.parts.part(name):
+            _draw(g, dim, box)
+
+
+def _as_shapes(g, tmp_path):
+    for dim, box in OTHERS.values():
+        _draw(g, dim, box)
+
+
+def _with_gmsh(g, tmp_path):
+    for dim, box in OTHERS.values():
+        _raw(dim, box)
+
+
+def _imported(g, tmp_path):
+    here = gmsh.model.getCurrent()
+    gmsh.model.add("file")
+    for dim, box in OTHERS.values():
+        _raw(dim, box)
+    gmsh.model.occ.synchronize()
+    path = str(tmp_path / "others.step")
+    gmsh.write(path)
+    gmsh.model.remove()
+    gmsh.model.setCurrent(here)
+    g.model.io.load_step(path)
+
+
+MADE = {"parts": _as_parts, "shapes": _as_shapes, "gmsh": _with_gmsh,
+        "import": _imported}
+
+
+def _model(g, tmp_path, made, joint):
+    with g.parts.part("pedestal"):
+        _draw(g, 3, PEDESTAL)
+    MADE[made](g, tmp_path)
+    g.model.sync()
+    JOINTS[joint](g)
+
+
+def _assert_all_there(names=tuple(OTHERS)):
+    for name in names:
+        dim, box = OTHERS[name]
+        found = _lying_in(dim, box)
+        free = [e for e in found if not len(gmsh.model.getAdjacencies(*e)[0])]
+        # the top of a pedestal that is not joined to the slab lies in it too
+        assert pytest.approx(_drawn(dim, box)) in (
+            _size(found), _size(free or found)), name
+
+
+@pytest.mark.parametrize("cut", CUTS)
+@pytest.mark.parametrize("joint", JOINTS)
+@pytest.mark.parametrize("made", MADE)
+def test_a_cut_keeps_the_other_shapes(g, tmp_path, made, joint, cut):
+    _model(g, tmp_path, made, joint)
+    _assert_all_there()
+    CUTS[cut](g, "x", 1.6)
+    halves = _pedestal()
+    assert len(halves) == 2
+    assert _size([(3, t) for t in halves]) == pytest.approx(
+        _drawn(3, PEDESTAL))
+    _assert_all_there()
+    g.model.geometry.validate_pre_mesh()
+
+
+@pytest.mark.parametrize("cut", CUTS)
+@pytest.mark.parametrize("joint", ("none", "fragment_all"))
+def test_the_names_of_the_other_shapes_stay(g, tmp_path, joint, cut):
+    """The part of the slab on the pedestal is a side of a solid that is cut:
+    the label and the group follow it, the part does not (#3544)."""
+    _model(g, tmp_path, "parts", "none")
+    for name, (dim, _) in OTHERS.items():
+        tags = [t for d, t in g.parts._made_of(g.parts.get(name))]
+        g.labels.add(dim, tags, name=f"l_{name}")
+        g.physical.add(dim, tags, name=f"g_{name}")
+    JOINTS[joint](g)
+    CUTS[cut](g, "x", 1.6)
+    for name, (dim, box) in OTHERS.items():
+        right = pytest.approx(_drawn(dim, box))
+        for tags in (g.labels.entities(f"l_{name}", dim=dim),
+                     g.physical.entities(f"g_{name}", dim=dim)):
+            assert _size([(dim, t) for t in tags]) == right, name
+        if joint == "none" or name not in ("slab", "beam"):
+            assert _size(g.parts._made_of(g.parts.get(name))) == right, name
+
+
+@pytest.mark.parametrize("cut", CUTS)
+def test_the_pieces_of_a_pair_and_of_a_group(g, cut):
+    with g.parts.part("pedestal"):
+        _draw(g, 3, PEDESTAL)
+    for name, box in (("west", (0, 0, 2.5, 2, 4, 2.5)),
+                      ("east", (2, 0, 2.5, 4, 4, 2.5)),
+                      ("a", (0, 1, 4, 4, 3, 4)), ("b", (1, 0, 4, 3, 4, 4))):
+        with g.parts.part(name):
+            _draw(g, 2, box)
+    g.parts.fuse_group(["west", "east"], label="roof")
+    g.parts.fragment_pair("a", "b")
+    CUTS[cut](g, "x", 1.6)
+    _assert_all_there(["roof"])
+    cross = _lying_in(2, (0, 0, 4, 4, 4, 4))
+    assert len(cross) == 5
+    assert _size(cross) == pytest.approx((12, 2, 2, 4))
+
+
+@pytest.mark.parametrize("joint", ("fragment_all", "gmsh"))
+def test_a_slice_of_a_plate_or_a_line_keeps_the_others(g, joint):
+    for i in range(3):
+        with g.parts.part(f"p{i}"):
+            _draw(g, 2, (3 * i, 0, 0, 3 * i + 4, 4, 0))
+    with g.parts.part("post"):
+        _draw(g, 1, (4, 4, 0, 4, 4, 3))
+    g.model.sync()
+    JOINTS[joint](g)
+    assert len(gmsh.model.getEntities(2)) == 5
+    first, = (t for _, t in _lying_in(2, (0, 0, 0, 3, 4, 0)))
+    assert len(g.model.geometry.slice([first], axis="x", offset=1.3, dim=2)
+               ) == 2
+    post, = (t for _, t in _lying_in(1, (4, 4, 0, 4, 4, 3)))
+    assert len(g.model.geometry.slice([post], axis="z", offset=1, dim=1)) == 2
+    assert len(gmsh.model.getEntities(2)) == 6
+    assert _size(gmsh.model.getEntities(2)) == pytest.approx((40, 5, 2, 0))
+    assert _size(_lying_in(1, (4, 4, 0, 4, 4, 3))) == pytest.approx(
+        (3, 4, 4, 1.5))
+
+
+# --- the tool -------------------------------------------------------------
+
+def _free():
+    """The surfaces, curves and points that bound nothing."""
+    gmsh.model.occ.synchronize()
+    return [e for d in (2, 1, 0) for e in gmsh.model.getEntities(d)
+            if not len(gmsh.model.getAdjacencies(*e)[0])]
+
+
+@pytest.mark.parametrize("named", (False, True))
+def test_a_cutting_surface_goes_with_its_edges(g, named):
+    box = _draw(g, 3, PEDESTAL)
+    tool = _draw(g, 2, (0, 0, 1, 4, 4, 1))
+    if named:
+        g.labels.add(2, [tool], name="tool")
+        g.physical.add(2, [tool], name="tool")
+    g.model.geometry.cut_by_surface(box, tool, keep_surface=False)
+    assert _free() == []
+    assert len(gmsh.model.getEntities(2)) == 11
+    assert g.model.geometry.find_stale_metadata() == []
+
+
+def test_a_beam_on_the_edge_of_the_cutting_surface_stays(g):
+    box = _draw(g, 3, PEDESTAL)
+    with g.parts.part("tool"):
+        _draw(g, 2, (0, 0, 1, 4, 4, 1))
+    with g.parts.part("edge beam"):
+        _draw(g, 1, (0, 0, 1, 4, 0, 1))
+    g.parts.fragment_pair("tool", "edge beam")
+    tool, = (t for _, t in _lying_in(2, (0, 0, 1, 4, 4, 1)))
+    beam, = _lying_in(1, (0, 0, 1, 4, 0, 1))
+    assert (2, tool) in {(2, int(t)) for t in
+                         gmsh.model.getAdjacencies(*beam)[0]}
+    g.model.geometry.cut_by_surface(box, tool, keep_surface=False)
+    assert _free() == [beam]
+    assert g.parts._made_of(g.parts.get("edge beam")) == [beam]
+    assert _size([beam]) == pytest.approx((4, 2, 0, 1))
+
+
+def test_a_cut_at_a_face_that_is_there_leaves_nothing(g):
+    """Also the edges of the plane go, of which the new entities can have
+    the tags."""
+    _draw(g, 3, PEDESTAL)
+    _draw(g, 3, (0, 0, 1.5, 4, 4, 3))
+    g.model.sync()
+    g.parts.fragment_all()
+    for at in (1.5, 1.5, 0):
+        g.model.geometry.slice(_pedestal(), axis="z", offset=at)
+    assert _free() == []
+    assert len(gmsh.model.getEntities(3)) == 2
+
+
+# --- find_orphans() and remove_orphans() ----------------------------------
+
+def test_the_pieces_of_a_part_are_not_orphans(g, tmp_path):
+    _model(g, tmp_path, "parts", "fragment_all")
+    raw = _raw(2, (9, 9, 9, 10, 10, 9))
+    gmsh.model.occ.synchronize()
+    assert g.model.geometry.find_orphans()[2] == [raw]
+    assert g.model.geometry.remove_orphans()[2] == [raw]
+    _assert_all_there()
+    g.model.geometry.validate_pre_mesh(strict=True)
+
+
+def test_a_fragment_with_clean_up_keeps_the_parts(g, tmp_path):
+    _model(g, tmp_path, "parts", "fragment_all")
+    raw = _raw(2, (9, 9, 9, 10, 10, 9))
+    gmsh.model.occ.synchronize()
+    pedestal, = _pedestal()
+    tool = _draw(g, 3, (1, 1, -1, 3, 3, 0))
+    g.model.boolean.fragment(pedestal, tool)
+    _assert_all_there()
+    assert (2, raw) not in gmsh.model.getEntities(2)
+
+
+# --- load_step(dedupe=True) -----------------------------------------------
+
+@pytest.mark.parametrize("tolerance", (None, 1e-5))
+@pytest.mark.parametrize("kind", ("step", "iges", "brep"))
+def test_dedupe_is_remove_duplicates_after_the_import(
+        g, tmp_path, kind, tolerance):
+    path = str(tmp_path / f"twice.{kind}")
+    here = gmsh.model.getCurrent()
+    gmsh.model.add("file")
+    for box in (PEDESTAL, PEDESTAL, OTHERS["block"][1]):
+        _raw(3, box)
+    gmsh.model.occ.synchronize()
+    gmsh.write(path)
+
+    def load(name, **kwargs):
+        gmsh.model.add(name)
+        g.model._metadata.clear()
+        found = getattr(g.model.io, f"load_{kind}")(path, **kwargs)
+        if not kwargs:
+            g.model.queries.remove_duplicates(tolerance=tolerance)
+        else:
+            assert {(d, t) for d, ts in found.items() for t in ts} == set(
+                gmsh.model.getEntities())
+        assert set(g.model._metadata) <= set(gmsh.model.getEntities())
+        return [sorted(map(tuple, np.round([
+            gmsh.model.getBoundingBox(*e) for e in gmsh.model.getEntities(d)
+        ], 5) + 0.)) for d in range(4) if gmsh.model.getEntities(d)]
+
+    right = load("two steps")
+    assert load("one step", dedupe=tolerance or True) == right
+    assert len(right[2]) == 11      # two boxes with a joint
+    gmsh.model.setCurrent(here)
