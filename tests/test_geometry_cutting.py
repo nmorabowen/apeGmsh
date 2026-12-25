@@ -689,6 +689,31 @@ def test_a_slice_that_misses_overlapping_targets_warns(g):
     _piece(3, (1, 1, 1), (2, 2, 2))
     out, warned = _missed(lambda: g.model.geometry.slice(axis="x", offset=9))
     assert warned == ["WarnGeomSliceMissed"]
+    assert len(out) == 3
+    with pytest.warns(match=r"meets none of the 3 target\(s\) and cuts none"):
+        g.model.geometry.slice(axis="x", offset=9)
+
+
+@pytest.mark.parametrize("shape", ("torus", "spline"))
+def test_a_slice_beside_a_bent_shape_warns(g, shape):
+    """The box that OCC gives for it is larger than the shape."""
+    occ = gmsh.model.occ
+    if shape == "torus":
+        dim, tag, end = 3, occ.addTorus(0, 0, 0, 2, .5), 2.5
+    else:
+        dim, tag = 1, occ.addSpline([occ.addPoint(*p, 0) for p in (
+            (0, 0), (1, 1), (0, 2), (1, 3))])
+        occ.synchronize()
+        end = max(gmsh.model.getValue(1, tag, np.linspace(
+            *np.ravel(gmsh.model.getParametrizationBounds(1, tag)), 9999)
+        )[::3])
+    occ.synchronize()
+    assert occ.getBoundingBox(dim, tag)[3] > end + .05
+    for beside, warns in ((.05, ["WarnGeomSliceMissed"]), (-.05, [])):
+        out, warned = _missed(lambda: g.model.geometry.slice(
+            [tag], axis="x", offset=end + beside, dim=dim))
+        assert warned == warns
+        assert (len(out) == 1) == bool(warns)
 
 
 @pytest.mark.parametrize("at", (.5, 1, 5.5))

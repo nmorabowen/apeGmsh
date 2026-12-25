@@ -166,8 +166,8 @@ def test_a_cut_keeps_the_other_shapes(g, tmp_path, made, joint, cut):
 @pytest.mark.parametrize("cut", CUTS)
 @pytest.mark.parametrize("joint", ("none", "fragment_all"))
 def test_the_names_of_the_other_shapes_stay(g, tmp_path, joint, cut):
-    """The part of the slab on the pedestal is a side of a solid that is cut:
-    the label and the group follow it, the part does not (#3544)."""
+    """Also the part of the slab on the pedestal, a side of a solid that is
+    cut."""
     _model(g, tmp_path, "parts", "none")
     for name, (dim, _) in OTHERS.items():
         tags = [t for d, t in g.parts._made_of(g.parts.get(name))]
@@ -180,8 +180,7 @@ def test_the_names_of_the_other_shapes_stay(g, tmp_path, joint, cut):
         for tags in (g.labels.entities(f"l_{name}", dim=dim),
                      g.physical.entities(f"g_{name}", dim=dim)):
             assert _size([(dim, t) for t in tags]) == right, name
-        if joint == "none" or name not in ("slab", "beam"):
-            assert _size(g.parts._made_of(g.parts.get(name))) == right, name
+        assert _size(g.parts._made_of(g.parts.get(name))) == right, name
 
 
 @pytest.mark.parametrize("cut", CUTS)
@@ -223,7 +222,157 @@ def test_a_slice_of_a_plate_or_a_line_keeps_the_others(g, joint):
         (3, 4, 4, 1.5))
 
 
+# --- what lies in a target, and its sides ----------------------------------
+
+def _arc(add, z):
+    return add.add_arc(add.add_point(3, 1, z), add.add_point(1, 1, z),
+                       add.add_point(1, 3, z))
+
+
+def _line(add, z, *ends):
+    return add.add_line(*(add.add_point(*p, z) for p in ends))
+
+
+#: A shape in the square 0..4 x 0..4, and its length or area
+IN_IT = {
+    "arc": (1, _arc, np.pi),
+    "circle": (1, lambda add, z: add.add_circle(2, 2, z, 1), 2 * np.pi),
+    "line": (1, lambda add, z: _line(add, z, (1, 1), (3, 2)), 5 ** .5),
+    "line in the plane": (
+        1, lambda add, z: _line(add, z, (2, 1), (2, 3)), 2),
+    "line beside the plane": (
+        1, lambda add, z: _line(add, z, (.5, 1), (1, 1)), .5),
+    "plate": (2, lambda add, z: add.add_rectangle(1, 1, z, 2, 2), 4),
+    "disk": (2, lambda add, z: gmsh.model.occ.addDisk(2, 2, z, 1, 1), np.pi),
+}
+
+
+def _halve(g, dim, cut="slice"):
+    """Cut every plate or solid at x = 2."""
+    geo = g.model.geometry
+    tags = [t for _, t in gmsh.model.getEntities(dim)]
+    if cut == "slice":
+        geo.slice(tags, axis="x", offset=2., dim=dim)
+    else:
+        geo.cut_by_plane(tags, geo.add_axis_cutting_plane("x", offset=2.),
+                         keep_plane=False)
+
+
+@pytest.mark.parametrize("body, z, cut", [
+    ("slab", 0, "slice"), ("solid", 1, "slice"), ("solid", 1, "cut"),
+    ("solid", .5, "slice"), ("solid", .5, "cut")])
+@pytest.mark.parametrize("what", IN_IT)
+def test_what_lies_in_a_target_is_cut_with_it(g, what, body, z, cut):
+    """Its label, group and part have all of it, and nothing is there twice."""
+    dim, draw, size = IN_IT[what]
+    top = 2 if body == "slab" else 3
+    with g.parts.part("body"):
+        _draw(g, top, (0, 0, 0, 4, 4, top - 2))
+    with g.parts.part("it"):
+        tag = draw(g.model.geometry, z)
+        g.model.sync()
+    g.labels.add(dim, [tag], name="label")
+    g.physical.add(dim, [tag], name="group")
+    g.parts.fragment_all()
+    for again in (False, True):
+        if again:       # the joint after the last cut that the docs advise
+            g.parts.fragment_all()
+        else:
+            _halve(g, top, cut)
+        for tags in (g.labels.entities("label", dim=dim),
+                     g.physical.entities("group", dim=dim)):
+            assert sum(gmsh.model.occ.getMass(dim, t) for t in tags
+                       ) == pytest.approx(size)
+        # the centre of an arc is a shape of the part too
+        made_of = [e for e in g.parts._made_of(g.parts.get("it"))
+                   if e[0] == dim]
+        assert sum(gmsh.model.occ.getMass(*e) for e in made_of
+                   ) == pytest.approx(size)
+        # no copy of it, and no entity that OCC does not know
+        assert sorted(gmsh.model.getEntities()) == sorted(
+            gmsh.model.occ.getEntities())
+        where = [np.round(gmsh.model.occ.getCenterOfMass(*e), 6).tolist()
+                 + [round(gmsh.model.occ.getMass(*e), 6)]
+                 for e in gmsh.model.getEntities(dim)]
+        assert len(where) == len(set(map(tuple, where)))
+        g.model.geometry.validate_pre_mesh()
+
+
+@pytest.mark.parametrize("named", (False, True))
+def test_the_mesh_of_a_bar_and_of_the_two_halves_match(g, named):
+    beam = _draw(g, 3, (0, 0, 0, 4, 1, 1))
+    bar = _draw(g, 1, (.5, .5, .5, 3.5, .5, .5))
+    g.model.sync()
+    if named:
+        g.physical.add(1, [bar], name="bar")
+    gmsh.model.occ.fragment([(3, beam)], [(1, bar)])
+    gmsh.model.occ.synchronize()
+    g.model.geometry.slice([beam], axis="x", offset=1.7, dim=3)
+    assert _size(_free()) == pytest.approx((3, 2, .5, .5))
+    # an unnamed one is still a shape of the user
+    assert g.model.geometry.find_orphans()[1] == []
+    gmsh.option.setNumber("Mesh.MeshSizeMax", .5)
+    gmsh.model.mesh.generate(3)
+    of_solids = {n for _, t in gmsh.model.getEntities(3)
+                 for ns in gmsh.model.mesh.getElements(3, t)[2] for n in ns}
+    of_bar = {n for _, t in _free()
+              for ns in gmsh.model.mesh.getElements(1, t)[2] for n in ns}
+    assert len(of_bar) > 6 and of_bar <= of_solids
+
+
+@pytest.mark.parametrize("cut", ("slice", "cut"))
+@pytest.mark.parametrize("shape", ("box", "cylinder", "sphere", "torus"))
+def test_the_names_of_the_sides_of_a_solid(g, shape, cut):
+    """Each side has a label, bent ones too."""
+    add = gmsh.model.occ
+    {"box": lambda: add.addBox(1, 0, 0, 3, 2, 1),
+     "cylinder": lambda: add.addCylinder(2.2, 0, 0, 0, 0, 3, 1),
+     "sphere": lambda: add.addSphere(2.2, 0, 0, 1),
+     "torus": lambda: add.addTorus(2.2, 0, 0, 2, .5)}[shape]()
+    add.synchronize()
+    right = {f"side {t}": gmsh.model.occ.getMass(2, t)
+             for _, t in gmsh.model.getEntities(2)}
+    for t, name in enumerate(right, 1):
+        g.labels.add(2, [t], name=name)
+    _halve(g, 3, cut)
+    assert {name: sum(gmsh.model.occ.getMass(2, t)
+                      for t in g.labels.entities(name, dim=2))
+            for name in right} == pytest.approx(right)
+
+
 # --- the tool -------------------------------------------------------------
+
+@pytest.mark.parametrize("cut", ("cut_by_plane", "cut_by_surface"))
+@pytest.mark.parametrize("at", (0, -.5))
+def test_the_tags_are_those_that_gmsh_gives(g, at, cut):
+    """A script can use the tag of a face: they stay the same."""
+    def entities():
+        return {e: np.round(gmsh.model.getBoundingBox(*e), 5).tolist()
+                for e in gmsh.model.getEntities()}
+
+    here, occ = gmsh.model.getCurrent(), gmsh.model.occ
+    gmsh.model.add("gmsh")
+    box = occ.addBox(at, at, at, 1, 1, 1)
+    plane = occ.addRectangle(at - 1, at - 1, at + .5, 3, 3)
+    occ.fragment([(3, box)], [(2, plane)])
+    occ.synchronize()
+    occ.remove([e for e in occ.getEntities(2)
+                if not len(gmsh.model.getAdjacencies(*e)[0])], recursive=True)
+    occ.synchronize()
+    right = entities()
+    gmsh.model.setCurrent(here)
+    geo = g.model.geometry
+    box = geo.add_box(at, at, at, 1, 1, 1)
+    plane = geo.add_axis_cutting_plane("z", offset=at + .5)
+    if cut == "cut_by_plane":
+        geo.cut_by_plane(box, plane, keep_plane=False)
+    else:
+        geo.cut_by_surface(box, plane, keep_surface=False)
+    assert [t for _, t in gmsh.model.getEntities(2)] == list(range(1, 12))
+    assert gmsh.model.occ.getCenterOfMass(2, 8) == pytest.approx(
+        (at + .5, at, at + .75))
+    assert entities() == right
+
 
 def _free():
     """The surfaces, curves and points that bound nothing."""
@@ -285,6 +434,20 @@ def test_the_pieces_of_a_part_are_not_orphans(g, tmp_path):
     assert g.model.geometry.remove_orphans()[2] == [raw]
     _assert_all_there()
     g.model.geometry.validate_pre_mesh(strict=True)
+
+
+def test_a_piece_that_gmsh_made_of_a_part_is_not_an_orphan(g):
+    """The part gives what is in the box that it had."""
+    for name, at in (("a", 0), ("b", 1)):
+        with g.parts.part(name):
+            _draw(g, 2, (at, at, 0, at + 2, at + 2, 0))
+    g.model.sync()
+    gmsh.model.occ.fragment([(2, 1)], [(2, 2)])
+    raw = _raw(2, (9, 9, 9, 10, 10, 9))
+    gmsh.model.occ.synchronize()
+    assert g.model.geometry.find_orphans()[2] == [raw]
+    assert g.model.geometry.remove_orphans()[2] == [raw]
+    assert _size(gmsh.model.getEntities(2)) == pytest.approx((7, 1.5, 1.5, 0))
 
 
 def test_a_fragment_with_clean_up_keeps_the_parts(g, tmp_path):
