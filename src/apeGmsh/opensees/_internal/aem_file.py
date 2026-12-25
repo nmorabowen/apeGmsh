@@ -120,20 +120,25 @@ class AEMFile:
             if isinstance(m, Concrete):
                 rows.append([1, m.E, m.G, m.ft, m.fc, m.eps_c0, m.eps_cu, m.tau0, m.mu,
                              m.residual_shear, STRAIN_LIMITS[0], m.min_stiffness,
-                             STRAIN_LIMITS[1], m.Gf, m.w_sep])
+                             STRAIN_LIMITS[1], m.Gf, m.w_sep, m.GfII or 0.0, m.principal])
             else:
                 # The limits are unused by elastic springs but must be valid.
                 rows.append([0, m.E, m.G, 0.0, 1.0, 0.002, 0.006, 0.0, 0.0, 0.0,
-                             STRAIN_LIMITS[0], 1.0e-4, STRAIN_LIMITS[1], 0.0, 0.0])
-        table = np.array(rows).reshape(-1, 15)[g.interface_materials]
+                             STRAIN_LIMITS[0], 1.0e-4, STRAIN_LIMITS[1], 0.0, 0.0, 0.0, 0])
+        table = np.array(rows).reshape(-1, 17)[g.interface_materials]
+        shear_energy, principal = table[:, 15], table[:, 16]
         _data(group, "ID", [self.tags[e] for e in range(ni)], "<i4")
         _data(group, "BLOCK_PAIRS", g.interface_blocks, "<i4")
         _data(group, "FACE_SEGMENTS", np.asarray(g.face_points).reshape(ni, 4))
         _data(group, "NUM_SPRINGS", g.interface_springs, "<i4")
         _data(group, "MAT_KIND", table[:, 0], "<i4")
-        _data(group, "MAT_PARAMS", table[:, 1:])
-        # Bits of Contract 1: 2 cuts the bars of a parted face, 4 is -gridShear.
-        _data(group, "FLAGS", (0 if b.keep_bars else 2) + 4 * g.interface_grid, "<u4")
+        _data(group, "MAT_PARAMS", table[:, 1:15])
+        # Bits of Contract 1: 2 cuts the bars of a parted face, 4 is -gridShear,
+        # 8 is -gfII, with its value in GF_II, and 16 is -principal.
+        _data(group, "FLAGS", (0 if b.keep_bars else 2) + 4 * g.interface_grid
+              + 8 * (shear_energy > 0) + 16 * principal, "<u4")
+        if shear_energy.any():
+            _data(group, "GF_II", shear_energy)
         if len(g.crossing_bars):
             steel = []
             for label in g.bar_materials:

@@ -329,3 +329,47 @@ A squat wall 8 blocks wide and as high sways 0.980 of Timoshenko.
 - **After the crossing faces open,** a grid becomes a set of rows, and 2G is too stiff there.
 - **The safe step is 0.62 to 0.80 of the exact limit** `2 / w_max` in the walls measured with three courses
   or more, and 0.94 in a single row.
+
+## Amendment 2 (2026-12-25) — P4: cracking in shear
+
+**`Concrete(principal=True)` turns on the fork's principal-tension criterion (`-principal`, fork PR
+nmorabowen/OpenSees#1489). It is off by default,** by owner decision of 2026-12-24. `GfII` comes with it: the
+fracture energy in shear, `Gf` when it is left out.
+
+**What it changes.** Without it a face knows only its own tension and shear, and cracks on the straight line
+between `ft` and `tau0`. In uniform shear the answer then depends on how the blocks lie. With it a face also
+uses the stress of its two blocks, and cracks when their principal tension reaches `ft`. First crack
+in uniform shear, blocks of 0.10 m, `ft` = 2.5 MPa, exact answer 2.50 MPa:
+
+| Blocks | `tau0` | Without | `principal=True` |
+|---|---|---|---|
+| aligned with the load | 3 MPa | 3.00 MPa | 2.50 MPa |
+| aligned with the load | 6 MPa | 6.00 MPa | 2.50 MPa |
+| at 45° | 3 and 6 MPa | 2.50 MPa | 2.50 MPa |
+
+**Why it is off.** In a shear panel with the values the bridge writes (`tau0` = 3 MPa, residual shear 0.25,
+`GfII` = `Gf`), the option changes the peak by −6 to +11 %: 24 pairs of runs, over two block sizes, three
+layouts and four ways to load and join the panel. The panels give no reason to turn it on by default. No physical
+test has been compared yet, so this is one model against another.
+
+**A warning takes the place of a default.** `AEMShearStrengthWarning` comes once per material when the option is
+off and `tau0` is above 1.5 `ft`. It gives the two ways out: `tau0` near `ft`, or `principal=True` where a web in
+shear governs.
+
+**How it travels.** The element line ends its concrete options with `-gfII GfII` and `-principal Vi Vj`, the
+volumes (area times thickness) of the blocks of nodes i and j. In Contract 1, `INTERFACES/FLAGS` adds 8 with the
+dataset `INTERFACES/GF_II`, and 16 for `-principal`. A model that uses neither writes the same deck and
+file as before. A build from before either option refuses it by name.
+
+**`AEM.SNAP_BACK` is now the fork's limit,** for both laws and face by face. The bridge knew only tension,
+`2 E Gf / ft²`. Since nmorabowen/OpenSees#1473 the fork takes the least over every mix of tension and shear
+that can crack the face, so a deck could pass here and be refused there. The concrete of the
+examples snaps back from 0.96 m in tension alone, but from 0.67 m in a grid and 0.33 m in a single row. The bridge
+uses the fork's formula, sampling and margin of 1e-9, and a live test puts faces on both sides of it.
+
+**Known limits, accepted:**
+
+- **The block stress is that of the last step,** and zero in the first. Apply the load in several steps.
+- **Parallel builds refuse `-principal`,** because a block on a partition boundary would miss faces. The bridge
+  already refuses partitioned AEM models.
+- **`FORK_PIN` does not have the option yet,** so the nightly fork lane skips its tests.
