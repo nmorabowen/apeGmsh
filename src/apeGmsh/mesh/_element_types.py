@@ -20,7 +20,10 @@ of the leaf-pure ``apeGmsh.fem`` shape-function catalog).
 """
 from __future__ import annotations
 
+import warnings
 from typing import NamedTuple
+
+import numpy as np
 
 from .._kernel.payloads import (  # noqa: F401  (Option-i downward re-export)
     ElementGroup,
@@ -272,6 +275,49 @@ def make_type_info(
         order=order,
         npe=npe,
         count=count,
+    )
+
+
+class ElementNodeCountMixedWarning(UserWarning):
+    """A results file holds one element class with two node counts. A
+    FEMData group has one connectivity width, so the FEMData read from the
+    file leaves the later groups' elements out, and the warning names
+    them."""
+
+
+def add_class_group(
+    groups: "dict[int, ElementGroup]", info: ElementTypeInfo,
+    ids: np.ndarray, connectivity: np.ndarray,
+) -> None:
+    """Add one results-file element group to ``groups``, keyed by class.
+
+    A recorder writes one group per class **and integration rule**, while
+    a FEMData holds one group per class (``info.code``), so a second group
+    of a class is appended to the first instead of replacing it.
+    """
+    held = groups.get(info.code)
+    if held is None:
+        groups[info.code] = ElementGroup(
+            element_type=info, ids=ids, connectivity=connectivity)
+        return
+    first = held.element_type
+    if first.npe != info.npe:
+        warnings.warn(
+            f"element class {info.gmsh_name!r} has groups of {first.npe} and "
+            f"{info.npe} nodes in this results file, and a FEMData group "
+            f"holds one node count: the {ids.size} {info.npe}-node "
+            f"element(s) {ids[:10].tolist()} are left out of the FEMData "
+            f"read from the file. Bind the model (model_h5=) to keep them.",
+            ElementNodeCountMixedWarning, stacklevel=2,
+        )
+        return
+    ids = np.concatenate([held.ids, ids])
+    groups[info.code] = ElementGroup(
+        element_type=make_type_info(
+            code=first.code, gmsh_name=first.gmsh_name, dim=first.dim,
+            order=first.order, npe=first.npe, count=int(ids.size)),
+        ids=ids,
+        connectivity=np.concatenate([held.connectivity, connectivity]),
     )
 
 
