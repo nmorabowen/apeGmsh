@@ -4194,6 +4194,18 @@ usual ones, in Tcl, Python and in process.</p>
   form a grid, because blocks in a grid turn when it is sheared, and leaves them in a
   single row, such as a column one block wide. This needs a Ladruno build with
   <code>-gridShear</code> (nmorabowen/OpenSees#1430); an older one refuses it by name.</li>
+<li>Keep <code>tau0</code> near <code>ft</code>. In uniform shear, blocks aligned with the load crack at
+  <code>tau0</code> and not at <code>ft</code>, and the bridge warns above 1.5 <code>ft</code>. Where a web in shear
+  governs, <code>Concrete(principal=True)</code> cracks a face when the principal tension of
+  the blocks beside it reaches <code>ft</code>. It is off by default: in shear panels with
+  <code>tau0 = 1.2 ft</code> it changed the peak by -6 to +11 %, and no physical test has been
+  compared yet. Apply the load in several steps, because the block stress is that
+  of the last step. This needs a build with <code>-principal</code>
+  (nmorabowen/OpenSees#1489), and the parallel builds refuse it.</li>
+<li><code>Concrete(GfII=...)</code> is the fracture energy in shear, <code>Gf</code> when left out.</li>
+<li>Blocks so large that cracking would snap back are refused (<code>AEM.SNAP_BACK</code>). With
+  the concrete above the limit is 0.67 m in a grid and 0.33 m in a single row.
+  Refine the mesh, raise <code>GfII</code> or lower <code>tau0</code>.</li>
 <li>Use four or more blocks across a member where shear matters. In shear, four are
   3% too stiff, two are 12% and one is 20%. For one across, use quads, not
   triangles. Courses of blocks offset by half a block are too stiff along the
