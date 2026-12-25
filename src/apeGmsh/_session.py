@@ -136,6 +136,12 @@ class _OpenModel:
         its name."""
         return gmsh.model.list().count(self.name) == self.nth
 
+    def rule_out_older(self) -> None:
+        """The current model has the name of this one, and this one is the
+        newest: make sure that it is not an older one that is current."""
+        if self.nth > 1:
+            gmsh.model.setCurrent(self.name)
+
 
 #: Open sessions' models, in the order the sessions began.
 _OPEN_MODELS: list[_OpenModel] = []
@@ -494,10 +500,15 @@ class _SessionBase:
         is the current one."""
         own = self._gmsh_model
         try:
-            return (own is _OPEN_MODELS[-1]
-                    and own.nth == 1 and _STRAY_MODEL is None
-                    and gmsh.model.getCurrent() == own.name
-                    and (not _ENDED_MODELS or own.is_newest()))
+            if (own is not _OPEN_MODELS[-1] or _STRAY_MODEL is not None
+                    or gmsh.model.getCurrent() != own.name):
+                return False
+            if own.nth == 1 and not _ENDED_MODELS:
+                return True
+            if not own.is_newest():
+                return False
+            own.rule_out_older()
+            return True
         except Exception:       # gmsh was finalized by a raw call
             return False
 
@@ -516,12 +527,10 @@ class _SessionBase:
         holder = next(
             (m for m in (*_OPEN_MODELS, *_ENDED_MODELS)
              if m.name == current and m.is_newest()), None)
-        if holder is not own:
-            return holder
-        if own.nth > 1:
-            # Or an older model with this name: see ``_OPEN_MODELS``.
-            gmsh.model.setCurrent(own.name)
-        return None
+        if holder is own:
+            own.rule_out_older()
+            return None
+        return holder
 
     def _model_error(self, call: str) -> str | None:
         """Why *call* must not run now, or ``None`` when it can: Gmsh works

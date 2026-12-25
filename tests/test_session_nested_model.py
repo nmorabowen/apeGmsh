@@ -856,9 +856,13 @@ def test_a_session_behind_a_raw_model_never_draws_into_a_third_one(nested):
     m1.end()
 
 
-def test_the_only_open_session_behind_a_raw_model_is_an_error():
+@pytest.mark.parametrize("empty_model", [True, False])
+def test_the_only_open_session_behind_a_raw_model_is_an_error(empty_model):
     g = _open("m")
     _box(g, 1)
+    if not empty_model:                 # the one that Gmsh starts with
+        gmsh.model.setCurrent("")
+        gmsh.model.remove()
     part = Part("p").begin()
     _raw_model("m", 7)
     with pytest.warns(_session_mod.SessionModelWarning, match="a newer model"):
@@ -888,7 +892,7 @@ def test_a_lost_model_of_the_user_leaves_gmsh_to_the_open_session():
         g.end()
 
 
-@pytest.mark.parametrize("sessions", [1, 2])
+@pytest.mark.parametrize("sessions", [1, 2, 3])
 def test_the_older_model_with_the_name_is_not_taken_for_the_session(sessions):
     """Raw Gmsh goes to the next model in its list when the current one is
     removed.  That one has the name of the session, but is older."""
@@ -901,6 +905,7 @@ def test_the_older_model_with_the_name_is_not_taken_for_the_session(sessions):
         _box(first, 1)
     g = _open("m")
     _box(g, 2)
+    last = _open("last") if sessions == 3 else None
     gmsh.model.setCurrent("u")
     gmsh.model.remove()
     assert gmsh.model.getCurrent() == "m"
@@ -909,6 +914,8 @@ def test_the_older_model_with_the_name_is_not_taken_for_the_session(sessions):
     _box(g, 5, x=20)
     assert _volumes() == [2, 5]
     g.end()
+    if last is not None:
+        last.end()
     assert _volumes("m") == [1]
 
 
