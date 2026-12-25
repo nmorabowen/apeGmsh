@@ -71,9 +71,9 @@ area `A` puts `p·A/3` on each corner. It is exact for uniform loads on
 linear elements and, crucially, it is *checkable*: sum the resolved forces
 and you should recover `p·A` or `ρ·g·V` by hand. The alternative,
 `reduction="consistent"`, integrates the load against the element shape
-functions instead. For linear elements the two coincide; consistent earns
-its keep on quadratic elements, where mid-side nodes need the correct
-weighting. Rule of thumb: tributary unless your elements are higher-order
+functions instead. For undistorted linear elements the two coincide;
+consistent earns its keep on quadratic elements, where mid-side nodes need
+the correct weighting. Rule of thumb: tributary unless your elements are higher-order
 and the answer depends on it.
 
 Which shape functions, though? That question has two answers, and picking
@@ -83,7 +83,8 @@ target element's DOFs are nodal values (`TenNodeTetrahedron`,
 `SixNodeTri`). The Ladruno fork's Bézier elements (`BezierTet10`,
 `BezierTri6`) read the same connectivity as Bernstein **control values**,
 and the Lagrange vector applied to control values is a strongly
-oscillatory traction: the resultant stays exact, but locally it spikes
+oscillatory traction: on straight-sided elements the resultant stays exact,
+but locally it spikes
 hard enough to drive near-surface Gauss points of a pressure-sensitive
 material into apex or tension. Pass `basis="bernstein"` on the field-load
 verbs when you are loading a Bézier region, and a uniform pressure lands
@@ -96,11 +97,17 @@ g.loads.surface.pressure(
 )
 ```
 
-You do not need the knob for gravity or `g.loads.volume` — their equal
-split already *is* the Bernstein-consistent vector for a constant body
-force. And if you forget it, the bridge warns at `build()`
-(`WarnLoadBasisMismatch`) when an imported case's loads land on an
-element family whose basis disagrees. See ADR 0091.
+Gravity and `g.loads.volume` follow the same rule. The default tributary
+split gives every node of an element the same share, mid-side nodes
+included. `reduction="consistent"` integrates the body force against the
+Lagrange functions on the element's own geometry: a straight `tet10` takes
+−1/20 of its weight at each corner and +1/5 at each mid-edge node, and
+`hex20` and `quad8` corners are negative too. A Bézier region either keeps
+the tributary split, which already *is* its consistent vector on straight
+elements, or passes `basis="bernstein"`, which gives the same numbers. If
+you forget the basis, the bridge warns at `build()`
+(`WarnLoadBasisMismatch`) when an imported case's loads land on an element
+family whose basis disagrees. See ADR 0091.
 
 There are, deliberately, no element loads. You will not find an `eleLoad`
 anywhere in this pipeline — every `g.loads` verb resolves to nodal force
