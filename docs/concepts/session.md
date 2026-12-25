@@ -78,8 +78,16 @@ Gmsh keeps running and that model is current again.
 With two sessions open at once, each call made from a session (`g1.model...`,
 `g2.mesh...`) works on the model of that session. They can end in any order, and
 they can have the same name: Gmsh finds a model by its name, so the model of the
-second session `m` is called `m (2)` in Gmsh. `g.name`, the files and the
-messages keep the name that you gave. Two rules apply:
+second session `m` is called `m (2)` in Gmsh. `g.name` and the file names keep
+the name that you gave; the messages add the name in Gmsh where it differs. Gmsh
+also writes its own name inside two of its formats: the title of a `.vtk` file,
+and the name of the mesh in a `.med` file.
+
+Two sessions with the same name also have the same automatic `<model_name>.h5`:
+the one that ends last replaces the file of the other, with no message. Give
+them different names, or a `save_to=` each, to keep both.
+
+Two rules apply:
 
 - Write the call from the session. A composite kept in a variable
   (`geo = g1.model.geometry`) does not select the model of `g1`. While another
@@ -111,8 +119,21 @@ with `part.edit.copy()`. Do not change anything through `g.parts`,
 `g.mesh.field` or `g.mesh.options` of a session that has ended: that is not
 stopped in time, and changes the open model or how it is meshed.
 
+The Gmsh views that show data on the mesh of a session go with its model: those
+of `g.view.add_node_scalar`, `add_node_vector`, `add_element_scalar` and
+`add_element_vector`, and results that came with a `.msh` file. Use them (a size
+field, `gmsh.view.probe`, `gmsh.view.write`, the Gmsh window) before the session
+ends; afterwards Gmsh says that the view does not exist. Views of
+`g.view.add_list_scalar` and `add_list_tensor` have their own coordinates and
+stay while another session is open, so a size field for the next mesh can come
+from one of those. A view that does not come from `g.view` counts as one of the
+model that is current when a session is next begun, selected or ended. So after
+you loaded results into one session, go to another with a call from it
+(`g2.model...`), not with `gmsh.model.setCurrent`: apeGmsh would take the view
+for one of the wrong session, and Gmsh can crash on a view that stays behind.
+
 `FEMData.from_msh(path)` reads the file into a model of its own, so you can call
-it while a session is open. To load a mesh into the session, use
+it while a session is open; results in the file are not kept as views. To load a mesh into the session, use
 `g.loader.from_msh(path)`.
 
 ## Synchronization

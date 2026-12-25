@@ -133,6 +133,42 @@ _NO_SESSION = "no open session"
 #: name hides it.  Gmsh can go there when the user removes the raw one.
 _STRAY_MODELS: set[str] = set()
 
+#: Tag of a Gmsh view -> name of the model it was added to.  A view with
+#: model data (``g.view.add_node_scalar``, results in a merged ``.msh``) points
+#: into the mesh of that model, and gmsh crashes on it once the model is gone.
+_VIEW_MODELS: dict[int, str] = {}
+
+
+def _note_views() -> None:
+    """The views added since the last call are of the current model.
+
+    Called before gmsh goes to another model.  ``g.view`` notes its own.
+    """
+    tags = set(gmsh.view.getTags())
+    for tag in _VIEW_MODELS.keys() - tags:
+        del _VIEW_MODELS[tag]
+    here = gmsh.model.getCurrent()
+    for tag in tags:
+        _VIEW_MODELS.setdefault(int(tag), here)
+
+
+def _remove_views(model: str) -> None:
+    """Remove the views with data on the mesh of *model*, which ends next.
+
+    A list-data view has its own coordinates and stays.
+    """
+    terminal = gmsh.option.getNumber("General.Terminal")
+    gmsh.option.setNumber("General.Terminal", 0)    # the question can fail
+    try:
+        for tag in [t for t, m in _VIEW_MODELS.items() if m == model]:
+            try:
+                gmsh.view.getListDataStrings(tag, 2)
+            except Exception:       # it holds model data
+                if tag in gmsh.view.getTags():
+                    gmsh.view.remove(tag)
+    finally:
+        gmsh.option.setNumber("General.Terminal", terminal)
+
 
 def _free_name(name: str) -> str:
     """*name*, or ``name (2)``, ``name (3)``, ... when a model in gmsh or an
@@ -257,6 +293,7 @@ def _gmsh_init_locked() -> None:
             _GMSH_IS_USERS = False
             _OPEN_MODELS.clear()
             _STRAY_MODELS.clear()
+            _VIEW_MODELS.clear()
             # ``gmsh.initialize`` installs a SIGINT handler when
             # ``interruptible`` is set, and ``signal.signal`` only works
             # on the main thread — so off the main thread (e.g. the ADR
@@ -299,6 +336,7 @@ def _gmsh_release() -> None:
             _GMSH_IS_USERS = False
             # From here on gmsh is the user's, with all that is in it.
             _STRAY_MODELS.clear()
+            _VIEW_MODELS.clear()
     try:
         _GMSH_RUNTIME_LOCK.release()
     except RuntimeError as exc:      # owner-bound: wrong thread released
@@ -420,6 +458,8 @@ class _SessionBase:
         self._auto_pg_from_label: bool = False
         # This session's entry in ``_OPEN_MODELS``, from ``begin()`` on.
         self._gmsh_model: _OpenModel | None = None
+        # The session, as messages name it; set by ``begin()``.
+        self._said: str = ""
         # True from ``end()`` until the next ``begin()``.
         self._ended: bool = False
         # Pre-declare composite slots as None
@@ -448,15 +488,15 @@ class _SessionBase:
         if _GMSH_INIT_COUNT > 1 or _GMSH_IS_USERS:
             current = gmsh.model.getCurrent()
             before = current, gmsh.model.list().count(current)
+            _note_views()
         name = _free_name(self.name)
         gmsh.model.add(name)
-        self._gmsh_model = _OpenModel(name, self._said(), before)
+        self._said = f"{type(self).__name__} session {self.name!r}"
+        if name != self.name:
+            self._said += f" (Gmsh model {name!r})"
+        self._gmsh_model = _OpenModel(name, self._said, before)
         self._ended = False
         _OPEN_MODELS.append(self._gmsh_model)
-
-    def _said(self) -> str:
-        """The session, as messages name it."""
-        return f"{type(self).__name__} session {self.name!r}"
 
     def _is_on_own_model(self) -> bool:
         """The usual cases: there is no other session's model, so no gmsh
@@ -499,14 +539,14 @@ class _SessionBase:
         if self._ended:
             if not _OPEN_MODELS:
                 return
-            error = (f"{call} needs an active session, but {self._said()} has "
+            error = (f"{call} needs an active session, but {self._said} has "
                      f"ended and its Gmsh model no longer exists. Call it "
                      f"before the session ends.")
         else:
             foreign = self._foreign_model()
             if foreign is None:
                 return
-            error = (f"{call} was called on {self._said()} while Gmsh works "
+            error = (f"{call} was called on {self._said} while Gmsh works "
                      f"on the model of {foreign}. Write the call from the "
                      f"session, as in g.model.geometry.add_box(...), which "
                      f"selects its model; do not keep a part of the session, "
@@ -540,10 +580,12 @@ class _SessionBase:
                 f"of {foreign}. Remove the raw model first, or give it its "
                 f"own name."
             )
+        _note_views()
         gmsh.model.setCurrent(own.name)
 
     def _drop_model(self) -> None:
-        """Remove the session's gmsh model; make the one before it current.
+        """Remove the session's gmsh model, with the views that show data on
+        its mesh; make the one before it current.
 
         A session that ends while a later one is still open gives gmsh
         back to that one.
@@ -564,9 +606,11 @@ class _SessionBase:
                     (_OPEN_MODELS[older].name, 1) if older >= 0 else own.before)
         if _GMSH_INIT_COUNT == 1 and not _GMSH_IS_USERS:
             return      # the release finalizes gmsh next
+        _note_views()
         for name in (own.name, *(() if _OPEN_MODELS else (_NO_SESSION,))):
             found = gmsh.model.list().count(name)
             if found == 1:
+                _remove_views(name)
                 gmsh.model.setCurrent(name)
                 gmsh.model.remove()
             elif found:         # a raw model hides it
@@ -636,8 +680,9 @@ class _SessionBase:
     def end(self) -> None:
         """Close the Gmsh session.
 
-        The session's gmsh model is removed, and the model that was
-        current when the session began is current again.
+        The session's gmsh model is removed, with the Gmsh views that show
+        data on its mesh, and the model that was current when the session
+        began is current again.
 
         An artifact-writing session (``_WRITES_ARTIFACTS``, i.e.
         ``apeGmsh``) first writes its artifacts (ADR 0112 D1):

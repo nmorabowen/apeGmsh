@@ -11,8 +11,14 @@ added with `g.parts.add` was there twice.
   `SessionModelWarning` says when the earlier model cannot be made current. This holds in any order of ends.
 - Sessions with the same name work side by side (sessions without a `model_name` in one script have the same name). In
   Gmsh the model of the second one is called `m (2)`, so `gmsh.model.setCurrent("m")` takes the first. `g.name`, the
-  files and what is written in `model.h5` keep the name you gave. The same holds if you made a raw Gmsh model `m` before
-  the session `m`.
+  file names and what is written in `model.h5` keep the name you gave; a `.vtk` or `.med` file that Gmsh writes has
+  `m (2)` inside. The same holds if you made a raw Gmsh model `m` before the session `m`. **Sessions with one name also
+  share one automatic `<model_name>.h5`: the one that ends last replaces the file of the other, with no message, as
+  before. Give them different names, or a `save_to=` each.**
+- The Gmsh views that show data on the mesh of a session (`g.view.add_node_scalar`, `add_node_vector`,
+  `add_element_scalar`, `add_element_vector`, results loaded with a `.msh`) are removed with its model. After an inner
+  session had ended they could still be used, for example as a size field of the open session; now use them before it
+  ends, or make the view with `g.view.add_list_scalar` / `add_list_tensor`, which stay.
 - With two sessions open, a call such as `g1.model.geometry.add_box(...)` works on the model of `g1`, and `g1.end()`
   writes the model of `g1`. If that is not possible (a raw model that was added later has the name of its model, or raw
   Gmsh removed its model), there is a `SessionModelError`.

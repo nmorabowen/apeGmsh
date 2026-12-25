@@ -30,6 +30,7 @@ def _clean_gmsh(monkeypatch):
     for name, value in (("_GMSH_INIT_COUNT", 0), ("_GMSH_IS_USERS", False),
                         ("_OPEN_MODELS", []), ("_STRAY_MODELS", set())):
         monkeypatch.setattr(_session_mod, name, value, raising=False)
+    getattr(_session_mod, "_VIEW_MODELS", {}).clear()   # View.py holds it
     yield
     if gmsh.isInitialized():
         gmsh.finalize()
@@ -364,6 +365,32 @@ def test_a_kept_geometry_composite_is_refused_while_another_is_current():
     g1.end()
 
 
+def test_messages_tell_two_sessions_with_one_name_apart():
+    """By the name of the Gmsh model, where it is not that of the session."""
+    first, second = _open("m"), _open("m")
+    numbered = r"'m' \(Gmsh model 'm \(2\)'\)"
+    geometry, other = first.model.geometry, second.model.geometry
+    with pytest.raises(_session_mod.SessionModelError,
+                       match=f"on apeGmsh session 'm' while .* session {numbered}"):
+        geometry.add_box(0, 0, 0, 1, 1, 1)
+    assert first.model is not None      # selects the first
+    with pytest.raises(_session_mod.SessionModelError,
+                       match=f"on apeGmsh session {numbered} while .* session 'm'"):
+        other.add_box(0, 0, 0, 1, 1, 1)
+    gmsh.model.remove()                 # the model of the first
+    gmsh.model.setCurrent("m (2)")
+    with pytest.raises(_session_mod.SessionModelError,
+                       match=f"session 'm' cannot .* session {numbered}"):
+        _box(first, 1)
+    with pytest.warns(_session_mod.SessionModelWarning, match=f"{numbered} ended"):
+        second.end()
+    with pytest.raises(_session_mod.SessionModelError,
+                       match=f"session {numbered} has ended"):
+        _box(second, 1)
+    with pytest.warns(_session_mod.SessionModelWarning, match="nothing is written"):
+        first.end()
+
+
 def test_two_open_sessions_with_one_name():
     """Both work, each on its own model.  Only Gmsh sees the number."""
     g = _open("twin")
@@ -474,6 +501,123 @@ def test_a_view_is_on_the_mesh_of_its_session(call, other):
         assert repr(g.view) == "View(model='m', n_views=1)"
     for g in reversed(lengths):
         g.end()
+
+
+def _view_of_x(g) -> int:
+    """A view on the mesh of *g*, a box, with x at the nodes."""
+    g.mesh.sizing.set_global_size(1.0)
+    g.mesh.generation.generate(dim=3)
+    tags, xyz, _ = gmsh.model.mesh.getNodes()
+    return g.view.add_node_scalar("x", tags, xyz[::3])
+
+
+def _x_in(view: int, x: float) -> float:
+    return gmsh.view.probe(view, x, 0.4, 0.3)[0][0]
+
+
+# Gmsh crashes on a view whose model is gone, so these tests look at the list
+# of views before they use one.
+
+@pytest.mark.parametrize("ends_first", ["outer", "inner"])
+@pytest.mark.parametrize("source", ["g.view", "kept", "loader", "merge", "alias"])
+def test_the_views_on_the_mesh_of_a_session_go_with_it(source, ends_first, tmp_path):
+    """And no others: neither those of the other session, nor a list-data
+    view, which has its own coordinates."""
+    msh = str(tmp_path / "x.msh")
+    with _open_with("w") as w:
+        _box(w, 1)
+        gmsh.view.write(_view_of_x(w), msh)
+
+    def views(g, other) -> list[int]:
+        before = set(gmsh.view.getTags())
+        if source == "loader":
+            g.loader.from_msh(msh, dim=3)
+        elif source == "merge":
+            assert g.model is not None      # selects g
+            gmsh.merge(msh)
+        else:
+            _box(g, 1)
+            view = _view_of_x(g)
+            if source == "alias":
+                gmsh.view.addAlias(view)
+            if source == "kept":
+                tags, xyz, _ = gmsh.model.mesh.getNodes()
+                composite = g.view
+                assert other.model is not None      # selects the other
+                composite.add_node_scalar("kept", tags, xyz[::3])
+        return sorted(set(gmsh.view.getTags()) - before)
+
+    outer = _open("m")
+    inner = _open("m")
+    of = {"outer": views(outer, inner), "inner": views(inner, outer)}
+    assert all(of.values())
+    listed = {g.view.add_list_scalar(
+        "l", np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]]), np.array([[0, 1, 2]]),
+        np.array([1.0, 1.0, 1.0])) for g in (outer, inner)}
+    first, last = (outer, inner) if ends_first == "outer" else (inner, outer)
+    stay = of["inner" if ends_first == "outer" else "outer"]
+    terminal = gmsh.option.getNumber("General.Terminal")
+
+    first.end()
+    assert set(gmsh.view.getTags()) == listed | set(stay)
+    assert gmsh.option.getNumber("General.Terminal") == terminal
+    assert [_x_in(v, 0.7) for v in stay] == pytest.approx([0.7] * len(stay))
+    for v in listed:
+        assert gmsh.view.probe(v, 0.2, 0.2, 0)[0][0] == pytest.approx(1)
+    last.end()
+    assert not gmsh.isInitialized()
+
+
+def test_a_size_field_from_a_view_of_an_ended_session_is_an_error():
+    """The mesh of a coarse session gave the sizes of a fine one: Gmsh read
+    freed memory once the coarse session had ended."""
+    coarse = _open("coarse")
+    _box(coarse, 1)
+    view = _view_of_x(coarse)
+    fine = _open("fine")
+    _box(fine, 1)
+    coarse.end()
+    assert view not in gmsh.view.getTags()
+    fine.mesh.field.set_background(fine.mesh.field.post_view(view))
+    with pytest.raises(Exception, match=f"View with tag {view} does not exist"):
+        fine.mesh.generation.generate(dim=3)
+    fine.end()
+
+
+def test_the_views_of_the_user_stay():
+    """Those on a raw model, made before the session or while it is open."""
+    gmsh.initialize()
+    _raw_model("u", 2)
+    gmsh.model.mesh.generate(3)
+    tags, xyz, _ = gmsh.model.mesh.getNodes()
+
+    def raw_view() -> int:
+        v = gmsh.view.add("raw")
+        gmsh.view.addModelData(v, 0, "u", "NodeData", tags,
+                               xyz[::3].reshape(-1, 1))
+        return v
+
+    views = [raw_view()]
+    g = _open("g")
+    _box(g, 1)
+    _view_of_x(g)
+    gmsh.model.setCurrent("u")
+    views.append(raw_view())
+    g.end()
+    assert list(gmsh.view.getTags()) == views
+    assert [_x_in(v, 1.7) for v in views] == pytest.approx([1.7, 1.7])
+
+
+def test_from_msh_leaves_no_view_of_the_model_it_read(tmp_path):
+    msh = str(tmp_path / "x.msh")
+    g = _open("g")
+    _box(g, 1)
+    view = _view_of_x(g)
+    gmsh.view.write(view, msh)          # the mesh, with the values as NodeData
+    assert len(FEMData.from_msh(msh, dim=3).nodes.ids) > 0
+    assert list(gmsh.view.getTags()) == [view]
+    assert _x_in(view, 0.7) == pytest.approx(0.7)
+    g.end()
 
 
 @pytest.mark.parametrize("clear", [gmsh.clear, gmsh.model.remove],
