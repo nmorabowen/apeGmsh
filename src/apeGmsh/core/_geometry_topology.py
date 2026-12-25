@@ -10,8 +10,8 @@ Two sweeps:
   :meth:`_Boolean.fragment` with ``cleanup_free=True``.
 * :func:`sweep_cut` looks only at what a cut made
   (:meth:`_Geometry.slice`, :meth:`_Geometry.cut_by_surface`): the rest
-  of its tool, and second copies.  A cut must not delete a shape that
-  was in the model before it (#3552).
+  of its tool, and curves and points on top of others.  A cut must not
+  delete a shape that was in the model before it (#3552).
 
 Both reap stale ``_metadata`` keys whose tags no longer exist in OCC.
 
@@ -282,9 +282,9 @@ def sweep_cut(
 ) -> None:
     """Remove what a cut leaves behind, and nothing else.
 
-    *rest* is what :func:`others` gave before the cut.  *targets* is what became of the
-    targets, *tool* what became of the tool (empty if it stays).  What goes,
-    if it bounds nothing that stays and has no name of its own:
+    *rest* is what :func:`others` gave before the cut, *targets* what became
+    of the targets, and *tool* what became of the tool (empty if it stays).
+    What goes, if it bounds nothing that stays and has no name of its own:
 
     * the tool;
     * a curve or a point that the cut made on top of others.  If it lies
@@ -294,7 +294,8 @@ def sweep_cut(
     from ._model_boolean import _boundary_closure
 
     gmsh.model.occ.synchronize()
-    there = {(int(d), int(t)) for d, t in gmsh.model.getEntities()}
+    # The Gmsh model can have entities that OCC has not any more.
+    there = {(int(d), int(t)) for d, t in gmsh.model.occ.getEntities()}
     stay = rest | set(targets)
     of_tool = _boundary_closure([e for e in tool if e not in stay])
     of_parts = _part_shapes(model)
@@ -320,13 +321,13 @@ def sweep_cut(
 def _on_others(entity: DimTag, out: set[DimTag]) -> bool:
     """Whether a curve or a point lies on others that are not in *out*."""
     d, t = entity
+    near = gmsh.model.getEntitiesInBoundingBox
     at = [0.]
     if d:
         (low,), (high,) = gmsh.model.getParametrizationBounds(d, t)
         at = [low + (high - low) * f for f in (.07, .31, .59, .93)]
     for u in at:
         p = gmsh.model.getValue(d, t, [u] if d else [])
-        near = gmsh.model.getEntitiesInBoundingBox
         if d == 0:
             found = near(*(p - 1e-6), *(p + 1e-6), 0)
         else:
