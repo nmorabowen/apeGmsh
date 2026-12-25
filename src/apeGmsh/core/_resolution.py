@@ -141,6 +141,7 @@ def resolve_target(parent, target, source: str = "auto", *,
         if parts is not None and hasattr(parts, "_instances"):
             inst = parts._instances.get(target)
             if inst is not None:
+                parts._refuse_emptied(inst)
                 for d, ts in inst.entities.items():
                     out.extend((int(d), int(t)) for t in ts)
 

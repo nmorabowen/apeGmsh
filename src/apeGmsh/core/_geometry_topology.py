@@ -22,14 +22,13 @@ are the user-facing surface; the bool / cut ops call this internally.
 from __future__ import annotations
 
 import warnings
-from typing import TYPE_CHECKING, Iterable, Sequence
+from typing import TYPE_CHECKING, Iterable
 
 import gmsh
 
-from .Labels import (
-    _physical_groups_entities, bind_held_labels, cleanup_label_pgs)
-from ._parts_fragmentation import (
-    PartShapeChangedWarning, _Entities, _Form, parts_told)
+from .Labels import cleanup_label_pgs
+from ._parts_fragmentation import PartShapeChangedWarning, parts_told
+from ._shape_map import _hosts
 
 if TYPE_CHECKING:
     from .Model import Model
@@ -307,91 +306,6 @@ def others(targets: Iterable[DimTag], tool: set[DimTag]) -> set[DimTag]:
 
     return ({(int(d), int(t)) for d, t in gmsh.model.getEntities()}
             - _boundary_closure(list(targets)) - tool)
-
-
-def _hosts() -> dict[DimTag, set[DimTag]]:
-    """The faces and solids that an entity lies in and does not bound, as a
-    line in a slab after ``fragment_all()``."""
-    hosts: dict[DimTag, set[DimTag]] = {}
-    for d in (2, 3):
-        for _, t in gmsh.model.getEntities(d):
-            for low, tag in gmsh.model.mesh.getEmbedded(d, t):
-                hosts.setdefault((int(low), int(tag)), set()).add((d, int(t)))
-    return hosts
-
-
-def carried_along(
-    model: "Model", targets: list[DimTag],
-) -> dict[DimTag, _Form]:
-    """What a cut of *targets* cuts too, and that has to be followed.
-
-    That is what bounds only targets and has a name or is a shape of a part,
-    and what lies in them and bounds nothing: a line in a slab, a bar in a
-    beam.  The cut gets these as objects, because Gmsh says only of its inputs
-    what became of them.
-    """
-    from ._model_boolean import _boundary_closure
-
-    hosts = _hosts()
-    reach = _boundary_closure(targets)
-    reach |= _boundary_closure([e for e in hosts if hosts[e] & reach])
-    bind_held_labels()
-    named = _part_shapes(model).union(*(
-        {(dim, t) for t in tags}
-        for (dim, _), tags in _physical_groups_entities().items()))
-    forms = _Entities()
-    gone, out = set(targets), {}
-    for d, t in sorted(reach - gone, reverse=True):
-        bounds = {(d + 1, int(up))
-                  for up in gmsh.model.getAdjacencies(d, t)[0]}
-        if not bounds | hosts.get((d, t), set()) <= gone:
-            continue
-        gone.add((d, t))
-        form = forms.form((d, t))
-        if form is not None and ((d, t) in named or not bounds):
-            out[d, t] = form
-    return out
-
-
-def follow(
-    model: "Model", carried: dict[DimTag, _Form],
-    result_map: Sequence[Sequence[DimTag]], rest: set[DimTag],
-) -> dict[DimTag, list[DimTag]]:
-    """The pieces of each entity of :func:`carried_along`, which take its
-    ``_metadata``.
-
-    *result_map* is what Gmsh gives for them, and *rest* what :func:`others`
-    gave before the cut.  The map is right for an entity that was cut.  One
-    that was not can have another tag now, and the map gives the old one.  An
-    entity of which the pieces are not found is left out.
-    """
-    forms = _Entities()
-    out: dict[DimTag, list[DimTag]] = {}
-    for (e, form), new in zip(carried.items(), result_map):
-        now = forms.form(e)
-        if now is not None and form.same(now):
-            out[e] = [e]
-            continue
-        pieces = [(n, f) for n in dict.fromkeys(
-            (int(d), int(t)) for d, t in new)
-            if n[0] == e[0] and (f := forms.form(n)) and form.holds(f)]
-        if pieces and abs(sum(f.size for _, f in pieces) - form.size
-                          ) <= 1e-4 * form.size:
-            out[e] = [n for n, _ in pieces]
-            continue
-        near = gmsh.model.getEntitiesInBoundingBox(
-            *(form.box[:3] - form._tol), *(form.box[3:] + form._tol), e[0])
-        for n in ((int(d), int(t)) for d, t in near):
-            if n not in rest and (f := forms.form(n)) and form.same(f):
-                out[e] = [n]
-                break
-    # A curve loop has a tag of its own, which can be that of a curve too.
-    known = {e: model._metadata.pop(e) for e in out if e in model._metadata
-             and model._metadata[e].get('kind') != 'curve_loop'}
-    for e, entry in known.items():
-        for n in out[e]:
-            model._metadata[n] = dict(entry)
-    return out
 
 
 def sweep_cut(
