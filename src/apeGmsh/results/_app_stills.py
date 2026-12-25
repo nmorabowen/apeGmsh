@@ -428,6 +428,12 @@ def _app_contour(results: Any, stage_id: str, component: str) -> dict[str, str]:
     table = MODE_FIELDS if stage.kind == "mode" else NODAL_FIELDS
     if component in set(stage.nodes.available_components()) and axis in _AXES and prefix in table:
         return {"field": table[prefix], "component": axis}
+    if stage.kind == "mode":
+        raise ContourDataError(
+            f"component {component!r} of mode stage {stage_id!r} has no "
+            "apegmsh-view/1 contour: apeGmshViewer draws a mode's shape, not its "
+            "element results. Read them with results.stage(...).elements."
+        )
     gauss = results.inspect.components(stage=stage_id).get("gauss", ())
     if component in gauss:
         return _app_gauss_contour(results, component)
