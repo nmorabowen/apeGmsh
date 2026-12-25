@@ -21,12 +21,13 @@ are the user-facing surface; the bool / cut ops call this internally.
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Iterable
+from typing import TYPE_CHECKING, Iterable, Sequence
 
 import gmsh
 
-from .Labels import cleanup_label_pgs
-from ._parts_fragmentation import parts_told
+from .Labels import (
+    _physical_groups_entities, bind_held_labels, cleanup_label_pgs)
+from ._parts_fragmentation import _Entities, _Form, parts_told
 
 if TYPE_CHECKING:
     from .Model import Model
@@ -268,6 +269,20 @@ def own_entities(surface: DimTag) -> set[DimTag]:
     return own
 
 
+def only_a_tool(model: "Model", surface: DimTag) -> bool:
+    """Whether nothing else goes with *surface* if OCC removes it: no line
+    lies in it, and its edges and points bound no other shape and have no
+    name."""
+    from ._model_boolean import _boundary_closure
+
+    closure = _boundary_closure([surface])
+    of_parts = _part_shapes(model)
+    return (own_entities(surface) == closure
+            and not len(gmsh.model.mesh.getEmbedded(*surface))
+            and not any(_named(model, *e, of_parts)
+                        for e in closure - {surface}))
+
+
 def others(targets: Iterable[DimTag], tool: set[DimTag]) -> set[DimTag]:
     """The entities of the model that are not of *tool*, not a target and
     not what bounds one."""
@@ -275,6 +290,84 @@ def others(targets: Iterable[DimTag], tool: set[DimTag]) -> set[DimTag]:
 
     return ({(int(d), int(t)) for d, t in gmsh.model.getEntities()}
             - _boundary_closure(list(targets)) - tool)
+
+
+def _hosts() -> dict[DimTag, set[DimTag]]:
+    """The faces and solids that an entity lies in and does not bound, as a
+    line in a slab after ``fragment_all()``."""
+    hosts: dict[DimTag, set[DimTag]] = {}
+    for d in (2, 3):
+        for _, t in gmsh.model.getEntities(d):
+            for low, tag in gmsh.model.mesh.getEmbedded(d, t):
+                hosts.setdefault((int(low), int(tag)), set()).add((d, int(t)))
+    return hosts
+
+
+def carried_along(
+    model: "Model", targets: list[DimTag],
+) -> dict[DimTag, _Form]:
+    """What a cut of *targets* cuts too, and that has to be followed.
+
+    That is what bounds only targets and has a name or is a shape of a part,
+    and what lies in them and bounds nothing: a line in a slab, a bar in a
+    beam.  The cut gets these as objects, because Gmsh says only of its inputs
+    what became of them.
+    """
+    from ._model_boolean import _boundary_closure
+
+    hosts = _hosts()
+    reach = _boundary_closure(targets)
+    reach |= _boundary_closure([e for e in hosts if hosts[e] & reach])
+    bind_held_labels()
+    named = _part_shapes(model).union(*(
+        {(dim, t) for t in tags}
+        for (dim, _), tags in _physical_groups_entities().items()))
+    forms = _Entities()
+    gone, out = set(targets), {}
+    for d, t in sorted(reach - gone, reverse=True):
+        bounds = {(d + 1, int(up))
+                  for up in gmsh.model.getAdjacencies(d, t)[0]}
+        if not bounds | hosts.get((d, t), set()) <= gone:
+            continue
+        gone.add((d, t))
+        form = forms.form((d, t))
+        if form is not None and ((d, t) in named or not bounds):
+            out[d, t] = form
+    return out
+
+
+def what_became_of(
+    carried: dict[DimTag, _Form],
+    result_map: Sequence[Sequence[DimTag]], rest: set[DimTag],
+) -> dict[DimTag, list[DimTag]]:
+    """The pieces of each entity of :func:`carried_along`.
+
+    *result_map* is what Gmsh gives for them, and *rest* what :func:`others`
+    gave before the cut.  The map is right for an entity that was cut.  One
+    that was not can have another tag now, and the map gives the old one.  An
+    entity of which the pieces are not found is left out.
+    """
+    forms = _Entities()
+    out: dict[DimTag, list[DimTag]] = {}
+    for (e, form), new in zip(carried.items(), result_map):
+        now = forms.form(e)
+        if now is not None and form.same(now):
+            out[e] = [e]
+            continue
+        pieces = [(n, f) for n in dict.fromkeys(
+            (int(d), int(t)) for d, t in new)
+            if n[0] == e[0] and (f := forms.form(n)) and form.holds(f)]
+        if pieces and abs(sum(f.size for _, f in pieces) - form.size
+                          ) <= 1e-4 * form.size:
+            out[e] = [n for n, _ in pieces]
+            continue
+        near = gmsh.model.getEntitiesInBoundingBox(
+            *(form.box[:3] - form._tol), *(form.box[3:] + form._tol), e[0])
+        for n in ((int(d), int(t)) for d, t in near):
+            if n not in rest and (f := forms.form(n)) and form.same(f):
+                out[e] = [n]
+                break
+    return out
 
 
 def sweep_cut(
@@ -289,8 +382,8 @@ def sweep_cut(
 
     * the tool;
     * a curve or a point that the cut made on top of others.  If it lies
-      alone it is a shape of the user under a new tag, as a line in a slab
-      that was cut.
+      alone, or in a face or a solid that stays, it is a shape of the user
+      under a new tag, as a line in a slab that was cut.
     """
     from ._model_boolean import _boundary_closure
 
@@ -300,10 +393,12 @@ def sweep_cut(
     stay = rest | set(targets)
     of_tool = _boundary_closure([e for e in tool if e not in stay])
     of_parts = _part_shapes(model)
+    hosts = _hosts()
     out: set[DimTag] = set()
     for d, t in sorted(there - stay, reverse=True):
-        if d == 3 or any((d + 1, int(up)) not in out
-                         for up in gmsh.model.getAdjacencies(d, t)[0]):
+        if d == 3 or not hosts.get((d, t), set()) <= out or any(
+                (d + 1, int(up)) not in out
+                for up in gmsh.model.getAdjacencies(d, t)[0]):
             continue
         # The label of a tool goes with it.
         if d == 2 and (d, t) in of_tool or (

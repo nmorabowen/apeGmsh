@@ -4,7 +4,7 @@ from __future__ import annotations
 import itertools
 import warnings
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Iterable, Iterator, Sequence
 
 import gmsh
@@ -118,6 +118,8 @@ class _Told:
     """What an operation did: see :func:`parts_told`."""
     result_map: Sequence[Sequence[DimTag]] | None = None
     result: Sequence[DimTag] = ()
+    #: what became of entities that bound an input or lie in one, if known
+    sides: dict[DimTag, list[DimTag]] = field(default_factory=dict)
 
 
 @contextmanager
@@ -159,7 +161,8 @@ def parts_told(session: Any, inputs: Iterable[DimTag], by: str,
         told.result_map = [[e] for e in given]
     if told.result_map is not None:
         parts._remap_from_result(
-            given, told.result_map, result=told.result, by=by, op=op)
+            [*given, *told.sides], [*told.result_map, *told.sides.values()],
+            result=told.result, by=by, op=op)
 
 
 def _read_sides(entities: list[DimTag],
