@@ -186,12 +186,47 @@ def test_booleans_take_the_surfaces(g, op, areas):
     assert sorted(occ.getMass(2, t) for t in made) == pytest.approx(areas)
 
 
-def test_a_void_is_swept_from_a_surface_that_has_the_number_of_a_solid(g):
+@pytest.mark.parametrize("profile", [1, "plate", (2, 1)], ids=repr)
+def test_a_void_is_swept_from_a_surface_that_has_the_number_of_a_solid(
+        g, profile):
+    """Also by name or pair: the call uses the number inside."""
     plates_and_boxes(g)
     geo = g.model.geometry
     path = geo.add_wire([geo.add_line(geo.add_point(0, 0, 5),
                                       geo.add_point(0, 0, 9))])
-    assert occ.getMass(3, geo.add_void_sweep(1, path)) == pytest.approx(2 * 4)
+    void = geo.add_void_sweep(profile, path)
+    assert occ.getMass(3, void) == pytest.approx(2 * 4)
+
+
+def square_void(g, x, *, wire, **kw):
+    """A void of 1 x 1 x 4 that stands on a square of four curves."""
+    geo = g.model.geometry
+    square = geo.add_polyline(
+        [(x, 1, 0), (x + 1, 1, 0), (x + 1, 2, 0), (x, 2, 0)], closed=True)
+    path = geo.add_polyline([(x, 1, 0), (x, 1, 4)])
+    return geo.add_void_sweep(square, geo.add_wire(path) if wire else path,
+                              **kw)
+
+
+def test_a_void_from_a_list_of_curves_along_a_wire(g):
+    """The number of the profile, which is not synchronised, meant a line:
+    the void was a surface, without an error.  There is no solid here."""
+    void = square_void(g, 1, wire=True, label="void")
+    assert solids() == {void: (4, (1.5, 1.5, 2))}
+    assert g.model._metadata[(3, void)]["role"] == "void"
+    assert g.labels.get_all(dim=3) == ["void"]
+
+
+@pytest.mark.parametrize("wires", [(False, True), (True, False)])
+def test_both_voids_are_cut(g, wires):
+    """``apply_voids`` left out the one along the wire, without an error."""
+    g.model.geometry.add_box(0, 0, 0, 6, 4, 4, label="host")
+    for x, wire in zip((1, 4), wires):
+        square_void(g, x, wire=wire)
+    host = g.model.boolean.apply_voids("host")
+    assert sum(occ.getMass(3, t) for t in host) == pytest.approx(96 - 2 * 4)
+    g.mesh.sizing.set_global_size(2.)
+    g.mesh.generation.generate(3)       # refuses a void that is left
 
 
 def test_booleans_of_the_faces_of_solids_keep_the_solids(g):
@@ -284,6 +319,18 @@ def test_a_solid_is_cut_by_a_surface_that_has_its_number(g):
     pieces = geo.cut_by_surface(box, plane)
     assert sorted(occ.getMass(3, t) for t in pieces) == \
         pytest.approx([.25, .75])
+
+
+@pytest.mark.parametrize("ref", [1, "plane", (2, 1)], ids=repr)
+def test_a_solid_is_cut_by_a_plane_that_has_its_number(g, ref):
+    """Also by name or pair: the call uses the number inside."""
+    geo = g.model.geometry
+    plane = geo.add_rectangle(-1, -1, .25, 3, 3, label="plane")
+    box = geo.add_box(0, 0, 0, 1, 1, 1)
+    assert plane == box == 1
+    above, below = geo.cut_by_plane(box, ref)
+    assert [occ.getMass(3, t) for t in above + below] == \
+        pytest.approx([.75, .25])
 
 
 @pytest.mark.parametrize("box, solid", [
@@ -511,6 +558,63 @@ def test_a_surface_that_is_not_synchronised(g):
     g.model.transforms.translate(7, 0, 0, 3, dim=2)
     assert occ.getCenterOfMass(2, 7) == pytest.approx((1, .5, 8))
     assert solids() == before
+
+
+def three_lines(g):
+    """Lines 1 to 3, of 1, on points 1 to 6, far from the rest."""
+    geo = g.model.geometry
+    for x in (50, 51, 52):
+        geo.add_line(geo.add_point(x, 0, 0), geo.add_point(x, 1, 0))
+
+
+@pytest.mark.parametrize("op, areas", [
+    ("cut", [1.5]), ("intersect", [.5]), ("fuse", [2]),
+    ("fragment", [.5, 1.5]),
+])
+def test_surfaces_made_without_sync_are_not_the_lines(g, op, areas):
+    """The numbers meant lines 1 and 2, without an error."""
+    three_lines(g)
+    geo = g.model.geometry
+    assert geo.add_rectangle(0, 0, 0, 2, 1, sync=False) == 1
+    assert geo.add_rectangle(1.5, 0, 0, .5, 1, sync=False) == 2
+    made = getattr(g.model.boolean, op)(1, 2, dim=2)
+    assert sorted(occ.getMass(2, t) for t in made) == pytest.approx(areas)
+    assert area(t for _, t in gmsh.model.getEntities(2)) == \
+        pytest.approx(sum(areas))
+
+
+def test_extrude_takes_a_surface_made_without_sync(g):
+    three_lines(g)
+    assert g.model.geometry.add_rectangle(0, 0, 0, 2, 1, sync=False) == 1
+    g.model.transforms.extrude(1, 0, 0, 3)
+    assert solids() == {1: (6, (1, .5, 1.5))}
+
+
+def test_a_line_made_without_sync_is_not_the_point(g):
+    three_lines(g)
+    geo = g.model.geometry
+    line = geo.add_line(geo.add_point(0, 0, 0), geo.add_point(1, 0, 0),
+                        sync=False)
+    assert line == 4
+    g.model.transforms.translate(line, 0, 0, 5, dim=1)
+    occ.synchronize()
+    assert occ.getCenterOfMass(1, line) == pytest.approx((.5, 0, 5))
+    assert gmsh.model.getValue(0, 4, []) == pytest.approx((51, 1, 0))
+
+
+def test_an_import_without_sync_joins_its_plates(g, tmp_path):
+    """The numbers of the plates meant lines."""
+    path = str(tmp_path / "plates.step")
+    gmsh.model.add("plates")
+    occ.addRectangle(0, 0, 0, 2, 1)
+    occ.addRectangle(1, 0, 0, 2, 1)
+    occ.synchronize()
+    gmsh.write(path)
+    gmsh.model.remove()
+    three_lines(g)
+    read = g.model.io.load_step(path, fuse=True, sync=False)
+    occ.synchronize()
+    assert list(read) == [2] and area(read[2]) == pytest.approx(3)
 
 
 def test_a_mesh_without_occ(g, tmp_path):

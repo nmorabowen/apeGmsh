@@ -15,6 +15,19 @@ solid 1, `g.model.boolean.cut(1, 2, dim=2)` deleted solid 2, and `g.model.transf
   mesh had two nodes at each place where they meet. If a solid had the number of a surface of the skin, that surface was
   not joined. This was so for `box="soil"` and `box=(2, 1)`. A plain number of the soil surface stopped with an error,
   and works now.
+- **Did you give `g.model.geometry.add_void_sweep()` a list of curves as the profile and a wire as the path? Check that
+  the hole is there, and run the model again.** The call swept a line that has the number of the profile and not the
+  profile, so the void was a surface and not a solid, without an error. No solid is needed for this. `apply_voids()` left
+  the void out without an error if the model had another one: a host with two such holes lost only one.
+  `g.mesh.generation.generate()` then stopped with "stale entries" or "unapplied void tools", but a mesh made after
+  `remove_orphans()`, or a part or STEP file saved from such a model, lacks the hole. With a list of curves as the path
+  the void was right.
+- **Did you make a point, line or surface with `sync=False`, and give its plain number to a call before
+  `g.model.sync()`? Check it.** If the model had a line or a point with that number, the call took that one, without an
+  error: `extrude(1, ...)` extruded line 1 and not the new surface 1, and `fuse(1, 2, dim=2)` left the two plates apart.
+  `load_step()`, `load_iges()` and `load_brep()` with `fuse=True, sync=False` did not join the plates either. All of
+  these take the new shape now. This is not so for a solid made with `sync=False`, where nothing changes: call
+  `g.model.sync()` first.
 - **Do you give `mass`, `center_of_mass` or `bounding_box` of `g.model.queries` a NumPy integer with `dim=0`, `1` or `2`?
   Check the values.** `g.model.queries.adjacencies()` returns such integers. They gave the value of the solid with that
   number, and now that of the shape of `dim=`. A Python `int` was right before.
@@ -27,9 +40,11 @@ solid 1, `g.model.boolean.cut(1, 2, dim=2)` deleted solid 2, and `g.model.transf
 - **Did you import plates with `load_step()`, `load_iges()` or `load_brep()` and `fuse=True` into a model with solids?
   Check that the plates are joined.** If solids had the same numbers, the call joined those and not the plates.
 - Nothing changes for constraints that are given numbers: `g.constraints.tie(1, 2)` still ties solids 1 and 2 if they exist.
-- Except for the absorbing skin, nothing changes for names, for `(dim, tag)` pairs, for calls with `dim=3` or without
-  `dim=` where that is the default, and for a number that no shape of dimension `dim=` has: it is looked for from solids
-  down to points, as before.
+- Nothing changes for names and for `(dim, tag)` pairs, except for three calls that use plain numbers inside: the
+  absorbing skin, and `cut_by_plane()` and `add_void_sweep()` along a wire. If a solid had the number of the surface,
+  the last two stopped with an error for its name or pair too, and work now.
+- Nothing changes for calls with `dim=3` or without `dim=` where that is the default, and for a number that no shape of
+  dimension `dim=` has: it is looked for from solids down to points, as before.
 - `remove([1], dim=2)` on the face of a solid leaves the face, because OCC does not remove it. The same holds for every
   shape that bounds another one. The shape now keeps its label too. If you give it as `(2, 1)`, or without `dim=`, it
   still stays and loses its label, as before.
