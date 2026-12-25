@@ -7,6 +7,7 @@ open but not current makes its model current when it is used.
 from __future__ import annotations
 
 import gc
+import itertools
 import warnings
 
 import gmsh
@@ -26,7 +27,7 @@ def _clean_gmsh(monkeypatch):
     if gmsh.isInitialized():
         gmsh.finalize()
     for name, value in (("_GMSH_INIT_COUNT", 0), ("_GMSH_IS_USERS", False),
-                        ("_OPEN_MODELS", [])):
+                        ("_OPEN_MODELS", []), ("_ENDED_MODELS", [])):
         monkeypatch.setattr(_session_mod, name, value, raising=False)
     yield
     if gmsh.isInitialized():
@@ -380,6 +381,69 @@ def test_the_older_of_two_sessions_with_one_name_ends_first(tmp_path):
     assert not gmsh.isInitialized()
 
 
+@pytest.mark.filterwarnings("ignore::apeGmsh._session.SessionModelWarning",
+                            "ignore:Part .* auto-persist failed:UserWarning")
+@pytest.mark.parametrize("names", [("m", "m"), ("x", "x")])
+def test_two_parts_with_one_name_and_the_older_ends_first(names, tmp_path):
+    """The model of the older part is out of reach when it ends.  It goes
+    with the newer one, and is never taken for the model of the session."""
+    g = _open("m", save_to=tmp_path / "m.h5", _artifacts=True)
+    _box(g, 1)
+    p, q = (Part(name).begin() for name in names)
+    _box(q, 3)
+    p.end()
+    assert _volumes() == [3]
+    q.end()
+    assert gmsh.model.list() == ["", "m"] and _volumes() == [1]
+    _box(g, 5, x=9)
+    assert _volumes() == [1, 5]
+    g.mesh.sizing.set_global_size(1.0)
+    g.mesh.generation.generate(dim=3)
+    g.end()
+    fem = FEMData.from_h5(str(tmp_path / "m.h5"))
+    assert np.ptp(fem.nodes.coords, axis=0)[0] == pytest.approx(14)
+
+
+@pytest.mark.filterwarnings("ignore::apeGmsh._session.SessionModelWarning")
+@pytest.mark.parametrize("raw", [None, "a", "b"])
+def test_three_sessions_with_any_names_and_any_order_of_ends(raw):
+    """After each end the open session begun last is current, and at the end
+    the user's own model; an ended model stays only while a newer one has
+    its name."""
+    for names in itertools.product("ab", repeat=3):
+        for order in itertools.permutations(range(3)):
+            if raw:
+                gmsh.initialize()
+                gmsh.model.add(raw)
+                gmsh.model.occ.addBox(0, 0, 0, 7, 1, 1)
+                gmsh.model.occ.synchronize()
+            sessions = []
+            for i, name in enumerate(names):
+                sessions.append(_open(name))
+                _box(sessions[i], i + 1)
+            left = dict(enumerate(names))
+            for n, i in enumerate(order):
+                sessions[i].end()
+                still = set(order[n + 1:])
+                if not still:
+                    break
+                for k in sorted(left, reverse=True):
+                    if k not in still and names[k] not in [
+                            left[j] for j in left if j > k]:
+                        del left[k]
+                case = names, order, i
+                models = ["", *([raw] if raw else []), *left.values()]
+                assert gmsh.model.list() == models, case
+                top = max(still)
+                assert gmsh.model.getCurrent() == names[top], case
+                assert _volumes() == [top + 1], case
+            if raw:
+                assert gmsh.model.list() == ["", raw]
+                assert gmsh.model.getCurrent() == raw and _volumes() == [7]
+                gmsh.finalize()
+            assert not gmsh.isInitialized()
+
+
 def test_a_session_whose_model_was_removed_names_both():
     g1 = _open("g1")
     g2 = _open("g2")
@@ -620,6 +684,52 @@ def test_a_raw_model_the_user_makes_current_stays_current():
     assert gmsh.model.getCurrent() == "mine" and _volumes() == [1]
     p.end()
     assert gmsh.model.getCurrent() == "g"
+    g.end()
+
+
+def _raw_model(name: str, volume: float) -> None:
+    gmsh.model.add(name)
+    gmsh.model.occ.addBox(0, 0, 0, volume, 1, 1)
+    gmsh.model.occ.synchronize()
+
+
+def test_a_raw_model_with_the_name_of_an_inner_part_is_kept():
+    """The end of the part removes the model of the part, never the user's,
+    and never takes the one for the other."""
+    g = _open("g")
+    _box(g, 1)
+    part = Part("m").begin()
+    _box(part, 2)
+    _raw_model("m", 7)
+    part.end()
+    assert gmsh.model.getCurrent() == "g" and _volumes() == [1]
+    assert _volumes("m") == [7]
+    gmsh.model.setCurrent("m")
+    gmsh.model.remove()
+    gmsh.model.setCurrent("m")          # what is left is that of the part
+    _box(g, 3, x=5)
+    assert gmsh.model.getCurrent() == "g" and _volumes() == [1, 3]
+    assert _volumes("m") == [2]
+    with Part("other"):
+        pass
+    assert gmsh.model.list() == ["", "g"]
+    g.end()
+
+
+def test_a_raw_model_with_the_name_of_the_outer_session_is_named():
+    """The model of the session is out of reach: an error or a warning,
+    never the user's model in its place."""
+    g = _open("m")
+    _box(g, 1)
+    part = Part("p").begin()
+    _raw_model("m", 7)
+    gmsh.model.setCurrent("p")
+    with pytest.raises(_session_mod.SessionModelError, match="'m'.*raw.*'p'"):
+        _box(g, 3)
+    with pytest.warns(_session_mod.SessionModelWarning,
+                      match="'m' cannot be made current again: a newer model"):
+        part.end()
+    assert _volumes("m") == [7]
     g.end()
 
 

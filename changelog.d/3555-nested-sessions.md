@@ -7,7 +7,8 @@ added with `g.parts.add` was there twice.
 - **Run a model again if it made a `Part`, or a section of `apeGmsh.sections`, inside an open `apeGmsh` session.** Parts
   made before the session was opened were right.
 - When a session ends, the model that was current when it began is current again, also after an error, and the model of
-  the ended session is removed. `SessionModelWarning` says when the earlier model no longer exists.
+  the ended session is removed. `SessionModelWarning` says when the earlier model no longer exists. This holds in any
+  order of ends, and for sessions with the same name (sessions without a `model_name` in one script have the same name).
 - With two sessions open, a call such as `g1.model.geometry.add_box(...)` works on the model of `g1`, and `g1.end()`
   writes the model of `g1`. If that is not possible (two open sessions with the same name, or a model removed with raw
   Gmsh), `SessionModelError` names both sessions.
@@ -18,6 +19,8 @@ added with `g.parts.add` was there twice.
 - A composite kept in a variable (`geo = g.model.geometry`) works again after an inner session has ended. While the inner
   one is current, most changes through it raise `SessionModelError`; reads through it, `g.mesh.field`, `g.parts.add` and
   `part.edit` do not, and work on the model of the inner session. Write the call from the session.
+- `g.mesh.options` sets options of Gmsh itself: they hold for every open session, also when a session that has ended sets
+  them.
 - `FEMData.from_msh(path)` loaded the file into the model of the open session. It now reads it into a model of its own.
   **Did you call it inside an open session? Run that model again.** `g.loader.from_msh` loads into the session as before.
 - `Results.demo()` closes its session. Gmsh stayed open, and the next session got its options (#3542).
