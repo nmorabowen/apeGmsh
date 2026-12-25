@@ -68,15 +68,22 @@ class Became:
     def __contains__(self, shape: DimTag) -> bool:
         return shape in self.old or shape in self.joints
 
-    def of(self, shapes: Iterable[DimTag]) -> list[DimTag]:
-        """What *shapes*, all those of one name, are now, each once."""
-        name = set(shapes)
-        out: set[DimTag] = set()
+    def of(self, shapes: Iterable[DimTag],
+           name: Iterable[DimTag] = ()) -> list[DimTag]:
+        """What *shapes* are now, each once.
+
+        They have to be all those of one name, because it depends on them which
+        side of a joint the name has.  For a part of them, give all as *name*.
+        """
+        shapes = set(shapes)
+        name = shapes.union(name)
         taken: dict[DimTag, bool] = {}
-        for e in sorted(name, reverse=True):
-            if e in self.joints:
+        for e in sorted(name & self.joints.keys(), reverse=True):
+            taken[e] = self.joints[e].takes_cut(name, taken)
+        out: set[DimTag] = set()
+        for e in shapes:
+            if e in taken:
                 joint = self.joints[e]
-                taken[e] = joint.takes_cut(name, taken)
                 out |= joint.cut if taken[e] else joint.rest
             else:
                 out |= self.old.get(e, {e})

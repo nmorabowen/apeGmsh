@@ -115,6 +115,8 @@ def _check(g, who, box, *, apart=False):
     group cannot always tell, but it has one of the two."""
     top = sum(c > 0 for c in box[3:])
     body = [(top, t) for t in g.parts.get(who).entities[top]]
+    # Its nodes are those of the shapes that it is made of.
+    assert set(g.parts._made_of(g.parts.get(who))) == set(body)
     of_body = _closure(body)
     for dim in range(top, -1, -1):
         held = _held(g, who, dim)
@@ -251,7 +253,8 @@ def _state(g):
              for d in range(4) for n in g.labels.get_all(dim=d)})
 
 
-@pytest.mark.parametrize("seed", range(60))
+# The last four are of a longer run, and each found a fault of its own.
+@pytest.mark.parametrize("seed", (*range(60), 383, 821, 1530, 1695))
 def test_one_of_several_joined_shapes_is_changed(g, seed):
     """Boxes, plates and bars on a grid, so that they touch, overlap and lie in
     each other.  A call can refuse, and then it changes nothing."""

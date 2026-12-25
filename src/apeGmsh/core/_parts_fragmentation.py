@@ -243,6 +243,7 @@ class _PartsFragmentationMixin:
         """Give every part what a fragment made of its shapes."""
         model = _Entities()
         for inst in self._instances.values():
+            held = [(d, t) for d, ts in inst.entities.items() for t in ts]
             shapes: dict[Any, _Shape] = {}
             for s in inst._shapes:
                 now = [s]
@@ -252,7 +253,7 @@ class _PartsFragmentationMixin:
                     kept = s.entity in became.kept and model.has(s)
                     now = [s] * kept + [
                         _Shape(e, model.form(e), left=s.left)
-                        for e in became.of([s.entity])]
+                        for e in became.of([s.entity], held)]
                 for n in now:
                     first = shapes.setdefault(
                         (n.entity, bool(n.lost or n.replaced_by)), n)
@@ -260,7 +261,6 @@ class _PartsFragmentationMixin:
             if inst._shapes and not shapes:
                 inst._emptied_by = by
             inst._shapes = list(shapes.values())
-            held = [(d, t) for d, ts in inst.entities.items() for t in ts]
             if any(e in became for e in held):
                 new = [e for e in became.of(held) if e in model]
                 for d in inst.entities:

@@ -24,7 +24,7 @@ fewer faces. Now the name has all of the shape that it was given, each piece onc
   joined to it. The old one does not stay beside the pieces.
 - **`g.model.boolean.fragment` can now stop with an error**: when a shape in the
   call lies in or on a body that is not in the call, and the other shapes would
-  divide that body too. Before, the two came apart and shared no nodes. The
+  divide that body too. Before, the two could come apart and share no nodes. The
   message names the body, and nothing was changed. Put the body in the call as
   well, or use `g.model.geometry.slice`, which divides only its targets.
 - The number of faces, edges and points can differ from before in a model with
