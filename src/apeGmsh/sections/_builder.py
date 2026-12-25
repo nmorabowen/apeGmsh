@@ -111,7 +111,8 @@ class SectionsBuilder(_HasLogging):
         ``slice()`` ends with a sweep of the whole model.  It deletes the
         plates and lines that are not in ``_metadata`` and have no label or
         group: the pieces of ``g.parts.fragment_all()``, raw gmsh shapes
-        (#3552).  In here they are in ``_metadata``.
+        (#3552).  In here they are in ``_metadata``.  They leave it after,
+        also a curve that has the number of a curve loop of the section.
         """
         meta = self._parent.model._metadata
         gmsh.model.occ.synchronize()
