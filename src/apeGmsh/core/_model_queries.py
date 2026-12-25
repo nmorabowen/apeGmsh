@@ -9,9 +9,7 @@ import pandas as pd
 from ._helpers import _INT, DimTag, Tag, TagsLike, _is_dimtag_tuple
 from .Labels import (
     bind_held_labels,
-    pg_preserved,
     cleanup_label_pgs,
-    reconcile_label_pgs,
 )
 from ._parts_fragmentation import parts_told
 # selection-unification v2 P3-R / §6.3 M-CORRECTION (REVISED): only
@@ -59,10 +57,9 @@ def merge_duplicates(
     inputs = occ.getEntities(top)
     if len(inputs) < 2:     # gmsh fragments nothing below two entities
         return inputs, inputs, [[dt] for dt in inputs]
-    with parts_told(session, inputs,
-                    "g.model.queries.remove_duplicates()") as told:
-        result, images = occ.fragment(inputs, [])
-        told.result_map = images
+    from ._shape_map import fragment
+    result, images, _ = fragment(
+        session, inputs, [], "g.model.queries.remove_duplicates()")
     return inputs, result, images
 
 
@@ -223,9 +220,6 @@ class _Queries:
         for dt in stale_dts:
             del self._model._metadata[dt]
 
-        # Reconcile label PGs: walk them all and drop dead entity tags.
-        reconcile_label_pgs()
-
         after = {d: len(gmsh.model.getEntities(d)) for d in range(4)}
         removed = {d: before[d] - after[d] for d in range(4) if before[d] != after[d]}
         tol_str = f"tolerance={tolerance}" if tolerance is not None else ""
@@ -332,17 +326,11 @@ class _Queries:
             self._model._log("make_conformal(): no entities found, nothing to do")
             return self
 
-        with pg_preserved() as pg, \
-             _temporary_tolerance(tolerance, keys=("Geometry.ToleranceBoolean",)), \
-             parts_told(self._model._parent, all_dimtags,
-                        "g.model.queries.make_conformal()") as told:
-            _, result_map = gmsh.model.occ.fragment(
-                all_dimtags, [], removeObject=True, removeTool=True,
-            )
-            if sync:
-                gmsh.model.occ.synchronize()
-            pg.set_result(all_dimtags, result_map)
-            told.result_map = result_map
+        from ._shape_map import fragment
+        with _temporary_tolerance(
+                tolerance, keys=("Geometry.ToleranceBoolean",)):
+            fragment(self._model._parent, all_dimtags, [],
+                     "g.model.queries.make_conformal()", sync=sync)
 
         # Rebuild metadata from scratch — fragment renumbers entities.
         # Only kind/normal/point metadata is preserved; labels live
