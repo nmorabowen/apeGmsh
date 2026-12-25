@@ -31,8 +31,8 @@ class WarnGeomCoincidentFace(UserWarning):
     existing face of an operand within OCC's positional tolerance.
 
     OCC's :func:`fragment` consumes such a tool but typically leaves a
-    free-floating surface at the coincident location.  The post-op
-    sweep (:func:`sweep_dangling`) catches the orphan, but the warning
+    free-floating surface at the coincident location.  The clean-up of
+    the cut (:func:`sweep_cut`) removes it, but the warning
     fires first so users who built the geometry on purpose can
     refactor to avoid the coincidence entirely.
 
@@ -102,4 +102,13 @@ class WarnGeomOneSidedCut(UserWarning):
 
     Subclass of :class:`UserWarning` so it can be silenced with
     ``warnings.simplefilter('ignore', WarnGeomOneSidedCut)``.
+    """
+
+
+class WarnGeomSliceMissed(WarnGeomOneSidedCut):
+    """Advisory: the plane of a :meth:`_Geometry.slice` meets none of its
+    targets, so it cuts none of them.
+
+    Almost always a sign that ``offset=`` or ``point=`` is wrong.  There
+    is no warning when the plane cuts or touches at least one target.
     """

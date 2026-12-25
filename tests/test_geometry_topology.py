@@ -2,10 +2,11 @@
 ``g.model.geometry.find_orphans`` / ``.remove_orphans`` /
 ``.validate_pre_mesh`` surface.
 
-The sweep is the single source of truth that ``slice``,
-``cut_by_surface``, ``cut_by_plane``, and ``boolean.fragment``
-all use to reap orphan dim<=2 geometry — these tests pin its
-contract independently of the call sites.
+The sweep is what ``remove_orphans`` and ``boolean.fragment`` use to
+reap orphan dim<=2 geometry — these tests pin its contract
+independently of the call sites.  ``slice``, ``cut_by_surface`` and
+``cut_by_plane`` clean up only after their own tool: see
+``test_cut_keeps_the_model.py``.
 """
 from __future__ import annotations
 

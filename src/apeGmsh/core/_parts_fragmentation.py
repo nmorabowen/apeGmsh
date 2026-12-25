@@ -4,7 +4,7 @@ from __future__ import annotations
 import itertools
 import warnings
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Iterable, Iterator, Sequence
 
 import gmsh
@@ -109,6 +109,8 @@ class _Shape:
     replaced_by: str = ""
     #: a point in it, for the fuse that comes
     point: list[float] | None = None
+    #: it is only what a removal left of a shape that is gone
+    left: bool = False
 
 
 @dataclass(eq=False)
@@ -116,6 +118,8 @@ class _Told:
     """What an operation did: see :func:`parts_told`."""
     result_map: Sequence[Sequence[DimTag]] | None = None
     result: Sequence[DimTag] = ()
+    #: what became of entities that bound an input or lie in one, if known
+    sides: dict[DimTag, list[DimTag]] = field(default_factory=dict)
 
 
 @contextmanager
@@ -157,7 +161,8 @@ def parts_told(session: Any, inputs: Iterable[DimTag], by: str,
         told.result_map = [[e] for e in given]
     if told.result_map is not None:
         parts._remap_from_result(
-            given, told.result_map, result=told.result, by=by, op=op)
+            [*given, *told.sides], [*told.result_map, *told.sides.values()],
+            result=told.result, by=by, op=op)
 
 
 def _read_sides(entities: list[DimTag],
@@ -294,7 +299,8 @@ class _PartsFragmentationMixin:
                 elif s.entity in table:
                     # an operation can keep its inputs
                     kept = [s.entity] if model.has(s) else []
-                    became = [_Shape(e, model.form(e))
+                    became = [_Shape(e, model.form(e),
+                                     left=s.left or op == "remove")
                               for e in kept + table[s.entity]]
                 elif (op != "remove" and s.entity[0] < top
                         and not model.has(s)):
@@ -305,8 +311,10 @@ class _PartsFragmentationMixin:
                         s.replaced_by = by
                 for new_shape in became:
                     known = new_shape.lost or new_shape.replaced_by
-                    shapes.setdefault(
+                    first = shapes.setdefault(
                         (new_shape.entity, bool(known)), new_shape)
+                    # drawn too: a slab on a solid that was removed
+                    first.left = first.left and new_shape.left
             if op == "remove":
                 # what is left of a solid can bound another one of the part
                 now = [s for s in shapes.values()
@@ -385,7 +393,7 @@ class _PartsFragmentationMixin:
 
     def _reap_consumed_metadata(self, input_ents: list[DimTag]) -> None:
         """Pop ``model._metadata`` entries for fragment inputs OCC
-        consumed.
+        consumed, and for the edges and points that went with them.
 
         The Model-side booleans (``_bool_op``) pop consumed inputs the
         same way; without this a later closed-world
@@ -399,10 +407,11 @@ class _PartsFragmentationMixin:
         surviving = {
             (int(d), int(t)) for d, t in gmsh.model.getEntities()
         }
-        for d, t in input_ents:
-            key = (int(d), int(t))
-            if key not in surviving:
-                meta.pop(key, None)
+        given = {(int(d), int(t)) for d, t in input_ents}
+        top = max((d for d, _ in given), default=0)
+        for key in list(meta):
+            if key not in surviving and (key in given or key[0] < top):
+                del meta[key]
 
     def fragment_all(self, *, dim: int | None = None) -> list[int]:
         """Fragment all entities so interfaces become conformal.
