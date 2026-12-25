@@ -382,7 +382,7 @@ with ops.pattern.Plain(series=ts) as p:         # also UniformExcitation   # ver
     p.from_model("dead")                         # import resolved g.loads case (nodal + element loads + non-zero sp)
     p.load(pg="Tip", forces=(0.0, 0.0, -5e4))   # + ad-hoc bridge-authored nodal load
     p.beam_uniform(pg="Beams", wy=-12e3)        # full-span uniform local-y beam load
-    p.beam_uniform(pg="Girders", wy=(-8e3, -16e3), span=(0.2, 0.8))  # partial/trapezoidal (fork WP-098)
+    p.beam_uniform(pg="Girders", wy=(-8e3, -16e3), span=(0.2, 0.8))  # partial/trapezoidal (fork WP-098), on EACH element
     p.surface_load(pg="Slab")                   # trigger LadrunoMembrane tributary load distribution
     p.self_weight(pg="Cols", wz=-9.81)          # element self-weight multiplier
     p.sp(pg="LoadingPin", dof=3, value=0.01)    # prescribed displacement
@@ -394,7 +394,12 @@ case (nodal loads → `load`, element loads from `g.loads.line(..., target_form=
 `eleLoad` with automatic global-to-local beam triad projection via the beam's `geomTransf`,
 and prescribed disp → `sp`; homogeneous fixes are
 never imported — use `ops.fix`). `g.loads.line(..., target_form="element", span=(aL, bL), magnitude=(q_a, q_b))`
-authors partial-span and linearly varying trapezoidal frame loads directly on the geometry.
+authors partial-span and linearly varying trapezoidal frame loads directly on the geometry, measured
+along the **line** (one curve, first point to last), so the result does not depend on the mesh. Lines of
+one target that touch raise until `along="each"` (every line on its own) or `along="chain"` (lines that
+touch are one line, e.g. a girder cut by `fragment_all()`) says how to measure them.
+**`p.beam_uniform(span=, wy=(a, b))` is per element**, as in OpenSees: on a girder with several elements
+the span and the ramp start again in each one. Use `g.loads.line` for a load along such a girder.
 A case matching **zero** importable
 records anywhere in the broker raises `BridgeError` at emit (typo, a
 hold-only case, or a pre-2.26.1 `model.h5` that flattened displacement

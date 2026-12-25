@@ -838,7 +838,9 @@ with g.loads.case("dead"):            # context manager groups defs
 point.force(target, force, *, pg=None, label=None, tag=None, name=None)
 point.moment(target, moment, *, ...)
 point.force_closest(xyz, force, *, within=None, tol=None, ...)   point.moment_closest(xyz, moment, ...)
-line(target, *, magnitude=None, direction=(0,0,-1), q_xyz=None, span=(0.0,1.0), reduction=, target_form=, ...)   # target_form="element" accepts span=(aL, bL) & (q_a, q_b)
+line(target, *, magnitude=None, direction=(0,0,-1), q_xyz=None, span=(0.0,1.0), along=None, reduction=, target_form=, ...)
+    # target_form="element" accepts span=(aL, bL) & (q_a, q_b), both measured along the line (one curve), not per mesh element.
+    # lines of the target that touch raise until along="each" | "chain" (one open path, one direction)
 surface.pressure(target, magnitude, *, reduction=, target_form=, ...)   # scalar × face normal
 surface.traction(target, vector, *, reduction=, target_form=, ...)      # free global vector / area
 surface.shear(target, vector, *, reduction=, name=None)                 # strict in-plane (tangent); nodal-only
@@ -962,6 +964,7 @@ with ops.pattern.Plain(series=ts) as p:             # or UniformExcitation
     p.from_model("dead")                            # import a g.loads.case into the deck (nodal + element loads + non-zero sp)
     p.load(*, pg=None, node=None, forces)           # + ad-hoc bridge-authored nodal load
     p.beam_uniform(*, pg=None, label=None, ele=None, wy=0.0, wz=None, wx=0.0, span=None, aL=0.0, bL=1.0)
+                                                    #   span / (a, b) are PER ELEMENT; along a girder with several elements use g.loads.line
     p.surface_load(*, pg=None, label=None, ele=None)
     p.self_weight(*, pg=None, label=None, ele=None, wx=0.0, wy=0.0, wz=None)
     p.sp(*, pg=None, node=None, dof, value)
