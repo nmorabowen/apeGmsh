@@ -362,12 +362,15 @@ def test_named_add_cost_tracks_raw_gmsh(g):
                 gmsh.model.setPhysicalName(1, t, f"R{j}")
             t_raw = time.perf_counter() - t0
 
+            # Names unique to the pair: the session's provenance store
+            # outlives the model and skips a name it already holds, so a
+            # reused name would be declared for the first time only once.
             t0 = time.perf_counter()
             for j, ln in enumerate(ours):
-                g.physical.add_curve([ln], name=f"FR_{j}")
+                g.physical.add_curve([ln], name=f"FR_{i}_{j}")
             t_ours = time.perf_counter() - t0
 
-            assert g.physical.get_tag(1, f"FR_{n - 1}") is not None
+            assert g.physical.get_tag(1, f"FR_{i}_{n - 1}") is not None
         return t_ours, t_raw
 
     _assert_median_cost(time_pair, factor=3.0, slack=0.5)
