@@ -242,17 +242,21 @@ def _line_of(curve: int, edges: list[tuple], what: str) -> _Line:
     Neither their order nor their orientation has to be that of the curve.
     """
     nodes = {n: p for e in edges for n, p in ((e[2], e[4]), (e[3], e[5]))}
-    path = _path([(e[2], e[3]) for e in edges])
+    ends = [(e[2], e[3]) for e in edges]
+    path = _path(ends)
     if path is None:
         # crack() and a mesh from a file can give each element its own nodes
         points = list(nodes.values())
         place = dict(zip(nodes, _places(points, _tolerance(points))))
-        path = _path([(place[e[2]], place[e[3]]) for e in edges])
+        ends = [(place[m], place[n]) for m, n in ends]
+        path = _path(ends)
     if path is None:
         raise ValueError(
             f"{what}: the mesh elements of curve {curve} are not one path, so "
             f"a partial span or a ramp cannot be measured along it.")
-    path = _from_first_point(curve, path, edges, what)
+    (i, fwd), (j, fwd_j) = path[0], path[-1]
+    closed = ends[i][0 if fwd else 1] == ends[j][1 if fwd_j else 0]
+    path = _from_first_point(curve, path, closed, edges, what)
     (i, fwd), (j, fwd_j) = path[0], path[-1]
     return _Line(
         curve,
@@ -262,7 +266,8 @@ def _line_of(curve: int, edges: list[tuple], what: str) -> _Line:
 
 
 def _from_first_point(
-    curve: int, path: list[tuple[int, bool]], edges: list[tuple], what: str,
+    curve: int, path: list[tuple[int, bool]], closed: bool,
+    edges: list[tuple], what: str,
 ) -> list[tuple[int, bool]]:
     """*path* from the first point of *curve* to its last one.
 
@@ -272,40 +277,35 @@ def _from_first_point(
     """
     import gmsh
 
-    def begin(step: tuple[int, bool]) -> np.ndarray:
-        return edges[step[0]][4 if step[1] else 5]
-
-    def end(step: tuple[int, bool]) -> np.ndarray:
-        return edges[step[0]][5 if step[1] else 4]
-
-    ends = [np.array(gmsh.model.getValue(0, t, []))
+    begins = [edges[i][4 if forward else 5] for i, forward in path]
+    end = edges[path[-1][0]][5 if path[-1][1] else 4]
+    tips = [np.array(gmsh.model.getValue(0, t, []))
             for _, t in gmsh.model.getBoundary(
                 [(1, curve)], combined=False, oriented=False)]
-    tol = 1e3 * _tolerance([begin(step) for step in path] + [end(path[-1])])
+    near = 1e3 * _tolerance([*begins, end])
 
-    def near(p: np.ndarray, q: np.ndarray) -> bool:
-        return float(np.linalg.norm(p - q)) <= tol
-
-    if not near(begin(path[0]), end(path[-1])) or len(path) == 1:
-        if len(ends) == 2:
-            for way in (path, _reversed(path)):
-                if near(begin(way[0]), ends[0]) and near(
-                        end(way[-1]), ends[1]):
-                    return way
-    else:
-        first = min(range(len(path)), key=lambda i: float(
-            np.linalg.norm(begin(path[i]) - ends[0]))) if ends else -1
-        if first < 0 or not near(begin(path[first]), ends[0]):
+    if closed:
+        off = [float(np.linalg.norm(p - tips[0])) for p in begins] \
+            if tips else [np.inf]
+        if min(off) > near:
             raise ValueError(
                 f"{what}: curve {curve} is closed and the model does not say "
                 f"where it begins, so a partial span or a ramp cannot be "
                 f"measured along it. Split it into open curves.")
+        first = off.index(min(off))
         path = path[first:] + path[:first]
         if not gmsh.model.getType(1, curve).startswith("Discrete"):
-            after, before = (float(gmsh.model.getParametrization(
-                1, curve, p)[0]) for p in (end(path[0]), begin(path[-1])))
+            after, before = (
+                float(gmsh.model.getParametrization(1, curve, p)[0])
+                for p in (begins[(first + 1) % len(path)], begins[first - 1]))
             if after != before:
                 return path if after < before else _reversed(path)
+    elif len(tips) == 2:
+        as_is, turned = (
+            float(max(np.linalg.norm(begins[0] - p), np.linalg.norm(end - q)))
+            for p, q in (tips, tips[::-1]))
+        if min(as_is, turned) <= near:
+            return path if as_is < turned else _reversed(path)
     forward = {step[1] for step in path}
     if len(forward) > 1:
         raise ValueError(
@@ -372,7 +372,8 @@ def _chains(lines: list[_Line], along: str | None, what: str) -> list[list[_Line
         follows[before] = after
     chains = []
     left = dict.fromkeys(range(len(lines)))
-    for k in [k for k in left if k not in set(follows.values())]:
+    later = set(follows.values())
+    for k in [k for k in left if k not in later]:
         chain = []
         at: int | None = k
         while at is not None:
