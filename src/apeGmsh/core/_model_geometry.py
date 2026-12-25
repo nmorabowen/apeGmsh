@@ -7,8 +7,8 @@ import numpy as np
 from numpy import ndarray
 
 from ._geometry_topology import (
-    carried_along, only_a_tool, others, own_entities, sweep_cut,
-    sweep_dangling, what_became_of)
+    carried_along, follow, only_a_tool, others, own_entities, sweep_cut,
+    sweep_dangling)
 from ._helpers import DimTag, EntityRef, Tag
 from .Labels import pg_preserved
 from ._parts_fragmentation import parts_told
@@ -2193,8 +2193,10 @@ class _Geometry:
             )
             # Always sync before PG remap — remap needs topology visible.
             gmsh.model.occ.synchronize()
-            sides = what_became_of(
-                carried, result_map[len(obj_dt):-1], rest)
+            for dt in [*(obj_dt if remove_original else ()), *own]:
+                self._model._metadata.pop(dt, None)
+            sides = follow(self._model, carried,
+                           result_map[len(obj_dt):-1], rest)
             result_map = [*result_map[:len(obj_dt)], result_map[-1]]
             pg.set_result([*obj_dt, *tool_dt, *sides],
                           [*result_map, *sides.values()])
@@ -2204,13 +2206,6 @@ class _Geometry:
             int(t) for (d, t) in out_dimtags if d == 3
         ]
 
-        if remove_original:
-            for t in solid_tags:
-                self._model._metadata.pop((3, int(t)), None)
-
-        for dt in own:
-            self._model._metadata.pop(dt, None)
-
         # Register metadata for new fragments. Label= is only passed
         # when the user explicitly provided one; inherited labels are
         # already handled by the snapshot-remap above.
@@ -2219,7 +2214,8 @@ class _Geometry:
 
         if keep_surface:
             surviving_surfaces = [
-                int(t) for (d, t) in result_map[-1] if d == 2
+                int(t) for (d, t) in out_dimtags
+                if d == 2 and (d, t) in result_map[-1]
             ]
             for t in surviving_surfaces:
                 if (2, t) not in self._model._metadata:
@@ -2617,13 +2613,19 @@ class _Geometry:
 
     @staticmethod
     def _meets_axis_plane(
-        targets: list[DimTag], axis: Literal['x', 'y', 'z'], coord: float,
+        targets: list[DimTag], plane_tag: int, axis: Literal['x', 'y', 'z'],
+        coord: float,
     ) -> bool:
-        """Whether the plane ``axis = coord`` cuts or touches a target."""
+        """Whether the surface *plane_tag*, in the plane ``axis = coord``,
+        cuts or touches a target."""
         i = _AXIS_IDX[axis]
+        occ = gmsh.model.occ
         for d, t in targets:
-            box = gmsh.model.occ.getBoundingBox(int(d), int(t))
-            if box[i] - 1e-6 <= coord <= box[i + 3] + 1e-6:
+            # The box that OCC gives for a bent shape can be too large.
+            box = occ.getBoundingBox(int(d), int(t))
+            if (box[i] - 1e-6 <= coord <= box[i + 3] + 1e-6
+                    and occ.getDistance(2, plane_tag, int(d), int(t))[0]
+                    <= 1e-6):
                 return True
         return False
 
@@ -2671,8 +2673,10 @@ class _Geometry:
                 removeObject=True, removeTool=True,
             )
             gmsh.model.occ.synchronize()
-            sides = what_became_of(
-                carried, result_map[len(obj_dt):-1], rest)
+            for dt in [*obj_dt, *own]:
+                self._model._metadata.pop(dt, None)
+            sides = follow(self._model, carried,
+                           result_map[len(obj_dt):-1], rest)
             result_map = [*result_map[:len(obj_dt)], result_map[-1]]
             pg.set_result([*obj_dt, *tool_dt, *sides],
                           [*result_map, *sides.values()])
@@ -2690,8 +2694,6 @@ class _Geometry:
                     seen.add(dt)
                     new_dimtags.append(dt)
 
-        for d, t in [*obj_dt, *own]:
-            self._model._metadata.pop((d, t), None)
         for d, t in new_dimtags:
             self._model._register(d, t, label, 'slice_fragment')
 
@@ -2724,8 +2726,9 @@ class _Geometry:
         entity that is not a target stays as it is.  If the plane is
         coincident with an existing face, :class:`WarnGeomCoincidentFace`
         fires first as an advisory; the plane is removed regardless.
-        If the plane meets none of the targets, nothing is cut and
-        :class:`WarnGeomSliceMissed` says so.
+        If the plane meets none of the targets, it cuts nothing and
+        :class:`WarnGeomSliceMissed` says so; targets that overlap are
+        still cut by each other.
 
         The plane location is given **either** as ``offset`` (signed
         distance from the global origin along the axis) **or** as
@@ -2826,7 +2829,7 @@ class _Geometry:
         # Read the plane geometry *before* the fragment consumes it.
         normal, plane_point = self._resolve_plane_normal(plane_tag, None)
         missed = not self._meets_axis_plane(
-            obj_dimtags, axis, plane_point[_AXIS_IDX[axis]])
+            obj_dimtags, plane_tag, axis, plane_point[_AXIS_IDX[axis]])
 
         new_dimtags = self._fragment_targets(
             obj_dimtags, plane_tag,
@@ -2839,8 +2842,8 @@ class _Geometry:
             from ._geometry_errors import WarnGeomSliceMissed
             warnings.warn(
                 f"slice: the plane {axis} = {float(plane_point[_AXIS_IDX[axis]])} "
-                f"meets none of the {len(obj_dimtags)} target(s), so nothing "
-                f"was cut. Check offset= or point=.",
+                f"meets none of the {len(obj_dimtags)} target(s) and cuts "
+                f"none of them. Check offset= or point=.",
                 WarnGeomSliceMissed,
                 stacklevel=2,
             )

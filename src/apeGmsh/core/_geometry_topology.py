@@ -21,13 +21,15 @@ are the user-facing surface; the bool / cut ops call this internally.
 """
 from __future__ import annotations
 
+import warnings
 from typing import TYPE_CHECKING, Iterable, Sequence
 
 import gmsh
 
 from .Labels import (
     _physical_groups_entities, bind_held_labels, cleanup_label_pgs)
-from ._parts_fragmentation import _Entities, _Form, parts_told
+from ._parts_fragmentation import (
+    PartShapeChangedWarning, _Entities, _Form, parts_told)
 
 if TYPE_CHECKING:
     from .Model import Model
@@ -56,7 +58,7 @@ def _gather_keep_set(model: "Model") -> set[DimTag]:
     is done explicitly dim-by-dim with ``recursive=False``.
     """
     keep: set[DimTag] = set()
-    of_parts = _part_shapes(model)
+    of_parts = _part_shapes(model, find=True)
 
     # Seed: every volume + every user-intentional non-volume.
     seed_by_dim: dict[int, list[int]] = {0: [], 1: [], 2: [], 3: []}
@@ -91,14 +93,29 @@ def _gather_keep_set(model: "Model") -> set[DimTag]:
     return keep
 
 
-def _part_shapes(model: "Model") -> set[DimTag]:
+def _part_shapes(model: "Model", *, find: bool = False) -> set[DimTag]:
     """The shapes that the parts of ``g.parts`` are made of, without what
-    ``g.model.queries.remove()`` left of a shape that it deleted."""
+    ``g.model.queries.remove()`` left of a shape that it deleted.
+
+    A part that ``gmsh.model.occ`` changed does not know its shapes.  With
+    *find* it has all that is in the box it had, as in ``_made_of()``.
+    """
     parts = getattr(model._parent, "parts", None)
     if parts is None:
         return set()
-    return {s.entity for inst in parts._instances.values()
-            for s in inst._shapes if not (s.lost or s.replaced_by or s.left)}
+    out: set[DimTag] = set()
+    for inst in parts._instances.values():
+        out |= {s.entity for s in inst._shapes
+                if not (s.lost or s.replaced_by or s.left)}
+        if find:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", PartShapeChangedWarning)
+                try:
+                    made_of = parts._made_of(inst)
+                except ValueError:      # not known, or nothing is left
+                    continue
+            out |= set(made_of) - {s.entity for s in inst._shapes if s.left}
+    return out
 
 
 def _user_intentional(
@@ -196,7 +213,7 @@ def _sweep(
     """:func:`sweep_dangling`, without telling the parts."""
     from ._model_boolean import _boundary_closure
 
-    of_parts = _part_shapes(model)
+    of_parts = _part_shapes(model, find=True)
     keep_dimtags = _gather_keep_set(model)
 
     removed: dict[int, list[int]] = {d: [] for d in range(max_dim + 1)}
@@ -336,11 +353,12 @@ def carried_along(
     return out
 
 
-def what_became_of(
-    carried: dict[DimTag, _Form],
+def follow(
+    model: "Model", carried: dict[DimTag, _Form],
     result_map: Sequence[Sequence[DimTag]], rest: set[DimTag],
 ) -> dict[DimTag, list[DimTag]]:
-    """The pieces of each entity of :func:`carried_along`.
+    """The pieces of each entity of :func:`carried_along`, which take its
+    ``_metadata``.
 
     *result_map* is what Gmsh gives for them, and *rest* what :func:`others`
     gave before the cut.  The map is right for an entity that was cut.  One
@@ -367,6 +385,12 @@ def what_became_of(
             if n not in rest and (f := forms.form(n)) and form.same(f):
                 out[e] = [n]
                 break
+    # A curve loop has a tag of its own, which can be that of a curve too.
+    known = {e: model._metadata.pop(e) for e in out if e in model._metadata
+             and model._metadata[e].get('kind') != 'curve_loop'}
+    for e, entry in known.items():
+        for n in out[e]:
+            model._metadata[n] = dict(entry)
     return out
 
 

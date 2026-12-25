@@ -107,7 +107,7 @@ class WarnGeomOneSidedCut(UserWarning):
 
 class WarnGeomSliceMissed(WarnGeomOneSidedCut):
     """Advisory: the plane of a :meth:`_Geometry.slice` meets none of its
-    targets, so nothing was cut.
+    targets, so it cuts none of them.
 
     Almost always a sign that ``offset=`` or ``point=`` is wrong.  There
     is no warning when the plane cuts or touches at least one target.

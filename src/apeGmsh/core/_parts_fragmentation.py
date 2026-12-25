@@ -393,7 +393,7 @@ class _PartsFragmentationMixin:
 
     def _reap_consumed_metadata(self, input_ents: list[DimTag]) -> None:
         """Pop ``model._metadata`` entries for fragment inputs OCC
-        consumed.
+        consumed, and for the edges and points that went with them.
 
         The Model-side booleans (``_bool_op``) pop consumed inputs the
         same way; without this a later closed-world
@@ -407,10 +407,11 @@ class _PartsFragmentationMixin:
         surviving = {
             (int(d), int(t)) for d, t in gmsh.model.getEntities()
         }
-        for d, t in input_ents:
-            key = (int(d), int(t))
-            if key not in surviving:
-                meta.pop(key, None)
+        given = {(int(d), int(t)) for d, t in input_ents}
+        top = max((d for d, _ in given), default=0)
+        for key in list(meta):
+            if key not in surviving and (key in given or key[0] < top):
+                del meta[key]
 
     def fragment_all(self, *, dim: int | None = None) -> list[int]:
         """Fragment all entities so interfaces become conformal.
