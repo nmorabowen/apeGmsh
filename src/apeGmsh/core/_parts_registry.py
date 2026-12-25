@@ -1128,15 +1128,6 @@ class PartsRegistry(_PartsFragmentationMixin):
                 line_pg_defaults[key] = str(overrides[override_key])
 
         # ── Build the DRM-box Part in its own session ────────────────
-        # ``Part.begin()`` calls ``gmsh.model.add(part.name)``, which
-        # makes the Part's model the current gmsh model.  The Part's
-        # ``end()`` decrements the gmsh refcount but does NOT switch
-        # the current model back, so without an explicit
-        # ``setCurrent`` here ``self.add(drm)`` would importShapes into
-        # the Part's model (doubling the volume count in the live
-        # session).  Snapshot the assembly's model name first and
-        # restore it after the Part's ``with`` block exits.
-        assembly_model_name = self._parent.name
         drm = DRMBox(
             x_inner=x_inner, x_layer=x_layer, x_outer=x_outer,
             y_inner=y_inner, y_layer=y_layer, y_outer=y_outer,
@@ -1145,7 +1136,6 @@ class PartsRegistry(_PartsFragmentationMixin):
         )
         with drm:
             drm.build()
-        gmsh.model.setCurrent(assembly_model_name)
         # ``drm`` now has an auto-persisted STEP tempfile.
 
         theta = math.radians(float(rotation_z_deg))

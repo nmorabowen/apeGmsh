@@ -90,104 +90,77 @@ _GMSH_RUNTIME_LOCK = threading.RLock()
 # ----------------------------------------------------------------------
 # one gmsh model per open session
 # ----------------------------------------------------------------------
-# Every gmsh call works on the *current* model, and gmsh knows a model by
-# its name only.  ``begin()`` makes the session's own model current,
-# ``end()`` removes it and makes the one before it current again, and
-# ``_use_own_model`` switches when another open session's model is
-# current.  Models may share a name: ``setCurrent`` then takes the
-# newest, so of the models with one name only the last added can be
-# reached.  A session that ends while a newer model has its name cannot
-# remove its own; that waits in ``_ENDED_MODELS`` until the newer is gone
-# or no session is open.  Raw gmsh that removes the current model goes to
-# one by its place in the list, which can be an older one that no name
-# reaches: where a name was there before (``nth > 1``), the name of the
-# current model does not tell which one it is.
+# Every gmsh call works on the *current* model, and gmsh finds a model by
+# its name only; of the models with one name it reaches the last added.  So
+# ``begin()`` gives each session a model with a name of its own and makes it
+# current, ``end()`` removes it and makes the one before it current again,
+# and ``_use_own_model`` switches when the model of another session is
+# current.  Only a model that the user adds with raw gmsh can have the name
+# of a session's model: it hides that model until the user removes it.
 
 
 class _OpenModel:
     """The gmsh model that a session added."""
 
-    __slots__ = ("name", "nth", "session", "before")
+    __slots__ = ("name", "session", "before")
 
     def __init__(
         self, name: str, session: str, before: "tuple[str, int] | None",
     ) -> None:
+        #: The name in gmsh: the session's, with a number if it was taken.
         self.name = name
-        #: The models with this name, this one included, when it was added.
-        self.nth = gmsh.model.list().count(name)
         #: The session, as messages name it.
         self.session = session
-        #: Name and ``nth`` of the model that was current when the session
-        #: began; ``None`` when the session started gmsh, so there was none.
+        #: Name of the model that was current when the session began, and how
+        #: many had that name; ``None`` when the session started gmsh.
         self.before = before
 
-    @property
-    def key(self) -> "tuple[str, int]":
-        """What ``before`` of a later session holds."""
-        return self.name, self.nth
-
-    def exists(self) -> bool:
-        """False when raw gmsh removed the model, also if one that is older
-        has its name."""
-        return gmsh.model.list().count(self.name) >= self.nth
-
-    def is_newest(self) -> bool:
-        """``setCurrent(name)`` takes this model, and no other one that has
-        its name."""
-        return gmsh.model.list().count(self.name) == self.nth
-
-    def rule_out_older(self) -> None:
-        """The current model has the name of this one, and this one is the
-        newest: make sure that it is not an older one that is current."""
-        if self.nth > 1:
-            gmsh.model.setCurrent(self.name)
+    def is_reachable(self) -> bool:
+        """False when raw gmsh removed the model, or added one with its
+        name."""
+        return gmsh.model.list().count(self.name) == 1
 
 
 #: Open sessions' models, in the order the sessions began.
 _OPEN_MODELS: list[_OpenModel] = []
 
-#: Models of ended sessions that are still in gmsh, because a newer model
-#: has their name.
-_ENDED_MODELS: list[_OpenModel] = []
+#: The empty model of ``_leave_current_model``.
+_NO_SESSION = "no open session"
 
-#: Name of the current model when neither the user nor a session chose it:
-#: a session ended and gmsh could reach no model of an open one.
-_STRAY_MODEL: "str | None" = None
+#: Names of models that no open session has and that the user did not
+#: choose, though gmsh can be there: ``_NO_SESSION``, and the model of an
+#: ended session that ``end()`` could not remove, because a raw one with its
+#: name hides it.  Gmsh can go there when the user removes the raw one.
+_STRAY_MODELS: set[str] = set()
+
+
+def _free_name(name: str) -> str:
+    """*name*, or ``name (2)``, ``name (3)``, ... when a model in gmsh or an
+    open session has it, also if raw gmsh removed the model of that session."""
+    taken = {*gmsh.model.list(), *(m.name for m in _OPEN_MODELS)}
+    free, n = name, 1
+    while free in taken:
+        n += 1
+        free = f"{name} ({n})"
+    return free
 
 
 def _leave_current_model() -> None:
     """Go to the open session begun last that gmsh can reach.
 
-    If there is none, go to the empty model that gmsh starts with, and note
-    it: a call of a session must not take it for a choice of the user.  With
-    no session open gmsh is the user's, and stays where it is.
+    If there is none, go to an empty model, where no call of a session is
+    allowed.  With no session open gmsh is the user's, and stays where it is.
     """
-    global _STRAY_MODEL
-    _STRAY_MODEL = None
-    if not _OPEN_MODELS:
-        return
     for m in reversed(_OPEN_MODELS):
-        if m.is_newest():
+        if m.is_reachable():
             gmsh.model.setCurrent(m.name)
             return
-    if "" in gmsh.model.list():
-        gmsh.model.setCurrent("")
-    _STRAY_MODEL = gmsh.model.getCurrent()
-
-
-def _remove_ended_models() -> None:
-    """Remove the models of ended sessions that gmsh can reach now.
-
-    The newest first: under one name each removal lets gmsh reach the next.
-    A newer model of the user stops it.
-    """
-    for m in sorted(_ENDED_MODELS, key=lambda m: m.nth, reverse=True):
-        if m.is_newest():
-            gmsh.model.setCurrent(m.name)
-            gmsh.model.remove()
-            _ENDED_MODELS.remove(m)
-        elif not m.exists():
-            _ENDED_MODELS.remove(m)
+    if _OPEN_MODELS:
+        if _NO_SESSION in gmsh.model.list():
+            gmsh.model.setCurrent(_NO_SESSION)
+        else:
+            gmsh.model.add(_NO_SESSION)
+        _STRAY_MODELS.add(_NO_SESSION)
 
 
 class SessionModelError(RuntimeError):
@@ -269,7 +242,7 @@ def _gmsh_acquire() -> None:
 def _gmsh_init_locked() -> None:
     """The refcount + ``gmsh.initialize`` half of :func:`_gmsh_acquire`,
     with the runtime lock already held."""
-    global _GMSH_INIT_COUNT, _GMSH_IS_USERS, _STRAY_MODEL
+    global _GMSH_INIT_COUNT, _GMSH_IS_USERS
     with _GMSH_INIT_LOCK:
         if not gmsh.isInitialized():
             # gmsh runtime is down.  Either this is the first acquire, or
@@ -283,8 +256,7 @@ def _gmsh_init_locked() -> None:
             _GMSH_INIT_COUNT = 0
             _GMSH_IS_USERS = False
             _OPEN_MODELS.clear()
-            _ENDED_MODELS.clear()
-            _STRAY_MODEL = None
+            _STRAY_MODELS.clear()
             # ``gmsh.initialize`` installs a SIGINT handler when
             # ``interruptible`` is set, and ``signal.signal`` only works
             # on the main thread — so off the main thread (e.g. the ADR
@@ -314,7 +286,7 @@ def _gmsh_release() -> None:
     session-lifecycle bug — **without** touching the runtime lock,
     since this thread never took it.
     """
-    global _GMSH_INIT_COUNT, _GMSH_IS_USERS, _STRAY_MODEL
+    global _GMSH_INIT_COUNT, _GMSH_IS_USERS
     with _GMSH_INIT_LOCK:
         if _GMSH_INIT_COUNT <= 0:
             raise RuntimeError(
@@ -325,10 +297,8 @@ def _gmsh_release() -> None:
             if gmsh.isInitialized() and not _GMSH_IS_USERS:
                 gmsh.finalize()
             _GMSH_IS_USERS = False
-            # From here on gmsh is the user's: what has the name of such a
-            # model later can be a model of the user.
-            _ENDED_MODELS.clear()
-            _STRAY_MODEL = None
+            # From here on gmsh is the user's, with all that is in it.
+            _STRAY_MODELS.clear()
     try:
         _GMSH_RUNTIME_LOCK.release()
     except RuntimeError as exc:      # owner-bound: wrong thread released
@@ -386,7 +356,7 @@ class _CompositeSlot(property):
         if session._ended:
             if self._name not in _HELD_AFTER_END:
                 session._check_model(f"g.{self._name}")
-        elif _OPEN_MODELS and not (session._is_alone() or session._is_current()):
+        elif not session._is_on_own_model():
             session._use_own_model()
         try:
             return session.__dict__[self._name]
@@ -470,17 +440,17 @@ class _SessionBase:
     # ------------------------------------------------------------------
 
     def _add_model(self) -> None:
-        """Add the session's gmsh model, which makes it current."""
-        global _STRAY_MODEL
+        """Add the session's gmsh model, which makes it current.
+
+        Its name is that of the session, with a number if that is taken.
+        """
         before = None
         if _GMSH_INIT_COUNT > 1 or _GMSH_IS_USERS:
             current = gmsh.model.getCurrent()
             before = current, gmsh.model.list().count(current)
-            if _STRAY_MODEL == current and _OPEN_MODELS:
-                before = _OPEN_MODELS[-1].key
-        gmsh.model.add(self.name)
-        _STRAY_MODEL = None
-        self._gmsh_model = _OpenModel(self.name, self._said(), before)
+        name = _free_name(self.name)
+        gmsh.model.add(name)
+        self._gmsh_model = _OpenModel(name, self._said(), before)
         self._ended = False
         _OPEN_MODELS.append(self._gmsh_model)
 
@@ -488,77 +458,60 @@ class _SessionBase:
         """The session, as messages name it."""
         return f"{type(self).__name__} session {self.name!r}"
 
-    def _is_alone(self) -> bool:
-        """There is no other session's model: no gmsh call is needed."""
-        own = self._gmsh_model
-        return (len(_OPEN_MODELS) == 1 and _OPEN_MODELS[0] is own
-                and own.nth == 1 and not _ENDED_MODELS
-                and _STRAY_MODEL is None)
+    def _is_on_own_model(self) -> bool:
+        """The usual cases: there is no other session's model, so no gmsh
+        call is needed; or the current model is that of this session.
 
-    def _is_current(self) -> bool:
-        """The usual case, told by one gmsh call: the session begun last
-        is the current one."""
+        Also true for a raw model with the name of the session's, which the
+        user made current.
+        """
         own = self._gmsh_model
-        try:
-            if (own is not _OPEN_MODELS[-1] or _STRAY_MODEL is not None
-                    or gmsh.model.getCurrent() != own.name):
-                return False
-            if own.nth == 1 and not _ENDED_MODELS:
-                return True
-            if not own.is_newest():
-                return False
-            own.rule_out_older()
+        if own is None or (_OPEN_MODELS == [own] and not _STRAY_MODELS):
             return True
+        try:
+            return own in _OPEN_MODELS and gmsh.model.getCurrent() == own.name
         except Exception:       # gmsh was finalized by a raw call
             return False
 
-    def _other_current_model(self) -> "_OpenModel | None":
-        """The other session's model that is current, if one is.
+    def _foreign_model(self) -> str | None:
+        """What gmsh works on, when this session must not work on it.
 
-        ``None`` for a model that the user made with raw gmsh: it stays
-        current, as the user set it.
+        ``None`` for a model that the user made with raw gmsh, while gmsh can
+        reach that of the session: it stays current, as the user set it.
         """
-        own = self._gmsh_model
-        if own is None or not gmsh.isInitialized():
+        if self._is_on_own_model() or not gmsh.isInitialized():
             return None
-        current = gmsh.model.getCurrent()
-        if current == _STRAY_MODEL:
-            return _OpenModel(current, f"no session ({current!r})", None)
-        holder = next(
-            (m for m in (*_OPEN_MODELS, *_ENDED_MODELS)
-             if m.name == current and m.is_newest()), None)
-        if holder is own:
-            own.rule_out_older()
+        own, current = self._gmsh_model, gmsh.model.getCurrent()
+        if gmsh.model.list().count(current) == 1:
+            for m in _OPEN_MODELS:
+                if m.name == current:
+                    return m.session
+            if current == _NO_SESSION:
+                return _NO_SESSION
+            if current in _STRAY_MODELS:
+                return f"a session that has ended ({current!r})"
+        if own in _OPEN_MODELS and own.is_reachable():
             return None
-        return holder
-
-    def _model_error(self, call: str) -> str | None:
-        """Why *call* must not run now, or ``None`` when it can: Gmsh works
-        on the session's model, or on one that the user made current, or no
-        session is open."""
-        if self._ended and _OPEN_MODELS:
-            return (f"{call} needs an active session, but {self._said()} has "
-                    f"ended and its Gmsh model no longer exists. Call it "
-                    f"before the session ends.")
-        if self._is_current():
-            return None
-        other = self._other_current_model()
-        if other is None:
-            return None
-        return (f"{call} was called on {self._said()} while Gmsh works on the "
-                f"model of {other.session}. Write the call from the session, "
-                f"as in g.model.geometry.add_box(...), which selects its "
-                f"model; do not keep a part of the session, such as "
-                f"g.model.geometry, in a variable while another session is "
-                f"open.")
+        return f"raw Gmsh ({current!r})"
 
     def _check_model(self, call: str) -> None:
         """Raise :class:`SessionModelError` when *call* must not run now."""
-        if self._is_alone():
-            return
-        error = self._model_error(call)
-        if error is None:
-            return
+        if self._ended:
+            if not _OPEN_MODELS:
+                return
+            error = (f"{call} needs an active session, but {self._said()} has "
+                     f"ended and its Gmsh model no longer exists. Call it "
+                     f"before the session ends.")
+        else:
+            foreign = self._foreign_model()
+            if foreign is None:
+                return
+            error = (f"{call} was called on {self._said()} while Gmsh works "
+                     f"on the model of {foreign}. Write the call from the "
+                     f"session, as in g.model.geometry.add_box(...), which "
+                     f"selects its model; do not keep a part of the session, "
+                     f"such as g.model.geometry, in a variable while another "
+                     f"session is open.")
         if call.startswith("g.model.<geometry>"):
             # ``Model._register`` asks after the shape was made.
             error += (" The shape that the call made is in the model that is "
@@ -571,51 +524,30 @@ class _SessionBase:
         Raises :class:`SessionModelError` when gmsh cannot give the
         session's model back.
         """
-        global _STRAY_MODEL
-        own, other = self._gmsh_model, self._other_current_model()
-        if own is None or other is None:
+        own, foreign = self._gmsh_model, self._foreign_model()
+        if foreign is None:
             return
-        if own not in _OPEN_MODELS or not own.exists():
+        if own not in _OPEN_MODELS or own.name not in gmsh.model.list():
             raise SessionModelError(
                 f"{own.session} cannot be used: its Gmsh model was removed "
-                f"with raw Gmsh, and the current model is that of "
-                f"{other.session}."
+                f"with raw Gmsh, and the current model is that of {foreign}."
             )
-        if not own.is_newest():
-            _remove_ended_models()
-            if other in _OPEN_MODELS:
-                gmsh.model.setCurrent(other.name)
-            else:
-                _leave_current_model()
-        if not own.is_newest():
-            twin = next(
-                (m for m in _OPEN_MODELS[_OPEN_MODELS.index(own) + 1:]
-                 if m.name == own.name), None)
-            if twin is None:
-                raise SessionModelError(
-                    f"{own.session} cannot be used now: a model made with raw "
-                    f"Gmsh after it has the same name, and Gmsh finds a model "
-                    f"by its name. The current model is that of "
-                    f"{other.session}. Remove the raw model first, or give it "
-                    f"its own name."
-                )
+        if not own.is_reachable():
             raise SessionModelError(
-                f"{own.session} cannot be used now: {twin.session} began "
-                f"after it with the same name and is still open, and Gmsh "
-                f"finds a model by its name. End that session first, or "
-                f"give each session its own name."
+                f"{own.session} cannot be used now: a model made with raw "
+                f"Gmsh after it has the name of its model, {own.name!r}, and "
+                f"Gmsh finds a model by its name. The current model is that "
+                f"of {foreign}. Remove the raw model first, or give it its "
+                f"own name."
             )
         gmsh.model.setCurrent(own.name)
-        _STRAY_MODEL = None
 
     def _drop_model(self) -> None:
         """Remove the session's gmsh model; make the one before it current.
 
         A session that ends while a later one is still open gives gmsh
-        back to that one.  If a newer model has the name of this one, gmsh
-        cannot reach this one: it is removed when the newer is gone.
+        back to that one.
         """
-        global _STRAY_MODEL
         own, self._gmsh_model = self._gmsh_model, None
         self._ended = own is not None
         if own is None or own not in _OPEN_MODELS or not gmsh.isInitialized():
@@ -627,23 +559,29 @@ class _SessionBase:
         # session begun last before it.  What this one goes back to can be
         # a model of the user: only when no such session is open.
         for older, m in enumerate(later, start=i - 1):
-            if m.before == own.key:
-                m.before = _OPEN_MODELS[older].key if older >= 0 else own.before
+            if m.before == (own.name, 1):
+                m.before = (
+                    (_OPEN_MODELS[older].name, 1) if older >= 0 else own.before)
         if _GMSH_INIT_COUNT == 1 and not _GMSH_IS_USERS:
             return      # the release finalizes gmsh next
-        _ENDED_MODELS.append(own)
-        _remove_ended_models()
-        back = later[-1].key if later else own.before
+        for name in (own.name, *(() if _OPEN_MODELS else (_NO_SESSION,))):
+            found = gmsh.model.list().count(name)
+            if found == 1:
+                gmsh.model.setCurrent(name)
+                gmsh.model.remove()
+                _STRAY_MODELS.discard(name)
+            elif found:         # a raw model hides it
+                _STRAY_MODELS.add(name)
+        back = (later[-1].name, 1) if later else own.before
         if back is None:
             return
-        name, nth = back
+        name, count = back
         found = gmsh.model.list().count(name)
-        if found == nth:
+        if found == count:
             gmsh.model.setCurrent(name)
-            _STRAY_MODEL = None
             return
         _leave_current_model()
-        why = ("it was removed or renamed with raw Gmsh" if found < nth else
+        why = ("it was removed or renamed with raw Gmsh" if found < count else
                "a newer model has its name, and Gmsh finds a model by its name")
         warnings.warn(
             f"{own.session} ended, but the Gmsh model {name!r} cannot be "
