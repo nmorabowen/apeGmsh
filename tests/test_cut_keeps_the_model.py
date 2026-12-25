@@ -298,6 +298,48 @@ def test_a_fragment_with_clean_up_keeps_the_parts(g, tmp_path):
     assert (2, raw) not in gmsh.model.getEntities(2)
 
 
+@pytest.mark.parametrize("what", ("solid", "plate", "line"))
+def test_what_remove_left_of_a_part_is_an_orphan(g, what):
+    """The sides of a shape that was deleted; what was drawn is not."""
+    dim = {"solid": 3, "plate": 2, "line": 1}[what]
+    with g.parts.part("gone"):
+        _raw(dim, {3: PEDESTAL, 2: OTHERS["roof"][1],
+                   1: OTHERS["brace"][1]}[dim])
+        gmsh.model.occ.synchronize()
+    with g.parts.part("roof"):
+        _draw(g, 2, (9, 9, 0, 10, 10, 0))
+        _draw(g, 1, (9, 9, 5, 10, 9, 5))
+    g.parts.fragment_all()
+    roof = sorted(g.parts._made_of(g.parts.get("roof")))
+    g.model.queries.remove(g.parts._made_of(g.parts.get("gone")))
+    assert g.parts._made_of(g.parts.get("gone"))
+    g.model.geometry.remove_orphans()
+    assert sorted(_free()) == roof
+    assert sorted(g.parts._made_of(g.parts.get("roof"))) == roof
+
+
+@pytest.mark.parametrize("order", (("solid", "slab"), ("slab", "solid")))
+@pytest.mark.parametrize("parts", (1, 2))
+def test_a_slab_on_a_solid_that_was_removed_is_not_an_orphan(
+        g, order, parts):
+    """The part of it on the solid is a side of the solid too."""
+    draw = {"solid": lambda: _draw(g, 3, PEDESTAL),
+            "slab": lambda: _draw(g, *OTHERS["slab"])}
+    if parts == 1:
+        with g.parts.part("both"):
+            for name in order:
+                draw[name]()
+    else:
+        for name in order:
+            with g.parts.part(name):
+                draw[name]()
+    g.parts.fragment_all()
+    g.model.queries.remove(_pedestal(), dim=3)
+    g.model.geometry.remove_orphans()
+    _assert_all_there(["slab"])
+    assert _size(gmsh.model.getEntities(2)) == pytest.approx((16, 2, 2, 1.5))
+
+
 # --- load_step(dedupe=True) -----------------------------------------------
 
 @pytest.mark.parametrize("tolerance", (None, 1e-5))

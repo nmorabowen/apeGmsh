@@ -531,3 +531,170 @@ class TestSlicePointAndDim:
         assert len(above) == 1 and len(below) == 1
         for tag in (*above, *below):
             assert "half" in g.labels.labels_for_entity(2, tag)
+
+
+# =====================================================================
+# The default plane covers the model, wherever it stands (#3552)
+# =====================================================================
+
+CORNERS = [(0, 0, 0), (0, 2, 0), (0, 100, 0), (0, 0, 5), (50, 50, 50),
+           (500, 0, 0), (500000, 9900000, 2800)]
+SIZES = [(1, 1, 1), (20, .5, .5)]
+
+
+def _piece(dim, at, size):
+    """A box, a plate or a line of *size* with a corner at *at*."""
+    occ = gmsh.model.occ
+    if dim == 3:
+        tag = occ.addBox(*at, *size)
+    elif dim == 2:
+        tag = occ.addRectangle(*at, *size[:2])
+    else:
+        tag = occ.addLine(occ.addPoint(*at),
+                          occ.addPoint(*np.add(at, size)))
+    occ.synchronize()
+    return tag
+
+
+def _halves(dim, at, size, axis):
+    """Whether what the model has is the shape in two equal pieces."""
+    pieces = gmsh.model.getEntities(dim)
+    mass = [gmsh.model.occ.getMass(*e) for e in pieces]
+    centres = sorted(gmsh.model.occ.getCenterOfMass(*e)["xyz".index(axis)]
+                     for e in pieces)
+    i = "xyz".index(axis)
+    return (len(pieces) == 2 and mass == pytest.approx([mass[0]] * 2)
+            and centres == pytest.approx(
+                [at[i] + size[i] / 4, at[i] + 3 * size[i] / 4]))
+
+
+@pytest.mark.parametrize("size", SIZES)
+@pytest.mark.parametrize("at", CORNERS)
+class TestTheDefaultPlaneCoversTheModel:
+
+    @pytest.mark.parametrize("by", ("offset", "point"))
+    @pytest.mark.parametrize("dim, axis", [
+        (3, "x"), (3, "y"), (3, "z"), (2, "x"), (2, "y"),
+        (1, "x"), (1, "y"), (1, "z")])
+    def test_slice(self, g, at, size, axis, dim, by):
+        tag = _piece(dim, at, size)
+        middle = [float(x) for x in np.add(at, np.divide(size, 2))]
+        where = ({"point": middle} if by == "point"
+                 else {"offset": middle["xyz".index(axis)]})
+        assert len(g.model.geometry.slice([tag], axis=axis, dim=dim, **where)
+                   ) == 2
+        assert _halves(dim, at, size, axis)
+        assert len(gmsh.model.getEntities(0)) == {3: 12, 2: 6, 1: 3}[dim]
+
+    @pytest.mark.parametrize("axis", "xyz")
+    def test_cut_by_plane(self, g, at, size, axis):
+        geo = g.model.geometry
+        box = _piece(3, at, size)
+        i = "xyz".index(axis)
+        plane = geo.add_axis_cutting_plane(axis, offset=at[i] + size[i] / 2)
+        above, below = geo.cut_by_plane(
+            box, plane, label_above="up", label_below="down")
+        assert _halves(3, at, size, axis)
+        for tags, label, middle in ((above, "up", .75), (below, "down", .25)):
+            assert g.labels.entities(label, dim=3) == tags
+            assert len(tags) == 1
+            assert gmsh.model.occ.getCenterOfMass(3, tags[0])[i] == (
+                pytest.approx(at[i] + middle * size[i]))
+
+
+@pytest.mark.parametrize("angle", (-80, 15, 45, 90))
+@pytest.mark.parametrize("size", SIZES)
+@pytest.mark.parametrize("at", CORNERS)
+def test_a_tilted_plane_covers_the_model(g, at, size, angle):
+    """It goes through the middle of the box: two halves of one volume."""
+    geo = g.model.geometry
+    box = _piece(3, at, size)
+    middle = np.add(at, np.divide(size, 2))
+    normal = np.array([np.sin(np.radians(angle)), 0, np.cos(np.radians(angle))])
+    # the origin is 1000 m from the box, in the plane
+    plane = geo.add_axis_cutting_plane(
+        "z", origin=middle + 1000 * np.cross(normal, (0, 1, 0)),
+        rotation=angle, rotation_about="y")
+    (above,), (below,) = geo.cut_by_plane(box, plane, keep_plane=False)
+    volume = np.prod(size) / 2
+    for tag, side in ((above, 1), (below, -1)):
+        assert gmsh.model.occ.getMass(3, tag) == pytest.approx(volume, 1e-4)
+        assert side * np.dot(np.subtract(
+            gmsh.model.occ.getCenterOfMass(3, tag), middle), normal) > 0
+
+
+@pytest.mark.parametrize("target", (None, "far"))
+def test_two_boxes_far_apart(g, target):
+    geo = g.model.geometry
+    geo.add_box(0, 0, 0, 1, 1, 1, label="near")
+    geo.add_box(0, 9900000, 2800, 1, 1, 1, label="far")
+    geo.slice(target, axis="x", offset=.5)
+    assert len(g.labels.entities("far", dim=3)) == 2
+    assert len(g.labels.entities("near", dim=3)) == (1 if target else 2)
+
+
+def test_the_plane_and_what_is_recorded_of_it(g):
+    """The point and the normal that the user gave, and a square on them."""
+    geo = g.model.geometry
+    geo.add_box(100, 200, 300, 2, 2, 2)
+    tag = geo.add_cutting_plane((0, 0, 301), (0, 0, 2))
+    assert g.model._metadata[2, tag]["point"] == (0, 0, 301)
+    assert g.model._metadata[2, tag]["normal"] == (0, 0, 1)
+    half = np.sqrt(12)
+    assert gmsh.model.getBoundingBox(2, tag) == pytest.approx(
+        (101 - half, 201 - half, 301, 101 + half, 201 + half, 301), abs=1e-5)
+
+
+def test_a_plane_with_a_size_stays_where_it_was_asked(g):
+    geo = g.model.geometry
+    geo.add_box(100, 200, 300, 2, 2, 2)
+    tag = geo.add_cutting_plane((0, 0, 301), (0, 0, 1), size=4)
+    assert gmsh.model.getBoundingBox(2, tag) == pytest.approx(
+        (-2, -2, 301, 2, 2, 301), abs=1e-5)
+
+
+# =====================================================================
+# A slice that cuts nothing
+# =====================================================================
+
+def _missed(run):
+    """What *run* gives, and its warnings about a plane that misses."""
+    import warnings
+    from apeGmsh.core._geometry_errors import (
+        WarnGeomOneSidedCut, WarnGeomSliceMissed)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        out = run()
+    assert all(w.filename == __file__ for w in caught
+               if issubclass(w.category, WarnGeomSliceMissed))
+    return out, [w.category.__name__ for w in caught
+                 if issubclass(w.category, WarnGeomOneSidedCut)]
+
+
+@pytest.mark.parametrize("classify", (False, True))
+@pytest.mark.parametrize("dim", (3, 2, 1))
+def test_a_slice_beside_its_targets_warns(g, dim, classify):
+    geo = g.model.geometry
+    tag = _piece(dim, (5, 5, 5), (1, 1, 1))
+    _piece(3, (0, 0, 0), (1, 1, 1))         # the plane cuts it: no target
+    out, warned = _missed(lambda: geo.slice(
+        [tag], axis="x", offset=.5, dim=dim, classify=classify))
+    assert warned == ["WarnGeomSliceMissed"]
+    assert out == (([tag], []) if classify else [tag])
+
+
+def test_a_slice_that_misses_overlapping_targets_warns(g):
+    """They are cut by each other, and not by the plane."""
+    _piece(3, (0, 0, 0), (2, 2, 2))
+    _piece(3, (1, 1, 1), (2, 2, 2))
+    out, warned = _missed(lambda: g.model.geometry.slice(axis="x", offset=9))
+    assert warned == ["WarnGeomSliceMissed"]
+
+
+@pytest.mark.parametrize("at", (.5, 1, 5.5))
+def test_a_slice_that_meets_one_target_does_not_warn(g, at):
+    """At 1 the plane is on a face, and has a warning of its own."""
+    _piece(3, (0, 0, 0), (1, 1, 1))
+    _piece(3, (5, 5, 5), (1, 1, 1))
+    assert _missed(lambda: g.model.geometry.slice(axis="x", offset=at)
+                   )[1] == []

@@ -2873,7 +2873,8 @@ class _Geometry:
         :meth:`_Boolean.fragment` with ``cleanup_free=True``) would
         reap: dim<=2 entities that bound no registered volume and are
         not user-intentional (not in ``model._metadata``, no label or
-        physical group, not a shape of a part).
+        physical group, not a shape of a part).  What
+        ``g.model.queries.remove()`` leaves of a part is an orphan.
 
         Returns
         -------

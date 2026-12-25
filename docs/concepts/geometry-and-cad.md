@@ -104,7 +104,9 @@ same as everywhere else — bake a name in before you move on.
 An opening is an ordinary OCC volume (or a dim-2 face) used as the *tool* of
 `g.model.boolean.cut` — A minus B. That is a different operation from
 `g.model.geometry.cut_by_surface` / `cut_by_plane`, which *split* a body and
-keep both pieces. A split changes only the bodies you give it; every other
+keep both pieces. `g.model.geometry.slice` does it in one call; its plane covers
+the whole model, wherever it stands, and it warns if the plane meets none of its
+targets. A split changes only the bodies you give it; every other
 solid, plate and line of the model stays as it is. A plate that shares a face or
 an edge with the body is not split with it, and the two meshes no longer match
 there: call `g.parts.fragment_all()` after the last split.
