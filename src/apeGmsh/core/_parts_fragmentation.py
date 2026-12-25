@@ -454,7 +454,9 @@ class _PartsFragmentationMixin:
     def fragment_all(self, *, dim: int | None = None) -> list[int]:
         """Fragment all entities so interfaces become conformal.
 
-        Updates each Instance.entities in-place with post-fragment tags.
+        Updates each Instance.entities in-place with post-fragment tags,
+        also those of the faces, edges and points that bound its shapes.
+        Physical groups and labels follow their shapes in the same way.
 
         When the registry holds entities at multiple dimensions (e.g. a
         3D solid foundation plus a 2D shell wall sitting on its top

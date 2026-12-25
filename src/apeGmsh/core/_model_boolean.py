@@ -562,6 +562,15 @@ class _Boolean:
             column segments of ``fragment(slabs, columns, dim=2)``) are
             not listed; query them with ``gmsh.model.getEntities(1)``
             or through their labels.
+
+        Raises
+        ------
+        ValueError
+            If a shape in the call lies in, or bounds, a body that is not in
+            the call and that the other shapes would divide too.  The two
+            would come apart.  Nothing is changed.  Put that body in the call
+            as well, or use ``g.model.geometry.slice()``, which divides only
+            its targets.
         """
         result = self._bool_op(
             'fragment', objects, tools, dim,

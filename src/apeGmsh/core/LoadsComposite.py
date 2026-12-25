@@ -1229,8 +1229,8 @@ class LoadsComposite(_DeclarationsMixin):
         import gmsh
         mesh = self._target_mesh or TargetMesh()
         what = f"Target {target!r}"
-        # Not the other dimensions: a part keeps the tags of points that
-        # fragment_all() replaced.
+        # Not the other dimensions: a part can keep the tags of points that a
+        # cut, a fuse or a move replaced.
         own = [(d, t) for d, t in dts if d == dim]
         try:
             entities = mesh.entities(own, what, dim)
@@ -1239,9 +1239,9 @@ class LoadsComposite(_DeclarationsMixin):
                     or self._part_of(target) is None:
                 raise
             raise ValueError(
-                f"{error} The part still names it. A boolean, a second "
-                f"partition() or unpartition() can take away what a part "
-                f"holds. Give the load a physical group or a label made "
+                f"{error} The part still names it. A cut, a fuse, a move, a "
+                f"second partition() or unpartition() can take away what a "
+                f"part holds. Give the load a physical group or a label made "
                 f"after that.") from None
         part = self._part_of(target) \
             if gmsh.model.getNumberOfPartitions() else None
@@ -1254,14 +1254,14 @@ class LoadsComposite(_DeclarationsMixin):
                 raise ValueError(
                     f"{what}: {noun} {strange} come from partition(), and the "
                     f"part does not seem to have been registered with them. "
-                    f"A boolean can replace a curve or a face, for example "
-                    f"fragment_all(dim=3), and partition() can then give its "
+                    f"A cut, a fuse or a move can replace a curve or a face, "
+                    f"and partition() can then give its "
                     f"tag to an entity somewhere else. So can a second "
                     f"partition(), or a change of the mesh, after the part "
                     f"was registered. Give the load a physical group or a "
-                    f"label made after the boolean, for example from the "
-                    f"boundary of the part's volumes. One made before the "
-                    f"boolean can lack the same curve or face.")
+                    f"label made after that, for example from the "
+                    f"boundary of the part's volumes. One made before "
+                    f"can lack the same curve or face.")
             entities = mesh.entities(
                 [e for e in kept if e[0] == dim], what, dim)
         blocks = [

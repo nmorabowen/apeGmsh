@@ -94,6 +94,11 @@ ops.run()
   traction) and leave element `pressure=` unset. Reach for element
   `pressure=` only when you genuinely want OpenSees' per-element edge
   pressure behaviour.
+- **When to name the face.** Before or after `g.parts.fragment_all()`,
+  `slice()` and the other operations that divide or join shapes: the name keeps
+  the whole face. After `g.model.boolean.cut`, `intersect` or `fuse`, and after a
+  move of a shape that shares faces with another: a name from before can lack a
+  part of the face, and the load is then too small.
 - **Higher-order faces want `reduction="consistent"`.** Tributary
   (default) splits `p·A` equally to corner nodes — exact for tri3/quad4.
   For tri6/quad8/quad9, pass `reduction="consistent"` so the curved

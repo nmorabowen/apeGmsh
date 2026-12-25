@@ -154,17 +154,35 @@ visible in the viewer and, importantly, a warning source at fragment time.
 
 The three boolean operations live in `_PartsFragmentationMixin` — the one
 sanctioned mixin in the codebase, justified because fragment/fuse is a
-closed three-method surface that shares every registry field. Each wraps
-its OCC call in `pg_preserved()`, the snapshot-then-remap context that keeps
-labels and physical groups alive through OCC's renumbering; what this
-section adds is the *registry-side* remap that runs inside the same block.
+closed three-method surface that shares every registry field.
 
-OCC booleans return a `result_map`: for each input dimtag, the list of
-output dimtags that replaced it. `_remap_from_result` turns that into a
+Everything that fragments, here and in `g.model`, goes through one function,
+`fragment()` in `_shape_map.py`. OCC returns a `result_map`: for each input
+dimtag, the list of output dimtags that replaced it. It says nothing of the
+faces, edges and points that bound the inputs, which get new tags too. So
+`fragment()` passes these to OCC as well, before the shapes that they bound.
+The map then has every entity, and parts, physical groups and labels take what
+it says. Nothing is looked for by its size or place. Four things follow:
+
+- With no part, group or label in the model the call is the plain OCC one.
+- Gmsh's `synchronize()` reads only tags that it does not have. An entity that
+  kept its tag and got other sides is removed from the Gmsh model and read
+  again. Only those are, because it loses the mesh settings put on it.
+- If one of two joined shapes is cut alone, their joint can be two things after
+  it: the pieces on the shape that was cut, and the whole on the other one. A
+  name gets one of them, never both: the one on the shape that it names too, or
+  that it has most of the sides of.
+- `g.model.boolean.fragment` refuses, before it changes anything, if a tool would
+  also divide a body that is not in the call but holds or touches one that is.
+  `slice()` and the cuts by a surface divide only their targets.
+
+`fuse_group` still wraps its OCC call in `pg_preserved()`, the
+snapshot-then-remap context, as `cut`, `intersect` and `fuse` of
+`g.model.boolean` do. `_remap_from_result` turns the `result_map` into a
 per-dim `old_tag → [new_tags]` table — matching inputs only to outputs at
 the *same* dimension, so a surface entry can't absorb a new volume — and
 flattens every instance's `entities[dim]` through it in place. One old tag
-can expand to several new tags when the fragment split it; tags no instance
+can expand to several new tags when the operation split it; tags no instance
 owns are ignored. Fuse has a wrinkle: OCC often returns empty result maps
 for fused inputs even though a merged entity exists, so with
 `absorbed_into_result=True` an input with an empty map remaps to the
@@ -174,13 +192,13 @@ surviving same-dim result entities rather than being silently emptied.
 a 3D solid joins the same OCC call as the volume, so it becomes conformal
 instead of being dropped) and warns — with a dedicated
 `UnregisteredPartEntityWarning` — about entities no instance tracks: they
-participate in the boolean but cannot be remapped, so the user sees the
+participate in the boolean but no instance follows them, so the user sees the
 drift coming instead of discovering it later. `fragment_pair` is the local
 variant: only the two named instances' entities enter the OCC call, mixed
-dimensions included, and their records are remapped through the same
-machinery. `fuse_group` removes the input instances from the registry
-entirely and registers one new instance over the fused result (named after
-the first input unless overridden) — the one operation where instances die.
+dimensions included, and their records follow through the same function.
+`fuse_group` removes the input instances from the registry entirely and
+registers one new instance over the fused result (named after the first input
+unless overridden) — the one operation where instances die.
 Both fragment variants also reap stale per-entity metadata for inputs OCC
 consumed, so a later pre-mesh validation doesn't trip over keys that no
 longer exist.
@@ -203,10 +221,12 @@ The shapes are recorded at registration, those that are in the model then: a
 section that is placed with `translate=`, `rotate=`, `anchor=` or `align=` still
 lists the points and curves that the move replaced. Gmsh gives freed tags to other
 entities, so a tag that still exists proves nothing. That is why every
-operation that replaces, deletes or moves shapes runs in `parts_told()`,
-which gives the registry the OCC result map: the booleans, `slice()`, the
-cuts, `remove_duplicates()`, `make_conformal()`, `remove()` and the moves. A
-new operation of that kind must do the same. `parts_told()` corrects what OCC
+operation that replaces, deletes or moves shapes tells the registry what became
+of them. Those that fragment do it in `fragment()`: `g.model.boolean.fragment`,
+`slice()`, the cuts by a surface, `remove_duplicates()` and `make_conformal()`.
+The others run in `parts_told()`, which gives the registry the OCC result map:
+`cut`, `intersect` and `fuse`, `remove()` and the moves. A new operation of that
+kind must do one or the other. `parts_told()` corrects what OCC
 leaves out: a fuse of solids has an empty map, and the map of a cut or an
 intersection can name the tag of an input that is gone.
 
@@ -216,9 +236,10 @@ its tag no longer has these, the instance falls back to the nodes in the box it
 had and warns (`PartShapeChangedWarning`). The registry does not look for the
 shape anywhere else.
 
-The map covers only the entities that were given to the operation, not those
-that bound them. An instance that is a face or an edge of a solid is therefore
-lost when a boolean of that solid replaces it, and raises when it is used.
+In `parts_told()` the map covers only the entities that were given to the
+operation, not those that bound them. An instance that is a face or an edge of a
+solid is therefore lost when a cut, an intersection or a fuse of that solid
+replaces it, and raises when it is used.
 
 `FEMData.from_gmsh` snapshots the node map into
 the broker, which is why `fem.nodes.select(target="col_A")` still works after

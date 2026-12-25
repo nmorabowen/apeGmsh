@@ -285,18 +285,10 @@ class _Queries:
 
         Warnings
         --------
-        ``make_conformal()`` **renumbers OCC entities**. Any
-        :class:`Part` instances already constructed against the pre-fragment
-        model hold stale entity-tag dicts in their ``Instance.entities``
-        attribute, and a best-effort remap runs only for parts registered
-        on the session at call time. For correctness:
-
-        * **Preferred:** call ``make_conformal()`` *before* constructing
-          ``Part`` / ``Assembly`` instances.
-        * **Otherwise:** rebuild any ``Part`` instances after fragmenting.
-
-        Same caveat for hand-stored ``(dim, tag)`` references in user code —
-        fragment refreshes tags, so cached lookups will dangle.
+        ``make_conformal()`` **renumbers OCC entities**, so a tag that your
+        code stored before it can be gone or be another entity.  The parts of
+        ``g.parts``, the labels and the physical groups follow their shapes:
+        use their names instead of tags.
 
         Example
         -------
@@ -334,7 +326,7 @@ class _Queries:
 
         # Rebuild metadata from scratch — fragment renumbers entities.
         # Only kind/normal/point metadata is preserved; labels live
-        # in g.labels (Gmsh PGs) and are remapped by remap_physical_groups.
+        # in g.labels (Gmsh PGs), and fragment() took care of them.
         old_metadata = dict(self._model._metadata)
         self._model._metadata.clear()
         for d in range(4):
