@@ -91,6 +91,12 @@ class LineLoadDef(LoadDef):
     ``q(xyz) -> float`` evaluated per edge midpoint (spatially varying
     line load); the resolver in :mod:`apeGmsh.mesh._load_resolver`
     handles both.
+
+    ``span`` and the two ends of a ramp (two magnitudes, or two ``q_xyz``)
+    are measured along the line, from its first point to its last one, and
+    not along each mesh element.  ``along`` says what the line is when
+    several curves of the target touch: ``"each"`` curve, or the ``"chain"``
+    they form.  ``None`` refuses that case.
     """
     kind: str = field(init=False, default="line")
     magnitude: object = 0.0                 # float | tuple[float, float] | Callable[[xyz], float]
@@ -103,8 +109,14 @@ class LineLoadDef(LoadDef):
     normal: bool = False
     away_from: tuple[float, float, float] | None = None
     span: tuple[float, float] = (0.0, 1.0)
+    along: str | None = None                # None | "each" | "chain"
 
     def __post_init__(self) -> None:
+        if self.along not in (None, "each", "chain"):
+            raise ValueError(
+                f"line(along=...) must be None, 'each' or 'chain', "
+                f"got {self.along!r}."
+            )
         if not isinstance(self.span, (tuple, list)) or len(self.span) != 2:
             raise ValueError(
                 f"LineLoadDef.span must be a 2-tuple (aL, bL), got {self.span!r}."
