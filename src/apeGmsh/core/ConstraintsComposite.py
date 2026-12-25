@@ -3913,6 +3913,7 @@ class ConstraintsComposite(_DeclarationsMixin):
                 f"faces in the face map (is its interface meshed and "
                 f"registered in g.parts?). Refusing to silently drop "
                 f"the constraint; pass {role}_entities= to scope it.")
+        import gmsh
         from ._helpers import resolve_to_dimtags
         try:
             # A plain number is any shape that has it, solids first.
@@ -3924,6 +3925,11 @@ class ConstraintsComposite(_DeclarationsMixin):
                 f"group, or label — cannot resolve a surface. Tag the "
                 f"surface (g.physical / .to_physical) or pass "
                 f"{role}_entities=.") from None
+        if (dimtags == [(3, label)]
+                and dimtags[0] not in gmsh.model.getEntities(3)):
+            # No shape has the number.  As a surface it is refused by name;
+            # Gmsh would be asked for the boundary of a solid.
+            dimtags = [(2, label)]
         return self._faces_from_dimtags(
             dimtags, kind, role, mesh, source=f"label {label!r}")
 

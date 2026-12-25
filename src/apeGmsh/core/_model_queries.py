@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Iterator
 import gmsh
 import pandas as pd
 
-from ._helpers import Tag, DimTag, TagsLike
+from ._helpers import _INT, DimTag, Tag, TagsLike, _is_dimtag_tuple
 from .Labels import (
     bind_held_labels,
     pg_preserved,
@@ -118,8 +118,9 @@ class _Queries:
         """
         Delete entities from the model.
 
-        A shape that bounds another one stays, with its label: Gmsh does
-        not delete the face of a solid, and says nothing.
+        A shape that bounds another one stays: Gmsh does not delete the
+        face of a solid, and says nothing.  If it was given by its plain
+        number with ``dim=`` below 3, it keeps its label.
 
         Parameters
         ----------
@@ -137,16 +138,20 @@ class _Queries:
         # post-extraction it would diverge the broker from gmsh exactly
         # as g.model.<geometry> would.
         self._require_unfrozen(f"g.model.queries.remove({tags!r})")
-        dim_tags = self._model._as_dimtags(tags, dim)
+        refs = ([tags] if isinstance(tags, _INT) or _is_dimtag_tuple(tags)
+                else list(tags))
+        dim_tags = self._model._as_dimtags(refs, dim)
         with parts_told(self._model._parent, dim_tags,
                         "g.model.queries.remove()", "remove"):
             gmsh.model.occ.remove(dim_tags, recursive=recursive)
             if sync:
                 gmsh.model.occ.synchronize()
-        # Gmsh leaves a shape that bounds another one; a solid bounds none.
-        there = {e for dim in {d for d, _ in dim_tags} - {3}
-                 for e in gmsh.model.occ.getEntities(dim)}
-        gone = [dt for dt in dim_tags if tuple(dt) not in there]
+        # Gmsh leaves a shape that bounds another one.  A pair, and a number
+        # with dim=3, still lose the label and the registry row then (#3557).
+        numbers = {(dim, ref) for ref in refs if isinstance(ref, _INT)}
+        stays = (numbers.intersection(gmsh.model.occ.getEntities(dim))
+                 if numbers and dim in (0, 1, 2) else ())
+        gone = [dt for dt in dim_tags if dt not in stays]
         for dt in gone:
             self._model._metadata.pop(dt, None)
         cleanup_label_pgs(gone)

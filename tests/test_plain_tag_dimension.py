@@ -86,6 +86,29 @@ def test_remove_the_face_of_a_solid_changes_nothing(g):
     assert state(g) == before
 
 
+@pytest.mark.parametrize("how", [
+    dict(tags=[(2, 9)]), dict(tags=(2, 9)), dict(tags=[(2, 9)], dim=2),
+    dict(tags=[9]), dict(tags=9), dict(tags=[9], dim=3),
+], ids=repr)
+def test_remove_a_face_as_before(g, how):
+    """A pair, and ``dim=3``: the face stays and loses its label."""
+    two_boxes(g)
+    g.model.select([(2, 9)]).to_label("face")
+    g.model._metadata[(2, 9)] = {"kind": "face"}
+    g.model.queries.remove(**how)
+    assert (2, 9) in gmsh.model.getEntities(2)
+    assert g.labels.get_all(dim=2) == []
+    assert (2, 9) not in g.model._metadata
+
+
+def test_remove_takes_an_iterator(g):
+    plates_and_boxes(g)
+    before = solids()
+    g.model.queries.remove(iter([1, (3, 2)]), dim=2)
+    assert solids() == {1: before[1]}
+    assert (2, 1) not in gmsh.model.getEntities(2)
+
+
 def test_remove_the_side_of_a_plate_keeps_the_plate(g):
     g.model.geometry.add_rectangle(0, 0, 0, 2, 1, label="plate")
     before = state(g)
@@ -161,6 +184,14 @@ def test_booleans_take_the_surfaces(g, op, areas):
     made = getattr(g.model.boolean, op)(1, 2, dim=2)
     assert solids() == before
     assert sorted(occ.getMass(2, t) for t in made) == pytest.approx(areas)
+
+
+def test_a_void_is_swept_from_a_surface_that_has_the_number_of_a_solid(g):
+    plates_and_boxes(g)
+    geo = g.model.geometry
+    path = geo.add_wire([geo.add_line(geo.add_point(0, 0, 5),
+                                      geo.add_point(0, 0, 9))])
+    assert occ.getMass(3, geo.add_void_sweep(1, path)) == pytest.approx(2 * 4)
 
 
 def test_booleans_of_the_faces_of_solids_keep_the_solids(g):
@@ -255,12 +286,20 @@ def test_a_solid_is_cut_by_a_surface_that_has_its_number(g):
         pytest.approx([.25, .75])
 
 
-def test_an_absorbing_shell_takes_the_surface(g):
+@pytest.mark.parametrize("box", [1, "soil", (2, 1)], ids=repr)
+def test_an_absorbing_shell_is_joined_to_the_soil(g, box):
+    """The skin was not, without an error, if a solid had the number of the
+    soil and the soil was given by name or pair."""
     geo = g.model.geometry
-    soil = geo.add_rectangle(0, 0, 0, 10, 10)
+    soil = geo.add_rectangle(0, 0, 0, 10, 10, label="soil")
     assert geo.add_box(100, 0, 0, 1, 1, 1) == soil == 1
-    g.parts.add_absorbing_shell_2d(box=1, element_size=5.)
+    g.parts.add_absorbing_shell_2d(box=box, element_size=5.)
     assert solids() == {1: (1, (100.5, .5, .5))}
+    g.mesh.generation.generate(2)
+    xyz = np.round(gmsh.model.mesh.getNodes()[1].reshape(-1, 3), 6)
+    ground = xyz[xyz[:, 0] < 50]
+    # 2 x 2 elements of soil, and skin on the left, the right and below
+    assert len(ground) == len(np.unique(ground, axis=0)) == 5 * 4
 
 
 def test_an_import_joins_the_plates_that_it_read(g, tmp_path):
@@ -299,6 +338,24 @@ def test_a_tie_between_two_numbers_keeps_the_solids(g):
         tied.setdefault(r.name, []).append(r.slave_node)
     assert len(tied["names"]) > 8
     assert sorted(tied["numbers"]) == sorted(tied["names"])
+
+
+@pytest.mark.parametrize("make, master, slave, refused", [
+    ("tie", 777, 2, "TieDef master, label 777: Surface 777"),
+    ("tie", 777, 778, "TieDef master, label 777: Surface 777"),
+    ("tie", 1, 777, "TieDef slave, label 777: Volume 777"),
+    ("tied_contact", 777, 2, "TiedContactDef master, label 777: Surface 777"),
+    ("tied_contact", 1, 777, "TiedContactDef slave, label 777: Surface 777"),
+])
+def test_a_constraint_names_the_number_that_no_shape_has(
+        g, make, master, slave, refused):
+    g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
+    g.model.geometry.add_box(0, 0, 1, 1, 1, 1)
+    getattr(g.constraints, make)(master, slave, tolerance=1e-3)
+    g.mesh.sizing.set_global_size(1)
+    g.mesh.generation.generate(3)
+    with pytest.raises(ValueError, match=refused + " is not in the model"):
+        g.mesh.queries.get_fem_data(dim=3)
 
 
 def test_adapt_reads_the_numbers_of_a_tie_as_the_tie_does(g):
@@ -485,6 +542,26 @@ def test_shapes_of_two_kernels(g):
     assert len(q.boundary(50)) == 6
 
 
+@pytest.mark.parametrize("refs", [
+    [1, "held", 70], [1, ["held"], 70], [1, "held", "other", 70],
+    [1, ["held", "other"], 70], [1, ["held", 70]], [1, [70, "held", "other"]],
+], ids=repr)
+def test_a_name_that_synchronises_the_model(g, refs):
+    """A label of a shape made with ``sync=False`` does it, when it is asked
+    for: only then surface 70 is in the model."""
+    occ.addBox(10, 0, 0, 1, 1, 1, tag=1)    # its lines are 1 to 12
+    occ.synchronize()
+    g.model.geometry.add_rectangle(0, 0, 5, 2, 1, label="other")
+    occ.addRectangle(0, 0, 7, 2, 1, tag=70)
+    g.labels.add(2, [70], "held")
+    assert (2, 70) not in gmsh.model.getEntities(2)
+    # dim=1, so that the number is looked for from solids down
+    found = resolve_to_dimtags(refs, default_dim=1, session=g)
+    assert found[0] == (1, 1)
+    assert (2, 70) in gmsh.model.getEntities(2)
+    assert found.count((2, 70)) == 2
+
+
 def test_a_long_list_reads_the_model_once(g, monkeypatch):
     """It read every dimension for each tag."""
     two_boxes(g)
@@ -494,13 +571,22 @@ def test_a_long_list_reads_the_model_once(g, monkeypatch):
         monkeypatch.setattr(kernel, "getEntities", lambda *a, read=read: (
             reads.append(a), read(*a))[1])
     tags = [1, 5, 20, 99] * 500
+    pairs = [1, (3, 1), 99, (2, 5)] * 500
+    mixed = [1, "A", 20, [5, "B"], (3, 1), [99, 1]] * 400
     for dim in range(4):
-        for resolve in (
-                lambda: as_dimtags(tags, dim),
-                lambda: resolve_to_dimtags(tags, default_dim=dim, session=g)):
+        for size, most, resolve in (
+                (2000, 5, lambda: as_dimtags(tags, dim)),
+                (2000, 5, lambda: as_dimtags(pairs, dim)),
+                (2000, 5, lambda: resolve_to_dimtags(
+                    tags, default_dim=dim, session=g)),
+                (2000, 5, lambda: resolve_to_dimtags(
+                    pairs, default_dim=dim, session=g)),
+                # and once more after the first name
+                (3200, 10, lambda: resolve_to_dimtags(
+                    mixed, default_dim=dim, session=g))):
             reads.clear()
-            assert len(resolve()) == 2000
-            assert len(reads) <= 5
+            assert len(resolve()) == size
+            assert len(reads) <= most
 
 
 def test_a_single_reference_takes_the_dimension_asked(g):

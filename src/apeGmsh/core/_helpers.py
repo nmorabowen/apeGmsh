@@ -37,6 +37,18 @@ class _TagDims:
     def __init__(self) -> None:
         self._model: dict[int, set[int]] = {}
         self._occ: dict[int, set[int]] = {}
+        self._named = False
+
+    def after_names(self) -> None:
+        """Read the model again after the first names of the call.
+
+        They synchronise it if labels are held
+        (:meth:`Labels._bind_held`), and then no label is held any more.
+        """
+        if not self._named:
+            self._model.clear()
+            self._occ.clear()
+            self._named = True
 
     def _in_model(self, dim: int, tag: int) -> bool:
         if dim not in self._model:
@@ -208,6 +220,7 @@ def resolve_to_dimtags(
     *,
     default_dim: int,
     session: "_SessionBase",
+    _dims: _TagDims | None = None,
 ) -> list[DimTag]:
     """Resolve a flexible entity reference to a flat list of ``(dim, tag)``.
 
@@ -227,6 +240,8 @@ def resolve_to_dimtags(
     * ``list`` — mixed refs resolved independently and concatenated.
     * ``None`` — all entities at *default_dim*.
 
+    *_dims* is for the items of a list: they share one read of the model.
+
     Raises
     ------
     KeyError
@@ -238,29 +253,23 @@ def resolve_to_dimtags(
         return [(default_dim, int(t))
                 for _, t in gmsh.model.getEntities(default_dim)]
 
+    dims = _TagDims() if _dims is None else _dims
     if isinstance(ref, (list, tuple)) and not _is_dimtag_tuple(ref):
         out: list[DimTag] = []
         labels_comp = getattr(session, 'labels', None)
         # Many names: read every label's entities in one gmsh call.
-        bulk = (
-            labels_comp._bulk_entities()
-            if labels_comp is not None
-            and sum(isinstance(item, str) for item in ref) > 1
-            else nullcontext()
-        )
-        dims = _TagDims()
-        with bulk:
+        many = (labels_comp is not None
+                and sum(isinstance(item, str) for item in ref) > 1)
+        with labels_comp._bulk_entities() if many else nullcontext():
+            if many:
+                dims.after_names()
             for item in ref:
-                if isinstance(item, _INT) and not isinstance(item, bool):
-                    out.append((dims.of(int(item), default_dim), int(item)))
-                    continue
                 out.extend(
                     resolve_to_dimtags(
                         item, default_dim=default_dim, session=session,
+                        _dims=dims,
                     )
                 )
-                # A name can synchronise the model (labels that are held).
-                dims = _TagDims()
         return out
 
     if isinstance(ref, tuple) and _is_dimtag_tuple(ref):
@@ -272,12 +281,14 @@ def resolve_to_dimtags(
         )
 
     if isinstance(ref, _INT):
-        return [(resolve_dim(int(ref), default_dim), int(ref))]
+        return [(dims.of(int(ref), default_dim), int(ref))]
 
     if isinstance(ref, str):
-        return _resolve_string_to_dimtags(
+        found = _resolve_string_to_dimtags(
             ref, default_dim=default_dim, session=session,
         )
+        dims.after_names()
+        return found
 
     raise TypeError(
         f"resolve_to_dimtags: unsupported ref type {type(ref).__name__!r}. "
