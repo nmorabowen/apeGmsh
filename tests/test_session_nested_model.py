@@ -120,6 +120,32 @@ def test_each_of_two_open_sessions_works_on_its_own_model():
     g1.end()
 
 
+@pytest.mark.parametrize("other", ["none", "open", "ended"])
+def test_sections_and_cuts_work_on_the_model_of_their_session(other):
+    """``g.sections`` and the cuts (#3551, #3552) read what is in the model:
+    it is the model of the session, whatever other session there is."""
+    g = _open("g")
+    plate = g.model.geometry.add_rectangle(5, 0, 0, 2, 2)
+    box = _box(g, 1, x=10)
+    if other != "none":
+        inner = _open("inner")
+        _box(inner, 7)
+        if other == "ended":
+            inner.end()
+    g.sections.W_solid(label="w", **W)
+    if other == "open":
+        _box(inner, 8, x=20)            # makes the other model current
+    assert len(g.model.geometry.slice(box, axis="x", offset=10.25)) == 2
+    solids = _volumes("g")
+    assert sum(solids) == pytest.approx(1.0044, abs=1e-6)
+    assert len(solids) == 9 and solids[-2:] == [0.25, 0.75]
+    assert gmsh.model.occ.getMass(2, plate) == pytest.approx(4)
+    if other == "open":
+        assert _volumes("inner") == [7, 8]
+        inner.end()
+    g.end()
+
+
 # ---------------------------------------------------------------------
 # The end of a session
 # ---------------------------------------------------------------------
