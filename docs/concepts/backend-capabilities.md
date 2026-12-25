@@ -165,8 +165,9 @@ supports and diaphragm nodes) gets in-plane stiffness. An older build
 condenses the diaphragm onto the outer loop only. The diaphragm passes the
 constant-strain patch test from fork build `b6d3e3d2` on; on `c83ee812e` its
 in-plane stiffness reads about a quarter low. So the live route and every
-emitted deck refuse these options on a build not measured to carry
-`b6d3e3d2`.
+emitted deck refuse these options on a build that neither lists the
+`membraneDiaphragmOptions` capability in its `ladrunoSchema()` nor is
+measured to carry `b6d3e3d2`.
 
 ### Integrators
 
@@ -230,10 +231,14 @@ are unaffected and run on any build.
 These need fork build `c83ee812e` or later. `FORK_PIN`
 (`ladruno-v20261023`) carries it. An older build does not refuse what it
 cannot do: some features give a different answer, and one ends the
-process. No command marks these features, so apeGmsh checks the build by
-its `ladrunoBuild` sha, against the builds measured to carry `c83ee812e`.
-It refuses stock OpenSees and every other build, including an unmeasured
-newer one.
+process. No command marks these features. For the two that apeGmsh refuses,
+it asks the build whether its `ladrunoSchema()` lists the capability:
+`asdShellPDelta` for `-pDelta`, and `feastModalProperties` for
+`modalProperties` after `eigen -feast`. The second name does not promise that
+FEAST is compiled in: a build without MKL lists it and refuses `eigen -feast`
+itself. A build that carries the features but predates the names is accepted
+by its `ladrunoBuild` sha, against the builds measured to carry `c83ee812e`.
+Stock OpenSees and every other build are refused.
 
 - **`ASDShellQ4` / `ASDShellT3` `p_delta=True`** (`-pDelta`) adds the
   initial-stress stiffness of the current membrane forces, for gravity, then

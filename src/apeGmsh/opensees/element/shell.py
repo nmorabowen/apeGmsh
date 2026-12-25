@@ -283,9 +283,11 @@ class ASDShellQ4(Element):
         gravity, ``loadConst``, ``eigen`` sequence. Refused with
         ``corotational=True`` (the fork refuses the pair). Stock OpenSees
         and older fork builds accept the token and drop the stiffness, so
-        the live route refuses any build not measured to carry c83ee812e
-        (``stage_emit.FORK_BUILD_HAS_C83``) and a Tcl / py deck checks
-        ``ladrunoBuild`` at its start (``ASDSHELL_PDELTA_GUARD``).
+        the live route refuses any build that neither lists the
+        ``asdShellPDelta`` capability in its ``ladrunoSchema``
+        nor is measured to carry c83ee812e
+        (``stage_emit.FORK_BUILD_HAS_C83``), and a Tcl / py deck checks
+        the same at its start (``ASDSHELL_PDELTA_GUARD``).
     no_eas
         Append ``-noeas``: turn off the enhanced membrane (the AGQI
         incompatible modes and their EAS parameters), leaving the plain
@@ -573,9 +575,10 @@ class LadrunoMembrane(Element):
     connections depend on it. ``c83ee812e`` parses these options but
     gives an in-plane stiffness 26 to 28 percent low; the exact one needs
     fork build ``b6d3e3d2`` (fork WP-208) or later. The live route refuses
-    them on a build not measured to carry it
+    them on a build that neither lists the ``membraneDiaphragmOptions``
+    capability in its ``ladrunoSchema`` nor is measured to carry it
     (``stage_emit.FORK_BUILD_HAS_MEMBRANE_WP208``), and a Tcl / py deck
-    checks ``ladrunoBuild`` at its start (``MEMBRANE_WP208_GUARD``).
+    checks the same at its start (``MEMBRANE_WP208_GUARD``).
 
     The element answers ``membraneForces`` (``N11, N22, N12`` per diaphragm
     triangle), ``meanMembraneForce``, ``diaphragmForces`` (the in-plane

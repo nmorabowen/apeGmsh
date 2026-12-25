@@ -41,6 +41,7 @@ from .._internal.build.fork_types import (
     integrator_stock_message,
 )
 from .._internal.build.stage_emit import (
+    ASDSHELL_PDELTA_GUARD,
     ASDSHELL_PDELTA_MESSAGE,
     BEAM3D_PARTIAL_LOAD_GUARD,
     BEAM3D_PARTIAL_LOAD_MESSAGE,
@@ -48,16 +49,14 @@ from .._internal.build.stage_emit import (
     FORCE_BEAM_PARTIAL_LOAD_MESSAGE,
     LADRUNO_NODE_REGION_GUARD,
     MD_STATIC_RESET_GUARD,
+    MEMBRANE_WP208_GUARD,
     MEMBRANE_WP208_MESSAGE,
     Beam3dPartialLoadTargets,
     StageFlagResetWatch,
     SweptMaterialReach,
     engine_has_capability,
-    fork_build_has_beam3d_partial_load,
-    fork_build_has_force_beam_partial_load,
+    fork_build_passes,
     stock_version_has_force_beam_partial_load,
-    fork_build_has_c83,
-    fork_build_has_membrane_wp208,
     is_asdshell_p_delta,
     is_membrane_wp208,
 )
@@ -1555,8 +1554,8 @@ class LiveOpsEmitter:
         self._beam3d_load_targets().note_element(ele_type, tag)
         if self._reaches_engine():
             self._md_reset_watch().note_construction()
-        if is_membrane_wp208(ele_type, args) and not (
-                fork_build_has_membrane_wp208(self._backend().build)):
+        if is_membrane_wp208(ele_type, args) and not fork_build_passes(
+                MEMBRANE_WP208_GUARD, self._backend()):
             raise RuntimeError(MEMBRANE_WP208_MESSAGE)
         if (
             ele_type in _FORK_ONLY_ELEMENTS
@@ -1572,8 +1571,8 @@ class LiveOpsEmitter:
             and not _tet10_volume_fixed(self._ops)
         ):
             raise RuntimeError(_TET10_STOCK_DEFECT)
-        if is_asdshell_p_delta(ele_type, args) and not fork_build_has_c83(
-                self._backend().build):
+        if is_asdshell_p_delta(ele_type, args) and not fork_build_passes(
+                ASDSHELL_PDELTA_GUARD, self._backend()):
             raise RuntimeError(ASDSHELL_PDELTA_MESSAGE)
         self._ops.element(ele_type, tag, *args)
 
@@ -1750,25 +1749,25 @@ class LiveOpsEmitter:
 
     def eleLoad(self, *args: int | float | str) -> None:
         ndm = self._model_ndm if self._model_ndm is not None else 3
-        # A 3-D partial or trapezoidal -beamUniform needs a build measured
-        # to honour it on every element it reaches (stage_emit
+        # A 3-D partial or trapezoidal -beamUniform needs a build that
+        # promises (ladrunoSchema) or is measured to honour it on every
+        # element it reaches (stage_emit
         # Beam3dPartialLoadTargets): older builds drop or truncate it and
         # analyze still returns 0.  Checked before the call reaches the
         # interpreter.  On an element other than forceBeamColumn, stock and
         # an unstamped fork build answer no sha and refuse here.  On
-        # forceBeamColumn alone a fork build must be listed for it, and
+        # forceBeamColumn alone a fork build must promise it or be listed, and
         # stock must report a version that carries the fix (the stock gate
         # below, skipped inside a partition block, then still refuses
         # every partial form outside one).
         beam3d_guard = self._beam3d_load_targets().guard_for(args, ndm)
         if beam3d_guard is BEAM3D_PARTIAL_LOAD_GUARD and not (
-                fork_build_has_beam3d_partial_load(self._backend().build)):
+                fork_build_passes(beam3d_guard, self._backend())):
             raise RuntimeError(BEAM3D_PARTIAL_LOAD_MESSAGE)
         if beam3d_guard is FORCE_BEAM_PARTIAL_LOAD_GUARD:
             backend = self._backend()
             if backend.kind == "fork":
-                carries = fork_build_has_force_beam_partial_load(
-                    backend.build)
+                carries = fork_build_passes(beam3d_guard, backend)
             else:
                 carries = stock_version_has_force_beam_partial_load(
                     self._backend_version())
