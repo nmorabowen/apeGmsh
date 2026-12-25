@@ -28,7 +28,7 @@ import gmsh
 
 from .Labels import cleanup_label_pgs
 from ._parts_fragmentation import PartShapeChangedWarning, parts_told
-from ._shape_map import _hosts
+from ._shape_map import guests
 
 if TYPE_CHECKING:
     from .Model import Model
@@ -331,7 +331,7 @@ def sweep_cut(
     stay = rest | set(targets)
     of_tool = _boundary_closure([e for e in tool if e not in stay])
     of_parts = _part_shapes(model)
-    hosts = _hosts()
+    hosts = guests()
     out: set[DimTag] = set()
     for d, t in sorted(there - stay, reverse=True):
         if d == 3 or not hosts.get((d, t), set()) <= out or any(

@@ -101,52 +101,6 @@ class _Boolean:
     def __init__(self, model: "Model") -> None:
         self._model = model
 
-    def _rebuild(self, targets: list, names: set[str]) -> set[str]:
-        """Make the groups again that a part finds by itself (DRM box lines),
-        and return their names."""
-        for inst, rebuild_fn in targets:
-            rebuild_fn(self._model._parent, inst)
-        return names
-
-    def _cut_or_fuse(self, fn_name, obj_dt, tool_dt, remove_object,
-                     remove_tool, sync, absorbed, rebuild_targets,
-                     skip_pg_names):
-        parent = self._model._parent
-        with pg_preserved() as pg:
-            with parts_told(parent, obj_dt + tool_dt,
-                            f"g.model.boolean.{fn_name}()", fn_name) as told:
-                result, result_map = getattr(gmsh.model.occ, fn_name)(
-                    obj_dt, tool_dt,
-                    removeObject=remove_object,
-                    removeTool=remove_tool,
-                )
-                if sync:
-                    gmsh.model.occ.synchronize()
-                told.result = result
-                # Nothing of a tool is in what a cut leaves.  Gmsh can say
-                # that it is, when a piece of an object now has its tag.
-                told.result_map = result_map if fn_name != 'cut' else (
-                    result_map[:len(obj_dt)]
-                    + [[] if remove_tool else [dt] for dt in tool_dt])
-            pg.set_result(
-                obj_dt + tool_dt, result_map,
-                result=result,
-                absorbed_into_result=absorbed,
-            )
-            if skip_pg_names:
-                pg.skip(skip_pg_names)
-
-            # Rebuild topology-derived PGs (e.g. DRM box line PGs)
-            # *inside* the pg_preserved block so the rebuilt PGs are
-            # created after the standard remap removed the stale
-            # snapshot entries and before the user observes any
-            # state.  Runs after ``parts_told`` because the
-            # rebuild reads ``inst.entities[3]`` to scope its
-            # boundary query.
-            for inst, rebuild_fn in rebuild_targets:
-                rebuild_fn(parent, inst)
-        return result, result_map
-
     # ------------------------------------------------------------------
     # Boolean operations
     # ------------------------------------------------------------------
@@ -222,6 +176,11 @@ class _Boolean:
             parts, obj_dt + tool_dt,
         )
 
+        def rebuild() -> set[str]:
+            for inst, rebuild_fn in rebuild_targets:
+                rebuild_fn(parent, inst)
+            return skip_pg_names
+
         # Opt-in tolerance override (default None = current global
         # ``Geometry.ToleranceBoolean``).  Reuses the same context
         # manager the dedup / make_conformal paths use, so solid
@@ -237,13 +196,41 @@ class _Boolean:
                 result, result_map, became = fragment(
                     parent, obj_dt, tool_dt, "g.model.boolean.fragment()",
                     remove_object=remove_object, remove_tool=remove_tool,
-                    sync=sync, skip=lambda: self._rebuild(
-                        rebuild_targets, skip_pg_names))
+                    sync=sync, rebuild=rebuild)
             else:
                 became = Became()
-                result, result_map = self._cut_or_fuse(
-                    fn_name, obj_dt, tool_dt, remove_object, remove_tool,
-                    sync, absorbed, rebuild_targets, skip_pg_names)
+                with pg_preserved() as pg:
+                    with parts_told(parent, obj_dt + tool_dt,
+                                    f"g.model.boolean.{fn_name}()", fn_name) as told:
+                        result, result_map = getattr(gmsh.model.occ, fn_name)(
+                            obj_dt, tool_dt,
+                            removeObject=remove_object,
+                            removeTool=remove_tool,
+                        )
+                        if sync:
+                            gmsh.model.occ.synchronize()
+                        told.result = result
+                        # Nothing of a tool is in what a cut leaves.  Gmsh can say
+                        # that it is, when a piece of an object now has its tag.
+                        told.result_map = result_map if fn_name != 'cut' else (
+                            result_map[:len(obj_dt)]
+                            + [[] if remove_tool else [dt] for dt in tool_dt])
+                    pg.set_result(
+                        obj_dt + tool_dt, result_map,
+                        result=result,
+                        absorbed_into_result=absorbed,
+                    )
+                    if skip_pg_names:
+                        pg.skip(skip_pg_names)
+
+                    # Rebuild topology-derived PGs (e.g. DRM box line PGs)
+                    # *inside* the pg_preserved block so the rebuilt PGs are
+                    # created after the standard remap removed the stale
+                    # snapshot entries and before the user observes any
+                    # state.  Runs after ``parts_told`` because the
+                    # rebuild reads ``inst.entities[3]`` to scope its
+                    # boundary query.
+                    rebuild()
 
         # Clean up registry: remove consumed objects/tools.  For a
         # non-absorbing op the input's own ``result_map`` entry is the
@@ -269,7 +256,7 @@ class _Boolean:
         # survived.
         if sync:
             live = {(int(d), int(t)) for d, t in gmsh.model.getEntities()}
-            # and what lay in them, which ``became`` has
+            # ``became`` has the lines and points that lay in the inputs too.
             for dt in input_closure | became.old.keys():
                 if dt not in live:
                     meta.pop(dt, None)

@@ -2176,15 +2176,18 @@ class _Geometry:
         # What else bounds or is an edge of the tool would go with it, so
         # then the tool is removed after the cut and not by it.
         with_cut = not keep_surface and only_a_tool(self._model, tool_dt[0])
-        rest = others(closure(obj_dt) if remove_original else obj_dt, own)
+        reach = closure(obj_dt) if remove_original else set(obj_dt)
+        rest = others(reach, own)
         with _temporary_tolerance(
             tolerance, keys=("Geometry.ToleranceBoolean",),
         ):
             out_dimtags, result_map, became = fragment(
                 self._model._parent, obj_dt, tool_dt,
-                "g.model.geometry.cut_by_surface()", inside=True,
+                "g.model.geometry.cut_by_surface()", slicing=True,
                 remove_object=remove_original, remove_tool=with_cut)
-        self._after_cut(became, [*(obj_dt if remove_original else ()), *own])
+        self._after_cut(
+            became, reach - set(obj_dt),
+            [*(obj_dt if remove_original else ()), *own])
 
         new_volume_tags: list[Tag] = [
             int(t) for (d, t) in out_dimtags if d == 3
@@ -2613,13 +2616,16 @@ class _Geometry:
                 return True
         return False
 
-    def _after_cut(self, became: Became, cut: list[DimTag]) -> None:
-        """The pieces of a drawn line or point are drawn too."""
+    def _after_cut(self, became: Became, low: set[DimTag],
+                   gone: list[DimTag]) -> None:
+        """Forget *gone*, the shapes that a cut consumed.  Of *low*, what
+        bounded them or lay in them, a drawn line or point stays drawn: its
+        pieces take its ``_metadata``."""
         meta = self._model._metadata
-        for dt in cut:
+        for dt in gone:
             meta.pop(dt, None)
         # A curve loop has a tag of its own, which can be that of a curve too.
-        known = {e: meta.pop(e) for e in became.old if e in meta
+        known = {e: meta.pop(e) for e in low if e in meta and e in became.old
                  and meta[e].get('kind') != 'curve_loop'}
         for e, entry in known.items():
             for n in became.old[e]:
@@ -2657,14 +2663,15 @@ class _Geometry:
         from ._model_queries import _temporary_tolerance
         gmsh.model.occ.synchronize()
         own = own_entities(tool_dt[0])
-        rest = others(closure(obj_dt), own)
+        reach = closure(obj_dt)
+        rest = others(reach, own)
         with _temporary_tolerance(
             tolerance, keys=("Geometry.ToleranceBoolean",),
         ):
             _, result_map, became = fragment(
                 self._model._parent, obj_dt, tool_dt,
-                "g.model.geometry.slice()", inside=True)
-        self._after_cut(became, [*obj_dt, *own])
+                "g.model.geometry.slice()", slicing=True)
+        self._after_cut(became, reach - set(obj_dt), [*obj_dt, *own])
 
         # result_map[i] is the child list of input i; take only the
         # object inputs (the first len(obj_dt) entries), keeping each

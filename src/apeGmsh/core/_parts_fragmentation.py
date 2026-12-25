@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Iterable, Iterator, Sequence
 import gmsh
 import numpy as np
 
-from ._shape_map import _Entities, _Form, _Shape, fragment
+from ._shape_map import fragment
 from .Labels import pg_preserved
 from apeGmsh._types import DimTag
 
@@ -39,12 +39,90 @@ class PartShapeChangedWarning(UserWarning):
 # ---------------------------------------------------------------------------
 
 @dataclass(eq=False)
+class _Form:
+    """Size and place of an OCC entity."""
+    size: float             # volume, area or length; 1 for a point
+    centre: np.ndarray
+    box: np.ndarray
+
+    @classmethod
+    def of(cls, dim: int, tag: int) -> "_Form":
+        occ = gmsh.model.occ
+        box = np.array(occ.getBoundingBox(dim, tag))
+        if dim == 0:
+            return cls(1., (box[:3] + box[3:]) / 2, box)
+        # OCC gives a negative volume for a solid that is inside out
+        return cls(abs(occ.getMass(dim, tag)),
+                   np.array(occ.getCenterOfMass(dim, tag)), box)
+
+    @property
+    def _tol(self) -> float:
+        return float(1e-4 * np.linalg.norm(self.box[3:] - self.box[:3])
+                     + 1e-9 * np.abs(self.box).max() + 1e-6)
+
+    def same(self, other: "_Form") -> bool:
+        return bool(
+            abs(self.size - other.size) <= 1e-4 * self.size
+            and np.abs(self.centre - other.centre).max() <= self._tol
+            and np.abs(self.box - other.box).max() <= self._tol)
+
+    def holds(self, other: "_Form") -> bool:
+        """Whether the box of *other* is in its box."""
+        return bool((other.box[:3] >= self.box[:3] - self._tol).all()
+                    and (other.box[3:] <= self.box[3:] + self._tol).all())
+
+
+class _Entities:
+    """The entities of the model, each read once."""
+
+    def __init__(self) -> None:
+        self._occ: dict[DimTag, _Form | None] = dict.fromkeys(
+            gmsh.model.occ.getEntities())
+        self._all: set[DimTag] | None = None
+
+    def form(self, entity: DimTag) -> _Form | None:
+        """None for an entity that the OCC kernel does not have."""
+        if entity not in self._occ:
+            return None
+        form = self._occ[entity]
+        if form is None:
+            form = self._occ[entity] = _Form.of(*entity)
+        return form
+
+    def __contains__(self, entity: DimTag) -> bool:
+        if self._all is None:
+            self._all = {*self._occ, *gmsh.model.getEntities()}
+        return entity in self._all
+
+    def has(self, shape: "_Shape") -> bool:
+        """Whether *shape* is there, as it was recorded."""
+        now = self.form(shape.entity)
+        if shape.form is not None:
+            return now is not None and shape.form.same(now)
+        return shape.entity in self
+
+
+@dataclass(eq=False)
+class _Shape:
+    """An entity that a part is made of, as apeGmsh last knew it."""
+    entity: DimTag
+    #: None for an entity that the OCC kernel does not have
+    form: _Form | None
+    #: it was changed, and not by apeGmsh
+    lost: bool = False
+    #: the operation that replaced it with it is not known what
+    replaced_by: str = ""
+    #: a point in it, for the fuse that comes
+    point: list[float] | None = None
+    #: it is only what a removal left of a shape that is gone
+    left: bool = False
+
+
+@dataclass(eq=False)
 class _Told:
     """What an operation did: see :func:`parts_told`."""
     result_map: Sequence[Sequence[DimTag]] | None = None
     result: Sequence[DimTag] = ()
-    #: what became of entities that bound an input or lie in one, if known
-    sides: dict[DimTag, list[DimTag]] = field(default_factory=dict)
 
 
 @contextmanager
@@ -53,7 +131,8 @@ def parts_told(session: Any, inputs: Iterable[DimTag], by: str,
     """Tell ``g.parts`` what an operation on *inputs* does to its parts.
 
     Every operation that replaces, deletes or moves entities runs in one of
-    these.  *by* names it in the messages.  *op* is
+    these, except those of :func:`._shape_map.fragment`, which tells them
+    itself.  *by* names it in the messages.  *op* is
 
     * ``"fragment"``, ``"cut"``, ``"intersect"``, ``"fuse"``: put the map that
       Gmsh returns in ``told.result_map``, and for a fuse its entities in
@@ -86,8 +165,7 @@ def parts_told(session: Any, inputs: Iterable[DimTag], by: str,
         told.result_map = [[e] for e in given]
     if told.result_map is not None:
         parts._remap_from_result(
-            [*given, *told.sides], [*told.result_map, *told.sides.values()],
-            result=told.result, by=by, op=op)
+            given, told.result_map, result=told.result, by=by, op=op)
 
 
 def _read_sides(entities: list[DimTag],
@@ -154,42 +232,35 @@ class _PartsFragmentationMixin:
         ) -> tuple[float, float, float, float, float, float] | None: ...
 
     def _mark_lost(self) -> None:
-        """A shape that is not as recorded was changed by something else than
-        apeGmsh: it is lost, whatever now has its tag."""
+        """Mark the shapes that are not as recorded: something else than
+        apeGmsh changed them, whatever now has their tag."""
         model = _Entities()
         for inst in self._instances.values():
             for s in inst._shapes:
                 s.lost = s.lost or not (s.replaced_by or model.has(s))
 
     def _follow(self, became: "Became", by: str) -> None:
-        """Give every part what an operation made of its shapes."""
+        """Give every part what a fragment made of its shapes."""
         model = _Entities()
         for inst in self._instances.values():
             shapes: dict[Any, _Shape] = {}
             for s in inst._shapes:
                 now = [s]
-                if (s.entity in became.old or s.entity in became.between) \
-                        and not (s.lost or s.replaced_by):
-                    new, _, merged = became.of([s.entity])
-                    if merged and not new:
-                        s.replaced_by = by
-                    else:
-                        now = [_Shape(e, model.form(e), left=s.left)
-                               for e in new]
+                if s.entity in became and not (s.lost or s.replaced_by):
+                    now = [_Shape(e, model.form(e), left=s.left)
+                           for e in became.of([s.entity])]
                 for n in now:
-                    shapes.setdefault(
+                    first = shapes.setdefault(
                         (n.entity, bool(n.lost or n.replaced_by)), n)
+                    first.left = first.left and n.left
             if inst._shapes and not shapes:
                 inst._emptied_by = by
-                inst.entities.clear()
             inst._shapes = list(shapes.values())
             held = [(d, t) for d, ts in inst.entities.items() for t in ts]
-            if not (became.old.keys() | became.between) & set(held):
-                continue
-            new, _, _ = became.of(held)
-            for d in inst.entities:
-                inst.entities[d] = sorted(
-                    {t for k, t in new if k == d and model.form((k, t))})
+            if any(e in became for e in held):
+                new = [e for e in became.of(held) if e in model]
+                for d in inst.entities:
+                    inst.entities[d] = sorted(t for k, t in new if k == d)
 
     def _before(self, inputs: list[DimTag], op: str) -> list[_Shape]:
         """The shapes that an operation on *inputs* can change.
@@ -346,14 +417,9 @@ class _PartsFragmentationMixin:
             entities.update(out)
 
     def _refuse_emptied(self, *instances: "Instance") -> None:
-        """Raise for a part that an operation left nothing of, or made one
-        with another shape.  A tag in its list can be that of a new shape."""
+        """Raise for a part that an operation left nothing of.  A tag in its
+        list can be that of a new shape."""
         for inst in instances:
-            by = {s.replaced_by for s in inst._shapes}
-            if by and "" not in by and not any(inst.entities.values()):
-                raise ValueError(
-                    f"Target {inst.label!r}: {', '.join(sorted(by))} made the "
-                    f"part one with a shape that is not of the part.")
             if inst._emptied_by and not inst._shapes:
                 raise ValueError(
                     f"Target {inst.label!r}: {inst._emptied_by} left nothing "
