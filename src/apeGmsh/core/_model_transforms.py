@@ -24,8 +24,8 @@ class _Transforms:
         """Resolve any flexible-ref form to ``[(dim, tag), ...]``.
 
         Accepts int / str (label or PG name) / ``(dim, tag)`` / list of
-        any mix; bare ints fall back to *dim* when the live model has
-        no entry for that tag.
+        any mix; bare ints are of dimension *dim* if the model has such
+        a shape (see :func:`resolve_dim`).
         """
         # Phase 3B.2d / ADR 0038 — every public transform method
         # routes through ``_resolve_dt`` to translate its tag
@@ -56,7 +56,11 @@ class _Transforms:
         Translate entities by (dx, dy, dz).
 
         ``tags`` accepts int / label / PG name / ``(dim, tag)`` / list
-        of any mix.  *dim* is the fallback for bare ints.
+        of any mix.  *dim* is the dimension of plain tag numbers:
+        ``translate(1, ..., dim=2)`` moves surface 1, also when there is a
+        solid 1.  A number that no shape of dimension *dim* has is looked
+        for from solids down to points.  To move the face of a solid takes
+        it out of the solid, which keeps its own.
 
         Example
         -------
@@ -89,7 +93,8 @@ class _Transforms:
         Rotate entities around an axis through (cx, cy, cz) with direction
         (ax, ay, az) by ``angle`` radians.
 
-        ``tags`` accepts any flexible-ref form (see :meth:`translate`).
+        ``tags`` accepts any flexible-ref form, and *dim* is the dimension
+        of plain tag numbers (see :meth:`translate`).
 
         Example
         -------
@@ -125,7 +130,8 @@ class _Transforms:
         """
         Scale (dilate) entities by (sx, sy, sz) from centre (cx, cy, cz).
 
-        ``tags`` accepts any flexible-ref form (see :meth:`translate`).
+        ``tags`` accepts any flexible-ref form, and *dim* is the dimension
+        of plain tag numbers (see :meth:`translate`).
 
         Example
         -------
@@ -156,7 +162,8 @@ class _Transforms:
         """
         Mirror entities through the plane ax + by + cz + d = 0.
 
-        ``tags`` accepts any flexible-ref form (see :meth:`translate`).
+        ``tags`` accepts any flexible-ref form, and *dim* is the dimension
+        of plain tag numbers (see :meth:`translate`).
 
         Example
         -------
@@ -182,7 +189,8 @@ class _Transforms:
         """
         Duplicate entities.  Returns the tags of the new copies.
 
-        ``tags`` accepts any flexible-ref form (see :meth:`translate`).
+        ``tags`` accepts any flexible-ref form, and *dim* is the dimension
+        of plain tag numbers (see :meth:`translate`).
 
         Example
         -------
@@ -221,7 +229,8 @@ class _Transforms:
         ----------
         tags : entities to extrude.
         dx, dy, dz : extrusion vector.
-        dim : default dimension for bare integer tags (default 2).
+        dim : the dimension of plain tag numbers (default 2, a surface;
+            see :meth:`translate`).
         num_elements : structured layer counts, e.g. ``[10]`` for
             10 layers.  Empty list (default) = unstructured.
         heights : relative heights per layer, e.g. ``[0.3, 0.7]``.
@@ -286,7 +295,8 @@ class _Transforms:
         angle : sweep angle in radians (2\u03c0 for full revolution).
         x, y, z : point on the rotation axis.
         ax, ay, az : direction vector of the rotation axis.
-        dim : default dimension for bare integer tags (default 2).
+        dim : the dimension of plain tag numbers (default 2, a surface;
+            see :meth:`translate`).
         num_elements, heights, recombine : same as :meth:`extrude`.
         sync : synchronise OCC kernel (default True).
 
@@ -355,8 +365,8 @@ class _Transforms:
         path : tag of an OCC wire to sweep along (use
             :meth:`~Model.add_wire` to build it).  A curve_loop can be
             used for closed paths.
-        dim : default dimension for bare integer tags in *profiles*
-            (default 2).
+        dim : the dimension of plain tag numbers in *profiles*
+            (default 2, a surface; see :meth:`translate`).
         trihedron : how the profile frame is transported along the
             path.  One of ``"DiscreteTrihedron"`` (default),
             ``"CorrectedFrenet"``, ``"Fixed"``, ``"Frenet"``,

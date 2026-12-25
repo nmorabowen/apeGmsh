@@ -222,7 +222,8 @@ class Model(_HasLogging):
         dim :
             Topological dimension for bare int tags and
             ``target=None`` (0=point, 1=curve, 2=surface,
-            3=volume).  A label / physical group / part enumerates
+            3=volume): ``select(1, dim=2)`` is surface 1, also when
+            there is a solid 1.  A label / physical group / part enumerates
             every dimension it occupies; ``dim`` is **not** a
             post-filter.  When ``dim`` is given explicitly and the
             target has **no** entity at that dimension, ``select``

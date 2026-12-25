@@ -156,9 +156,12 @@ class _Sizing:
         size : float
             Target characteristic length on the resolved points.
         dim : int, optional
-            Disambiguation hint.  Used only when the input is a raw
-            int tag or when a label exists at multiple dimensions.
-            Leave as ``None`` (default) for label/PG/dimtag inputs.
+            The dimension of plain tag numbers.  ``None`` (default)
+            means points: ``set_size(1, ...)`` sizes point 1, also when
+            there is a solid 1; for the solid give ``(3, 1)`` or
+            ``dim=3``.  A number that no shape of that dimension has is
+            looked for from solids down to points.  Names and
+            ``(dim, tag)`` pairs do not use it.
 
         Example
         -------
@@ -178,8 +181,7 @@ class _Sizing:
         from apeGmsh.core._helpers import resolve_to_dimtags
 
         # Resolve to dimtags at native dim (label/PG aware).
-        # `dim` falls back to 0 only as the raw-int default to
-        # preserve the historical "bare ints are points" behaviour.
+        # A plain number is a point unless `dim` says otherwise.
         default_dim = 0 if dim is None else dim
         dimtags = resolve_to_dimtags(
             tags, default_dim=default_dim, session=self._mesh._parent,

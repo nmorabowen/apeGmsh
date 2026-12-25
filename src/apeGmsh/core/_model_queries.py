@@ -118,8 +118,16 @@ class _Queries:
         """
         Delete entities from the model.
 
+        A shape that bounds another one stays, with its label: Gmsh does
+        not delete the face of a solid, and says nothing.
+
         Parameters
         ----------
+        dim : int
+            The dimension of plain tag numbers: ``remove([1], dim=2)``
+            deletes surface 1, also when there is a solid 1.  A number that
+            no shape of dimension *dim* has is looked for from solids down
+            to points.
         recursive : bool
             If True, also delete all lower-dimensional entities that are
             exclusively owned by these entities.
@@ -135,10 +143,14 @@ class _Queries:
             gmsh.model.occ.remove(dim_tags, recursive=recursive)
             if sync:
                 gmsh.model.occ.synchronize()
-        for dt in dim_tags:
+        # Gmsh leaves a shape that bounds another one; a solid bounds none.
+        there = {e for dim in {d for d, _ in dim_tags} - {3}
+                 for e in gmsh.model.occ.getEntities(dim)}
+        gone = [dt for dt in dim_tags if tuple(dt) not in there]
+        for dt in gone:
             self._model._metadata.pop(dt, None)
-        cleanup_label_pgs(dim_tags)
-        self._model._log(f"removed {dim_tags} (recursive={recursive})")
+        cleanup_label_pgs(gone)
+        self._model._log(f"removed {gone} (recursive={recursive})")
 
     def remove_duplicates(
         self,
@@ -463,7 +475,10 @@ class _Queries:
         tags : int, label, PG name, ``(dim, tag)``, or list thereof.
             Strings are resolved as label first (Tier 1, ``g.labels``),
             then user physical-group name (Tier 2, ``g.physical``).
-        dim : default dimension for bare integer tags or string refs.
+        dim : the dimension of plain tag numbers: ``boundary(1, dim=2)``
+            is that of surface 1, also when there is a solid 1.  A number
+            that no shape of dimension *dim* has is looked for from solids
+            down to points.  A name brings its own dimensions.
         oriented : if True, return oriented boundary (signs on tags).
         combined : if True, return the boundary of the combined entities.
         recursive : if True, recurse down to dimension 0.
@@ -588,6 +603,11 @@ class _Queries:
     ) -> tuple[list[Tag], list[Tag]]:
         """
         Return entities adjacent to the given entity.
+
+        ``dim`` is the dimension of *tag*: ``adjacencies(1, dim=2)`` is
+        about surface 1, also when there is a solid 1.  If no shape of
+        dimension *dim* has the tag, it is looked for from solids down to
+        points.
 
         Returns
         -------
