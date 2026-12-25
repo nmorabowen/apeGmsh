@@ -8,11 +8,14 @@ added with `g.parts.add` was there twice.
   made before the session was opened were right.
 - When a session ends, the model that was current when it began is current again, also after an error, and the model of
   the ended session is removed. If the earlier model was that of a session that has ended too, an open session is current.
-  `SessionModelWarning` says when the earlier model cannot be made current. This holds in any order of ends, and for
-  sessions with the same name (sessions without a `model_name` in one script have the same name).
+  `SessionModelWarning` says when the earlier model cannot be made current. This holds in any order of ends.
+- Sessions with the same name work side by side (sessions without a `model_name` in one script have the same name). In
+  Gmsh the model of the second one is called `m (2)`, so `gmsh.model.setCurrent("m")` takes the first. `g.name`, the
+  files and what is written in `model.h5` keep the name you gave. The same holds if you made a raw Gmsh model `m` before
+  the session `m`.
 - With two sessions open, a call such as `g1.model.geometry.add_box(...)` works on the model of `g1`, and `g1.end()`
-  writes the model of `g1`. If that is not possible (a newer open session or raw model has the same name, or the model was
-  removed with raw Gmsh), `SessionModelError` names both sessions.
+  writes the model of `g1`. If that is not possible (a raw model that was added later has the name of its model, or raw
+  Gmsh removed its model), there is a `SessionModelError`.
 - A session that has ended no longer draws in the one that is open: after `with Part("p") as p: ...`, the call
   `p.model.geometry.add_box(...)` put the box into the open session. It now raises `SessionModelError`, as do `labels`,
   `physical` and the others that work on Gmsh. `file_path`, `g.parts.instances`, `edit.copy()` and the FEM data stay

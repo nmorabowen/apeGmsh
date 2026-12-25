@@ -525,7 +525,7 @@ class _SessionBase:
         session's model back.
         """
         own, foreign = self._gmsh_model, self._foreign_model()
-        if foreign is None:
+        if own is None or foreign is None:
             return
         if own not in _OPEN_MODELS or own.name not in gmsh.model.list():
             raise SessionModelError(
@@ -569,7 +569,6 @@ class _SessionBase:
             if found == 1:
                 gmsh.model.setCurrent(name)
                 gmsh.model.remove()
-                _STRAY_MODELS.discard(name)
             elif found:         # a raw model hides it
                 _STRAY_MODELS.add(name)
         back = (later[-1].name, 1) if later else own.before

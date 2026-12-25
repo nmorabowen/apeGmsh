@@ -76,7 +76,10 @@ closes. If you had a model of your own in raw Gmsh before the first session,
 Gmsh keeps running and that model is current again.
 
 With two sessions open at once, each call made from a session (`g1.model...`,
-`g2.mesh...`) works on the model of that session. Two rules apply:
+`g2.mesh...`) works on the model of that session. They can end in any order, and
+they can have the same name: Gmsh finds a model by its name, so the model of the
+second session `m` is called `m (2)` in Gmsh. `g.name`, the files and the
+messages keep the name that you gave. Two rules apply:
 
 - Write the call from the session. A composite kept in a variable
   (`geo = g1.model.geometry`) does not select the model of `g1`. While another
@@ -86,10 +89,15 @@ With two sessions open at once, each call made from a session (`g1.model...`,
   `part.edit` are not stopped, and work on the model of the other session.
   When that session has ended, the variable works again. `g.mesh.options` is
   never stopped: its options are those of Gmsh, and hold for every open session.
-- Give each session its own name. Gmsh finds a model by its name, so while two
-  open sessions have the same name, a call on the older one stops with
-  `SessionModelError`. If the older one ends first, nothing of it is written, a
-  warning says so, and its model is removed when the newer one ends.
+- With raw Gmsh, do not add a model with the name of a session that is open, and
+  do not remove the model of one. A model that you make current with
+  `gmsh.model.add` or `gmsh.model.setCurrent` stays current, and the calls of the
+  sessions work on it. But one with the name of a session's model hides that
+  model, and with two sessions open a call on a session whose model is hidden or
+  removed stops with `SessionModelError`. What apeGmsh cannot tell: after you
+  removed a model with raw Gmsh, a raw model with the name of a session's model
+  can be taken for the model of the session, which removes it when it ends, or
+  the other way round.
 
 After `end()` the composites still exist as Python objects, but the Gmsh model
 they worked on is gone. While another session is open, `model`, `labels`,

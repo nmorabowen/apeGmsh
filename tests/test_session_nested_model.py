@@ -2,7 +2,8 @@
 
 Gmsh calls work on the *current* model.  A session that ends gives Gmsh
 back to the model that was current when it began, and a session that is
-open but not current makes its model current when it is used.
+open but not current makes its model current when it is used.  Gmsh finds a
+model by its name, so the model of each session has a name of its own.
 """
 from __future__ import annotations
 
@@ -27,8 +28,7 @@ def _clean_gmsh(monkeypatch):
     if gmsh.isInitialized():
         gmsh.finalize()
     for name, value in (("_GMSH_INIT_COUNT", 0), ("_GMSH_IS_USERS", False),
-                        ("_OPEN_MODELS", []), ("_ENDED_MODELS", []),
-                        ("_STRAY_MODEL", None)):
+                        ("_OPEN_MODELS", []), ("_STRAY_MODELS", set())):
         monkeypatch.setattr(_session_mod, name, value, raising=False)
     yield
     if gmsh.isInitialized():
@@ -244,6 +244,19 @@ def test_drm_box_in_an_open_session():
     g.end()
 
 
+def test_drm_box_in_the_second_of_two_sessions_with_one_name():
+    first, second = _open("m"), _open("m")
+    _box(first, 1)
+    second.parts.add_DRM_box(
+        x_inner=(10, 2), x_layer=(5, 1), x_outer=(20, 2),
+        y_inner=(10, 2), y_layer=(5, 1), y_outer=(20, 2),
+        z_top=(5, 1), z_mid=(5, 1), z_bottom=(20, 2),
+    )
+    assert len(_volumes("m (2)")) > 1 and _volumes("m") == [1]
+    second.end()
+    first.end()
+
+
 def test_a_removed_outer_model_is_a_warning():
     g = _open("gone")
     part = Part("p").begin()
@@ -352,92 +365,170 @@ def test_a_kept_geometry_composite_is_refused_while_another_is_current():
 
 
 def test_two_open_sessions_with_one_name():
-    """Gmsh finds a model by its name, so the older one is out of reach
-    until the newer one ends: an error, never the wrong model."""
+    """Both work, each on its own model.  Only Gmsh sees the number."""
     g = _open("twin")
     _box(g, 1)
     part = Part("twin").begin()
     _box(part, 2)
-    with pytest.raises(_session_mod.SessionModelError) as err:
-        _box(g, 3)
-    assert "apeGmsh session 'twin'" in str(err.value)
-    assert "Part session 'twin'" in str(err.value)
-    assert _volumes() == [2]
-    part.end()
     _box(g, 3, x=5)
-    assert _volumes() == [1, 3]
+    _box(part, 4, x=5)
+    assert gmsh.model.list() == ["", "twin", "twin (2)"]
+    assert _volumes("twin") == [1, 3] and _volumes("twin (2)") == [2, 4]
+    assert g.name == part.name == "twin"
+    part.end()
+    _box(g, 5, x=20)
+    assert _volumes() == [1, 3, 5]
+    with Part("twin"):                  # the number is free again
+        assert gmsh.model.getCurrent() == "twin (2)"
     g.end()
 
 
-def test_the_older_of_two_sessions_with_one_name_ends_first(tmp_path):
-    g1 = _open("twin", save_to=tmp_path / "g1.h5", _artifacts=True)
-    _box(g1, 1)
-    g2 = _open("twin")
-    _box(g2, 2)
-    with pytest.warns(_session_mod.SessionModelWarning, match="nothing is written"):
+@pytest.mark.parametrize("notebook", [False, True])
+def test_two_sessions_without_model_name(notebook):
+    """Both have the name of the script, or none in a notebook."""
+    a, b = (apeGmsh(_artifacts=False) for _ in range(2))
+    if notebook:
+        a.name = b.name = ""
+    assert a.name == b.name
+    a.begin()
+    b.begin()
+    for x in range(0, 30, 10):
+        _box(a, 1, x=x)
+        _box(b, 2, x=x)
+        assert _volumes() == [2] * (x // 10 + 1)
+    assert a.model.queries.mass(1) == pytest.approx(1)
+    a.end()
+    _box(b, 3, x=50)
+    assert _volumes() == [2, 2, 2, 3]
+    b.end()
+
+
+def test_sessions_with_one_name_write_their_own_files(tmp_path):
+    """The older one ends first.  The files have the name the user gave."""
+    g1, g2 = (_open("twin", save_to=tmp_path / f"g{i}.h5", _artifacts=True)
+              for i in (1, 2))
+    for i, g in enumerate((g1, g2), start=1):
+        _box(g, i)
+        g.mesh.sizing.set_global_size(1.0)
+        g.mesh.generation.generate(dim=3)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", _session_mod.SessionModelWarning)
         g1.end()
-    assert not (tmp_path / "g1.h5").exists()
+        assert _volumes() == [2]
+        g2.end()
+    assert not gmsh.isInitialized()
+    for i in (1, 2):
+        fem = FEMData.from_h5(str(tmp_path / f"g{i}.h5"))
+        assert np.ptp(fem.nodes.coords, axis=0)[0] == pytest.approx(i)
+        assert fem.model_name == "twin"
+
+
+def test_a_name_that_the_user_has_in_gmsh_is_not_taken():
+    gmsh.initialize()
+    _raw_model("m", 7)
+    _raw_model("m (2)", 8)
+    with _open_with("m") as g:
+        _box(g, 1)
+        assert gmsh.model.list() == ["", "m", "m (2)", "m (3)"]
+        gmsh.model.setCurrent("m")      # the user's
+        assert _volumes() == [7]
+        with Part("p"):
+            pass
+        assert _volumes() == [7]
+    assert gmsh.model.list() == ["", "m", "m (2)"]
+    assert _volumes("m") == [7] and _volumes("m (2)") == [8]
+
+
+@pytest.mark.parametrize("clear", [gmsh.clear, gmsh.model.remove],
+                         ids=["clear", "remove"])
+def test_raw_gmsh_removes_the_model_between_two_sessions_with_one_name(clear):
+    """The second session has a name of its own also when the first model is
+    gone, so the first never works on it."""
+    first = _open("m")
+    _box(first, 1)
+    clear()
+    second = _open("m")
+    _box(second, 2)
+    for _ in range(2):
+        with pytest.raises(_session_mod.SessionModelError, match="was removed"):
+            _box(first, 3)
+        assert _volumes() == [2]
+        _box(second, 4, x=10)
+        assert _volumes() == [2, 4]
+        second.model.queries.remove([2], dim=3)
+    with pytest.warns(_session_mod.SessionModelWarning, match="nothing is written"):
+        first.end()
     assert _volumes() == [2]
-    g2.end()
+    second.end()
     assert not gmsh.isInitialized()
 
 
-@pytest.mark.filterwarnings("ignore:.* cannot be used now",
-                            "ignore:Part .* auto-persist failed:UserWarning")
+@pytest.mark.filterwarnings("ignore::apeGmsh._session.SessionModelWarning")
+def test_sessions_whose_models_were_cleared_never_share_one():
+    """After ``gmsh.clear()`` both would draw into Gmsh's empty model, or into
+    the next one that the user makes."""
+    a, b = _open("m"), _open("m")
+    gmsh.clear()
+    for session in (a, b):
+        with pytest.raises(_session_mod.SessionModelError, match="was removed"):
+            _box(session, 1)
+    _raw_model("mine", 7)
+    with pytest.raises(_session_mod.SessionModelError, match="was removed"):
+        _box(a, 1)
+    assert gmsh.model.list() == ["", "mine"] and _volumes() == [7]
+    b.end()
+    a.end()
+
+
 @pytest.mark.parametrize("names", [("m", "m"), ("x", "x")])
 def test_two_parts_with_one_name_and_the_older_ends_first(names, tmp_path):
-    """The model of the older part is out of reach when it ends.  It goes
-    with the newer one, and is never taken for the model of the session."""
     g = _open("m", save_to=tmp_path / "m.h5", _artifacts=True)
     _box(g, 1)
     p, q = (Part(name).begin() for name in names)
+    _box(p, 2)
     _box(q, 3)
     p.end()
     assert _volumes() == [3]
     q.end()
     assert gmsh.model.list() == ["", "m"] and _volumes() == [1]
-    _box(g, 5, x=9)
-    assert _volumes() == [1, 5]
+    g.parts.add(p, label="p", translate=(20, 0, 0))
+    g.parts.add(q, label="q", translate=(30, 0, 0))
+    assert _volumes() == [1, 2, 3]
     g.mesh.sizing.set_global_size(1.0)
     g.mesh.generation.generate(dim=3)
     g.end()
     fem = FEMData.from_h5(str(tmp_path / "m.h5"))
-    assert np.ptp(fem.nodes.coords, axis=0)[0] == pytest.approx(14)
+    assert np.ptp(fem.nodes.coords, axis=0)[0] == pytest.approx(33)
 
 
-@pytest.mark.filterwarnings("ignore:.* cannot be used now")
+@pytest.mark.filterwarnings("error::apeGmsh._session.SessionModelWarning")
 @pytest.mark.parametrize("raw", [None, "a", "b"])
 def test_three_sessions_with_any_names_and_any_order_of_ends(raw):
-    """After each end the open session begun last is current, and at the end
-    the user's own model; an ended model stays only while a newer one has
-    its name."""
+    """After each end the ended model is gone, the open session begun last is
+    current, and every open one works on its own; at the end the user's own
+    model is current."""
     for names in itertools.product("ab", repeat=3):
         for order in itertools.permutations(range(3)):
             if raw:
                 gmsh.initialize()
-                gmsh.model.add(raw)
-                gmsh.model.occ.addBox(0, 0, 0, 7, 1, 1)
-                gmsh.model.occ.synchronize()
-            sessions = []
+                _raw_model(raw, 7)
+            sessions, own = [], []
             for i, name in enumerate(names):
                 sessions.append(_open(name))
                 _box(sessions[i], i + 1)
-            left = dict(enumerate(names))
+                own.append([i + 1])
             for n, i in enumerate(order):
                 sessions[i].end()
-                still = set(order[n + 1:])
+                still = order[n + 1:]
                 if not still:
                     break
-                for k in sorted(left, reverse=True):
-                    if k not in still and names[k] not in [
-                            left[j] for j in left if j > k]:
-                        del left[k]
                 case = names, order, i
-                models = ["", *([raw] if raw else []), *left.values()]
-                assert gmsh.model.list() == models, case
-                top = max(still)
-                assert gmsh.model.getCurrent() == names[top], case
-                assert _volumes() == [top + 1], case
+                assert _volumes() == own[max(still)], case
+                assert len(gmsh.model.list()) == 1 + bool(raw) + len(still), case
+                for k in still:
+                    _box(sessions[k], 20 + n, x=50 * (n + 1))
+                    own[k].append(20 + n)
+                    assert _volumes() == own[k], case
             if raw:
                 assert gmsh.model.list() == ["", raw]
                 assert gmsh.model.getCurrent() == raw and _volumes() == [7]
@@ -773,36 +864,16 @@ def test_a_raw_model_with_the_name_of_an_inner_part_is_kept():
     assert _volumes("m") == [7]
     gmsh.model.setCurrent("m")
     gmsh.model.remove()
-    gmsh.model.setCurrent("m")          # what is left is that of the part
+    # Gmsh goes to the model of the part, which it could not remove.
+    assert gmsh.model.getCurrent() == "m" and _volumes() == [2]
     _box(g, 3, x=5)
     assert gmsh.model.getCurrent() == "g" and _volumes() == [1, 3]
     assert _volumes("m") == [2]
-    with Part("other"):
-        pass
-    assert gmsh.model.list() == ["", "g"]
+    with Part("m") as p:
+        _box(p, 4)
+        assert gmsh.model.getCurrent() == "m (2)"
+    assert gmsh.model.getCurrent() == "g" and _volumes() == [1, 3]
     g.end()
-
-
-def test_the_model_of_an_ended_part_is_not_taken_for_the_session():
-    """The part and the session have one name, and the user's raw model kept
-    the model of the part in Gmsh."""
-    base = _open("base")
-    g = _open("m")
-    _box(g, 1)
-    part = Part("m").begin()
-    _box(part, 2)
-    _raw_model("m", 7)
-    with pytest.warns(_session_mod.SessionModelWarning, match="a newer model"):
-        part.end()
-    gmsh.model.setCurrent("m")
-    gmsh.model.remove()
-    gmsh.model.setCurrent("m")          # what is left first is that of the part
-    assert _volumes() == [2]
-    _box(g, 3, x=5)
-    assert _volumes() == [1, 3]
-    assert gmsh.model.list() == ["", "base", "m"]
-    g.end()
-    base.end()
 
 
 def test_a_raw_model_with_the_name_of_the_outer_session_is_named():
@@ -822,56 +893,49 @@ def test_a_raw_model_with_the_name_of_the_outer_session_is_named():
     g.end()
 
 
-@pytest.mark.filterwarnings("ignore:.* cannot be used now")
 @pytest.mark.parametrize("nested", [False, True])
 def test_a_session_behind_a_raw_model_never_draws_into_a_third_one(nested):
-    """Three models have the name ``m``.  When ``x`` ends Gmsh reaches
-    neither session: a call is an error, not a shape in the model where Gmsh
-    happens to be.  The user can still choose the raw model."""
+    """When ``x`` ends Gmsh cannot reach the session: a call is an error, not
+    a shape in the model where Gmsh happens to be.  The user can still choose
+    the raw model."""
     x = _open("x")
-    m1 = _open("m")
-    _box(m1, 1)
-    m2 = _open("m")
-    _box(m2, 2)
+    m = _open("m")
+    _box(m, 2)
     _raw_model("m", 7)
     with pytest.warns(_session_mod.SessionModelWarning, match="a newer model"):
         x.end()
     if nested:
-        with pytest.warns(_session_mod.SessionModelWarning, match="a newer model"):
-            with Part("p") as p:
-                _box(p, 3)
-    for session in (m1, m2):
-        with pytest.raises(_session_mod.SessionModelError, match="'m'"):
-            _box(session, 5)
+        with Part("p") as p:
+            _box(p, 3)
+    with pytest.raises(_session_mod.SessionModelError, match="'m'.*raw"):
+        _box(m, 5)
     assert _volumes() == []
     gmsh.model.setCurrent("m")
-    _box(m2, 5, x=20)
+    _box(m, 5, x=20)
     assert _volumes() == [5, 7]
     gmsh.model.remove()
-    _box(m2, 6, x=20)
+    _box(m, 6, x=20)
     assert _volumes() == [2, 6]
-    m2.end()
-    _box(m1, 4, x=20)
-    assert _volumes() == [1, 4]
-    m1.end()
+    m.end()
 
 
-@pytest.mark.parametrize("empty_model", [True, False])
-def test_the_only_open_session_behind_a_raw_model_is_an_error(empty_model):
+def test_the_only_open_session_behind_a_raw_model_is_an_error():
+    """The model that was added for this is removed from the user's Gmsh."""
+    gmsh.initialize()
+    _raw_model("mine", 9)
     g = _open("m")
     _box(g, 1)
-    if not empty_model:                 # the one that Gmsh starts with
-        gmsh.model.setCurrent("")
-        gmsh.model.remove()
     part = Part("p").begin()
     _raw_model("m", 7)
     with pytest.warns(_session_mod.SessionModelWarning, match="a newer model"):
         part.end()
     with pytest.raises(_session_mod.SessionModelError, match="'m'.*raw"):
         _box(g, 5)
-    assert _volumes("m") == [7]
+    assert _volumes("m") == [7] and _volumes("mine") == [9]
     with pytest.warns(_session_mod.SessionModelWarning, match="nothing is written"):
         g.end()
+    assert gmsh.model.list() == ["", "mine", "m", "m"]
+    assert gmsh.model.getCurrent() == "mine"
 
 
 def test_a_lost_model_of_the_user_leaves_gmsh_to_the_open_session():
@@ -892,53 +956,26 @@ def test_a_lost_model_of_the_user_leaves_gmsh_to_the_open_session():
         g.end()
 
 
-@pytest.mark.parametrize("sessions", [1, 2, 3])
-def test_the_older_model_with_the_name_is_not_taken_for_the_session(sessions):
+@pytest.mark.parametrize("one_more", [False, True])
+def test_where_a_raw_removal_puts_gmsh_is_not_taken_for_the_session(one_more):
     """Raw Gmsh goes to the next model in its list when the current one is
-    removed.  That one has the name of the session, but is older."""
+    removed: here to that of another session."""
     gmsh.initialize()
     _raw_model("u", 9)
-    if sessions == 1:
-        _raw_model("m", 1)
-    else:
-        first = _open("m")
-        _box(first, 1)
+    first = _open("m")
+    _box(first, 1)
     g = _open("m")
     _box(g, 2)
-    last = _open("last") if sessions == 3 else None
+    last = _open("last") if one_more else None
     gmsh.model.setCurrent("u")
     gmsh.model.remove()
-    assert gmsh.model.getCurrent() == "m"
-    # Not ``_volumes()``, which selects by name.
-    assert gmsh.model.occ.getMass(3, 1) == pytest.approx(1)
+    assert gmsh.model.getCurrent() == "m" and _volumes() == [1]
     _box(g, 5, x=20)
     assert _volumes() == [2, 5]
     g.end()
     if last is not None:
         last.end()
     assert _volumes("m") == [1]
-
-
-def test_a_refused_call_leaves_gmsh_to_the_session_that_was_current():
-    """The refused call first removes the model of an ended part, and Gmsh
-    goes from there to the raw model ``u``."""
-    g1 = _open("m")
-    _box(g1, 1)
-    part = Part("k").begin()
-    _raw_model("k", 8)
-    part.end()
-    _raw_model("u", 9)
-    gmsh.model.setCurrent("k")
-    gmsh.model.remove()
-    g2 = _open("m")
-    _box(g2, 2)
-    with pytest.raises(_session_mod.SessionModelError, match="same name"):
-        _box(g1, 5)
-    assert gmsh.model.list() == ["", "m", "u", "m"]
-    _box(g2, 5, x=20)
-    assert _volumes() == [2, 5] and _volumes("u") == [9]
-    g2.end()
-    g1.end()
 
 
 def test_the_last_session_leaves_gmsh_on_a_model_of_the_user():
@@ -969,13 +1006,14 @@ def test_an_inner_model_that_raw_gmsh_removed_costs_the_outer_nothing():
     g.end()
 
 
-def test_a_session_that_gmsh_finalize_cut_off_is_refused():
+@pytest.mark.parametrize("name", ["g2", "g1"])
+def test_a_session_that_gmsh_finalize_cut_off_is_refused(name):
     g1 = _open("g1")
     _box(g1, 1)
     gmsh.finalize()
-    g2 = _open("g2")
+    g2 = _open(name)
     _box(g2, 2)
-    with pytest.raises(_session_mod.SessionModelError, match="'g1'.*'g2'"):
+    with pytest.raises(_session_mod.SessionModelError, match=f"'g1'.*'{name}'"):
         _box(g1, 3)
     assert _volumes() == [2]
     g2.end()
