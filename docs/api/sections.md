@@ -3,7 +3,8 @@
 Parametric structural cross-section builders. Each method creates
 3D geometry directly in the active session and returns an `Instance`
 with named sub-regions (flanges, web, end faces) ready for constraints
-and loads.
+and loads. A builder does not change the shapes that are already in the
+model.
 
 ## `g.sections`
 
