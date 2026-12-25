@@ -1140,13 +1140,20 @@ app.whenReady().then(() => {
   if (agentMode) mkdirSync(resolve(out!), { recursive: true });
   // The loader starts with the window, so the first open does not wait for a process and its HDF5 library to start (#3058).
   loader.warm();
+  const hidden = mode === "capture" || agentMode;
+  // On Linux Wayland, an unmapped hidden BrowserWindow stalls on the second
+  // `capturePage()` call in `settledCapture()` (UnknownVizError); Electron's
+  // offscreen compositor still uses hardware WebGL2 and needs no mapped surface.
+  const offscreen = hidden && process.platform === "linux";
+  const width = renderJob ? renderJob.spec.size[0] : particleRun ? PARTICLE_WINDOW[0] : 1600;
+  // A tall hidden window lets one still show the whole definition chain.
+  const height = renderJob ? renderJob.spec.size[1] : particleRun ? PARTICLE_WINDOW[1] : mode === "capture" ? 1900 : 1000;
   const w = new BrowserWindow({
     // ADR 0128 D9: a render window's page is the spec's size (at device scale 1, above).
-    width: renderJob ? renderJob.spec.size[0] : particleRun ? PARTICLE_WINDOW[0] : 1600,
-    // A tall hidden window lets one still show the whole definition chain.
-    height: renderJob ? renderJob.spec.size[1] : particleRun ? PARTICLE_WINDOW[1] : mode === "capture" ? 1900 : 1000,
+    width,
+    height,
     useContentSize: agentMode || particleRun,
-    show: mode !== "capture" && !agentMode,
+    show: !hidden,
     backgroundColor: "#16181d",
     title: "apeGmshViewer",
     webPreferences: {
@@ -1155,12 +1162,15 @@ app.whenReady().then(() => {
       sandbox: true,
       nodeIntegration: false,
       backgroundThrottling: false,
+      ...(offscreen ? { offscreen: true } : {}),
     },
   });
   win = w;
   w.setMenuBarVisibility(false);
   // Hiding the menu bar grows the page: a render page is put back at the spec's size.
-  if (renderJob) w.setContentSize(renderJob.spec.size[0], renderJob.spec.size[1]);
+  // On Linux, BrowserWindow also clamps initial hidden heights to the display workarea,
+  // so a hidden capture window is sized explicitly too.
+  if (renderJob || offscreen) w.setContentSize(width, height);
   // A page load drops the old page's subscriptions and the offers it listed.
   w.webContents.on("did-start-loading", pageLoading);
   // VU15 review: `did-start-loading` fires only when the page goes from idle to loading, so a reload while the page

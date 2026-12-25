@@ -156,6 +156,32 @@ export function abandonRender(reason: string): void {
 const CAPTURE_TRIES = Number(arg("capture-tries") ?? 10);
 /** The pause between two captures of one still: about a frame. */
 const CAPTURE_GAP_MS = 16;
+/** How long one `capturePage()` may block in Chromium's compositor before the run refuses it (`--hang-ms`). */
+const CAPTURE_HANG_MS = Number(arg("hang-ms") ?? 60000);
+
+/**
+ * One `capturePage()` bounded by `CAPTURE_HANG_MS`: the renderer watchdog
+ * (`watchdog.ts`) polls JS execution and cannot see a capture stalled inside
+ * Chromium's browser/Viz layer.
+ */
+function boundedCapture(w: BrowserWindow): Promise<Electron.NativeImage> {
+  return new Promise((resolveCapture, rejectCapture) => {
+    const timer = setTimeout(
+      () => rejectCapture(new Error(`capturePage timed out after ${CAPTURE_HANG_MS} ms (--hang-ms)`)),
+      CAPTURE_HANG_MS,
+    );
+    w.webContents.capturePage().then(
+      (img) => {
+        clearTimeout(timer);
+        resolveCapture(img);
+      },
+      (err) => {
+        clearTimeout(timer);
+        rejectCapture(err);
+      },
+    );
+  });
+}
 
 /**
  * The page of `w` as it settled: captured until two consecutive captures are
@@ -164,10 +190,10 @@ const CAPTURE_GAP_MS = 16;
  * `capture:still` both take their stills from it.
  */
 async function settledCapture(w: BrowserWindow): Promise<Electron.NativeImage | null> {
-  let img = await w.webContents.capturePage();
+  let img = await boundedCapture(w);
   for (let n = 1; n < CAPTURE_TRIES; n++) {
     await new Promise((r) => setTimeout(r, CAPTURE_GAP_MS));
-    const next = await w.webContents.capturePage();
+    const next = await boundedCapture(w);
     const same = next.toBitmap().equals(img.toBitmap());
     img = next;
     if (same) return img;
