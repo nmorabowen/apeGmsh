@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from apeGmsh.mesh.FEMData import FEMData
-from apeGmsh.opensees.aem import Elastic
+from apeGmsh.opensees import apeSees
+from apeGmsh.opensees.aem import AEMShearStrengthWarning, Concrete, Elastic
 from tests.opensees.aem._walls import (
     CONCRETE, ELASTIC, STEEL, T, E, G, chain, frame_mesh, pull, wall, wall_mesh,
 )
@@ -16,22 +18,33 @@ from tests.opensees.aem._walls import (
 pytestmark = pytest.mark.live
 
 
-@pytest.fixture
-def grid_shear() -> None:
-    """Skip on a fork build from before ``-gridShear`` (OpenSees#1430), which
-    says so and refuses every grid of blocks. A single row runs on it."""
+def _skip_without(option: str, ops: apeSees) -> None:
+    """Skip on a fork build from before ``option``, which says so and refuses."""
     from apeGmsh.opensees.emitter.live import get_ops
 
-    ops, _ = wall(wall_mesh(2, 2, 1.0, 1.0), material=ELASTIC)
     chain(ops)
     try:
         ops.analyze(steps=1)
     except RuntimeError as refusal:
-        if "option -gridShear is not supported by this build" not in str(refusal):
+        if f"option {option} is not supported by this build" not in str(refusal):
             raise
         pytest.skip(str(refusal))
     finally:
         get_ops().wipe()
+
+
+@pytest.fixture
+def grid_shear() -> None:
+    """``-gridShear`` (OpenSees#1430): without it a build refuses every grid of
+    blocks. A single row runs on it."""
+    _skip_without("-gridShear", wall(wall_mesh(2, 2, 1.0, 1.0), material=ELASTIC)[0])
+
+
+@pytest.fixture
+def principal(grid_shear: None) -> None:
+    """``-principal`` (OpenSees#1489), which came after ``-gfII``."""
+    _skip_without("-principal", wall(
+        wall_mesh(1, 2, 0.1, 0.2), material=replace(CONCRETE, principal=True))[0])
 
 
 def test_live_emitter_refuses_aem_blocks_on_stock() -> None:
@@ -39,7 +52,7 @@ def test_live_emitter_refuses_aem_blocks_on_stock() -> None:
 
     if get_backend_info().kind == "fork":
         pytest.skip("this pins the stock build's refusal")
-    ops, _ = wall(wall_mesh(1, 2, 0.5, 1.0))
+    ops, _ = wall(wall_mesh(1, 2, 0.25, 0.5))
     chain(ops)
     with pytest.raises(RuntimeError, match="Ladruno fork"):
         ops.analyze(steps=1)
@@ -225,6 +238,109 @@ def test_opening_one_face_costs_the_fracture_energy() -> None:
     assert max(force) == pytest.approx(CONCRETE.ft * area, rel=0.03)
     work = np.trapezoid(force, dx=1.0e-6)
     assert work == pytest.approx(CONCRETE.Gf * area, rel=0.03)
+
+
+# -- P4b: when a face cracks ------------------------------------------------------
+
+def _first_crack_in_shear(material: Concrete) -> float:
+    """The shear stress of the last whole step of 4 x 4 blocks of 0.10 m. The
+    outer blocks follow a uniform shear and the inner four are free."""
+    from apeGmsh.opensees.emitter.live import get_ops
+
+    n, h, step = 4, 0.1, 5.0e3
+    ops, blocks = wall(wall_mesh(n, n, n * h, n * h), material=material, supports={})
+    g = blocks.graph
+    outer = np.bincount(g.interface_blocks.ravel()) < 4
+    with ops.pattern.Plain(series=ops.timeSeries.Linear()) as p:
+        for tag, (x, y) in zip(g.block_tags[outer], g.centroids[outer]):
+            p.sp(node=int(tag), dof=1, value=y / 2.0 / G)
+            p.sp(node=int(tag), dof=2, value=x / 2.0 / G)
+    ops.fix(nodes=[int(t) for t in g.block_tags[outer]], dofs=(0, 0, 1))
+    chain(ops, step=step, handler="Transformation")
+    assert ops.analyze(steps=1) == 0
+    live, stress = get_ops(), 0.0
+    faces = live.getEleTags()
+    while not any(live.eleResponse(e, "damage")[0] for e in faces):
+        force = np.array([live.eleResponse(e, "forces") for e in faces])[:, 3:5]
+        along = np.column_stack([-g.normals[:, 1], g.normals[:, 0]])
+        shear = np.abs(np.einsum("nk,nk->n", force, along)) / (T * h)
+        stress = float(shear.mean())
+        assert shear == pytest.approx(stress, rel=1e-6) and stress < 2.0 * material.tau0
+        assert live.analyze(1) == 0
+    live.wipe()
+    return stress
+
+
+@pytest.mark.ladruno_fork
+def test_aligned_blocks_in_shear_crack_at_ft_with_principal(principal: None) -> None:
+    """In uniform shear the principal tension is the shear stress, so the first
+    crack belongs at ft. Without the option the faces wait for tau0."""
+    tau0 = 2.4 * CONCRETE.ft
+    with pytest.warns(AEMShearStrengthWarning):
+        without = _first_crack_in_shear(replace(CONCRETE, tau0=tau0))
+    with_it = _first_crack_in_shear(replace(CONCRETE, tau0=tau0, principal=True))
+    print(f"first crack: {without / 1e6:.2f} MPa without, {with_it / 1e6:.2f} MPa with -principal")
+    assert without == pytest.approx(tau0, rel=0.02)
+    assert with_it == pytest.approx(CONCRETE.ft, rel=0.02)
+
+
+@pytest.mark.ladruno_fork
+@pytest.mark.parametrize("change", [
+    {}, {"GfII": 200.0}, {"GfII": 1000.0}, {"tau0": 1.0e6}, {"principal": True},
+    {"principal": True, "tau0": 6.0e6, "mu": 0.0, "GfII": 150.0},  # rules between the two ends
+    {"principal": True, "tau0": 0.7 * 2.5e6, "GfII": 400.0},       # friction ends at ft
+], ids=str)
+@pytest.mark.parametrize("grid", [False, True])
+def test_the_fork_draws_the_snap_back_limit_where_the_bridge_does(
+    principal: None, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str],
+    grid: bool, change: dict[str, object],
+) -> None:
+    """Both leave out the last 1e-9 below the limit, and nothing more."""
+    from apeGmsh.opensees.emitter.live import get_ops
+
+    material = replace(CONCRETE, **change)
+    limit = material.longest_spring(grid=grid)
+    for below, fits in ((2.0e-9, True), (0.5e-9, False)):
+        size = limit * (1.0 - below)
+        fem = wall_mesh(2, 2, 2 * size, 2 * size) if grid else wall_mesh(1, 2, 0.1, 2 * size)
+        if fits:
+            wall(fem, material=material)
+        else:
+            with pytest.raises(ValueError, match="AEM.SNAP_BACK"):
+                wall(fem, material=material)
+        with monkeypatch.context() as unchecked:
+            unchecked.setattr(Concrete, "longest_spring", lambda self, *, grid: math.inf)
+            ops, _ = wall(fem, material=material)
+        chain(ops)
+        capfd.readouterr()
+        if fits:
+            assert ops.analyze(steps=1) == 0
+        else:
+            with pytest.raises(RuntimeError):
+                ops.analyze(steps=1)
+            assert "snap-back violation" in capfd.readouterr().err
+        get_ops().wipe()
+
+
+@pytest.mark.ladruno_fork
+def test_the_fork_takes_the_volumes_and_the_model_file(principal: None, tmp_path: Path) -> None:
+    """It refuses a block whose faces give two volumes, so on blocks of
+    different sizes the two volumes must be in the order of the nodes."""
+    from apeGmsh.opensees.emitter.live import get_ops
+
+    material = replace(CONCRETE, principal=True, GfII=300.0)
+    ops, blocks = wall(wall_mesh(3, 4, 0.6, 0.8, jitter=0.2), material=material, bars=True)
+    ops.recorder.Ladruno(file=str(tmp_path / "out.ladruno"), nodal_responses=("displacement",))
+    pull(ops, blocks, (1.0e4, -1.0e5))
+    chain(ops, step=0.5)
+    assert ops.analyze(steps=2) == 0
+    live = get_ops()
+    assert len(live.eleResponse(live.getEleTags()[0], "sigma2")) == 1
+    live.wipe()
+    live.model("basic", "-ndm", 2, "-ndf", 3)
+    live.aem("init", 1)
+    live.aem("model", "-file", str(tmp_path / "out.aem.h5"))
+    live.wipe()
 
 
 @pytest.mark.ladruno_fork
