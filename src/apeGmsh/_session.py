@@ -273,7 +273,7 @@ class _CompositeSlot:
         if session is None:
             raise AttributeError(
                 f"{owner.__name__}.{self._name} exists on a session only")
-        if len(_OPEN_MODELS) > 1:
+        if len(_OPEN_MODELS) > 1 and not session._is_current():
             session._use_own_model()
         try:
             return session.__dict__[self._name]
@@ -365,26 +365,41 @@ class _SessionBase:
             self.name, f"{type(self).__name__} session {self.name!r}", before)
         _OPEN_MODELS.append(self._gmsh_model)
 
-    def _use_own_model(self) -> None:
-        """Make this session's model current if another session's is.
+    def _is_current(self) -> bool:
+        """The usual case, told by one gmsh call: the session begun last
+        is the current one."""
+        own = self._gmsh_model
+        try:
+            return own is _OPEN_MODELS[-1] and gmsh.model.getCurrent() == own.name
+        except Exception:       # gmsh was finalized by a raw call
+            return False
 
-        A model that the user made with raw gmsh and made current stays
-        current.  Raises :class:`SessionModelError` when gmsh cannot give
-        the session's model back.
+    def _other_current_model(self) -> "_OpenModel | None":
+        """The other open session's model that is current, if one is.
+
+        ``None`` for a model that the user made with raw gmsh: it stays
+        current, as the user set it.
         """
         own = self._gmsh_model
         if own is None or own not in _OPEN_MODELS or not gmsh.isInitialized():
-            return
+            return None
         current = gmsh.model.getCurrent()
-        later = _OPEN_MODELS[_OPEN_MODELS.index(own) + 1:]
-        twin = next((m for m in later if m.name == own.name), None)
-        if current == own.name and twin is None:
+        holder = next(
+            (m for m in reversed(_OPEN_MODELS) if m.name == current), None)
+        return None if holder is own else holder
+
+    def _use_own_model(self) -> None:
+        """Make this session's model current if another session's is.
+
+        Raises :class:`SessionModelError` when gmsh cannot give the
+        session's model back.
+        """
+        own, other = self._gmsh_model, self._other_current_model()
+        if own is None or other is None:
             return
-        other = next(
-            (m for m in reversed(_OPEN_MODELS)
-             if m is not own and m.name == current), None)
-        if other is None:
-            return
+        twin = next(
+            (m for m in _OPEN_MODELS[_OPEN_MODELS.index(own) + 1:]
+             if m.name == own.name), None)
         if twin is not None:
             raise SessionModelError(
                 f"{own.session} cannot be used now: {twin.session} began "
@@ -737,9 +752,19 @@ class _SessionBase:
             offending call.
         """
         # A composite kept in a variable (``geo = g.model.geometry``) does
-        # not pass ``_CompositeSlot`` again; its build verbs pass here.
-        if len(_OPEN_MODELS) > 1:
-            self._use_own_model()
+        # not pass ``_CompositeSlot`` again.  Too late to switch here: a
+        # primitive has already made its shape when it is checked.
+        if len(_OPEN_MODELS) > 1 and not self._is_current():
+            other = self._other_current_model()
+            if other is not None and self._gmsh_model is not None:
+                raise SessionModelError(
+                    f"{operation}: called on {self._gmsh_model.session} "
+                    f"while Gmsh works on the model of {other.session}. "
+                    f"Write the call from the session, as in "
+                    f"g.model.geometry.add_box(...), which selects its "
+                    f"model; do not keep g.model.geometry in a variable "
+                    f"while another session is open."
+                )
         if getattr(self, "_fem", None) is None:
             return
         from .core._compose_errors import ChainPhaseError
