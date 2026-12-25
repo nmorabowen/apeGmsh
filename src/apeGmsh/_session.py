@@ -18,11 +18,14 @@ Subclasses MUST define ``_COMPOSITES`` as a class-level tuple of
 
 from __future__ import annotations
 
+import functools
 import importlib
+import inspect
 import threading
 import uuid
 import warnings
 from contextlib import contextmanager
+from operator import attrgetter
 from typing import TYPE_CHECKING, Any, ClassVar
 
 import gmsh
@@ -102,15 +105,22 @@ _GMSH_RUNTIME_LOCK = threading.RLock()
 class _OpenModel:
     """The gmsh model of one open session."""
 
-    __slots__ = ("name", "session", "before")
+    __slots__ = ("name", "nth", "session", "before")
 
     def __init__(self, name: str, session: str, before: "str | None") -> None:
         self.name = name
+        #: The models with this name, this one included, when it was added.
+        self.nth = gmsh.model.list().count(name)
         #: The session, as messages name it.
         self.session = session
         #: The model that was current when the session began; ``None`` when
         #: the session started gmsh, so there was none.
         self.before = before
+
+    def exists(self) -> bool:
+        """False when raw gmsh removed the model, also if one that is older
+        has its name."""
+        return gmsh.model.list().count(self.name) >= self.nth
 
 
 #: Open sessions' models, in the order the sessions began.
@@ -118,7 +128,8 @@ _OPEN_MODELS: list[_OpenModel] = []
 
 
 class SessionModelError(RuntimeError):
-    """The Gmsh model of an open session cannot be made current."""
+    """A call of a session cannot work on the Gmsh model of that session:
+    the session has ended, or the model of another one is current."""
 
 
 class SessionModelWarning(UserWarning):
@@ -301,6 +312,87 @@ class _CompositeSlot(property):
         session.__dict__[self._name] = value
 
 
+#: What needs no Gmsh model: these answer from Python records and files,
+#: so they stay in use after ``end()``.
+_USABLE_AFTER_END = frozenset({
+    "constraints", "reinforce", "embed", "rebar", "loads", "displacements",
+    "masses", "decoupled_nodes", "building", "mesh_selection",
+    "parts.get", "parts.labels",
+    "edit.copy", "edit.pattern_linear", "edit.pattern_polar",
+    "model.queries.plane", "model.queries.registry",
+    "mesh.viewer", "mesh.render", "mesh.queries.get_fem_data",
+    "view.count", "view.list_views",
+    "plot.clear", "plot.figsize", "plot.savefig", "plot.show", "plot.use_axes",
+})
+
+
+class _GuardedMethod:
+    """A public method of a composite of a session.
+
+    A composite kept in a variable (``geo = g.model.geometry``) does not
+    pass ``_CompositeSlot`` again.  Looking the method up is the last
+    moment before it runs: when Gmsh does not work on the model of the
+    session, what is found is a function that raises, so the call neither
+    draws in the model of another session nor answers from it.
+    """
+
+    def __init__(self, cls: type, name: str, path: str, session_of: Any) -> None:
+        self._cls = cls
+        self._name = name
+        self._path = f"{path}.{name}"
+        self._session_of = session_of
+        self._after_end = not _USABLE_AFTER_END.isdisjoint((path, self._path))
+
+    def __get__(self, composite: Any, owner: type) -> Any:
+        method = getattr(self._cls, self._name)
+        if composite is None:
+            return method
+        method = method.__get__(composite, owner)
+        session = self._session_of(composite)
+        if len(_OPEN_MODELS) == 1 and _OPEN_MODELS[0] is session._gmsh_model:
+            return method
+        if self._after_end and session._ended:
+            return method
+        error = session._model_error(f"{self._path}()")
+        if error is None:
+            return method
+
+        @functools.wraps(method)
+        def refuse(*args: Any, **kwargs: Any) -> Any:
+            raise SessionModelError(error)
+
+        return refuse
+
+
+@functools.cache
+def _guarded(cls: type, path: str, back: str) -> type:
+    """*cls* with each public method a :class:`_GuardedMethod`."""
+    methods = {
+        name: _GuardedMethod(cls, name, path, attrgetter(back))
+        for name in dir(cls)
+        if not name.startswith("_")
+        and inspect.isfunction(inspect.getattr_static(cls, name))
+    }
+    return type(cls.__name__, (cls,), {
+        "__slots__": (), "__module__": cls.__module__,
+        "__qualname__": cls.__qualname__, "__doc__": cls.__doc__, **methods,
+    })
+
+
+def _guard(composite: Any, name: str) -> Any:
+    """Guard *composite* of a session and the composites inside it."""
+    back = "_part" if name == "edit" else "_parent"
+    if name in ("model", "mesh"):
+        # Their public attributes are composites (``g.model.geometry``),
+        # which know the session through ``_model`` / ``_mesh``.
+        for sub, value in vars(composite).items():
+            if not sub.startswith("_"):
+                value.__class__ = _guarded(
+                    type(value), f"{name}.{sub}", f"_{name}.{back}")
+    composite.__class__ = _guarded(type(composite), name, back)
+    return composite
+
+
 class _SessionBase:
     """Base class for objects that own a Gmsh session and parent composites."""
 
@@ -354,6 +446,8 @@ class _SessionBase:
         self._auto_pg_from_label: bool = False
         # This session's entry in ``_OPEN_MODELS``, from ``begin()`` on.
         self._gmsh_model: _OpenModel | None = None
+        # True from ``end()`` until the next ``begin()``.
+        self._ended: bool = False
         # Pre-declare composite slots as None
         for attr_name, _, _, _ in self._COMPOSITES:
             setattr(self, attr_name, None)
@@ -378,9 +472,13 @@ class _SessionBase:
             if _GMSH_INIT_COUNT > 1 or _GMSH_IS_USERS else None
         )
         gmsh.model.add(self.name)
-        self._gmsh_model = _OpenModel(
-            self.name, f"{type(self).__name__} session {self.name!r}", before)
+        self._gmsh_model = _OpenModel(self.name, self._said(), before)
+        self._ended = False
         _OPEN_MODELS.append(self._gmsh_model)
+
+    def _said(self) -> str:
+        """The session, as messages name it."""
+        return f"{type(self).__name__} session {self.name!r}"
 
     def _is_current(self) -> bool:
         """The usual case, told by one gmsh call: the session begun last
@@ -398,12 +496,44 @@ class _SessionBase:
         current, as the user set it.
         """
         own = self._gmsh_model
-        if own is None or own not in _OPEN_MODELS or not gmsh.isInitialized():
+        if own is None or not gmsh.isInitialized():
             return None
         current = gmsh.model.getCurrent()
         holder = next(
             (m for m in reversed(_OPEN_MODELS) if m.name == current), None)
         return None if holder is own else holder
+
+    def _model_error(self, call: str) -> str | None:
+        """Why *call* must not run now, or ``None`` when it can: Gmsh works
+        on the session's model, or on one that the user made current."""
+        if self._ended:
+            return (f"{call} was called on {self._said()}, which has ended: "
+                    f"its Gmsh model no longer exists. Call it before the "
+                    f"session ends.")
+        if self._is_current():
+            return None
+        other = self._other_current_model()
+        if other is None:
+            return None
+        return (f"{call} was called on {self._said()} while Gmsh works on the "
+                f"model of {other.session}. Write the call from the session, "
+                f"as in g.model.geometry.add_box(...), which selects its "
+                f"model; do not keep a part of the session, such as "
+                f"g.model.geometry, in a variable while another session is "
+                f"open.")
+
+    def _check_model(self, call: str) -> None:
+        """Raise :class:`SessionModelError` when *call* must not run now."""
+        if len(_OPEN_MODELS) == 1 and _OPEN_MODELS[0] is self._gmsh_model:
+            return
+        error = self._model_error(call)
+        if error is None:
+            return
+        if call.startswith("g.model.<geometry>"):
+            # ``Model._register`` asks after the shape was made.
+            error += (" The shape that the call made is in the model that is "
+                      "current now; remove it there.")
+        raise SessionModelError(error)
 
     def _use_own_model(self) -> None:
         """Make this session's model current if another session's is.
@@ -414,6 +544,12 @@ class _SessionBase:
         own, other = self._gmsh_model, self._other_current_model()
         if own is None or other is None:
             return
+        if own not in _OPEN_MODELS or not own.exists():
+            raise SessionModelError(
+                f"{own.session} cannot be used: its Gmsh model was removed "
+                f"with raw Gmsh, and the current model is that of "
+                f"{other.session}."
+            )
         twin = next(
             (m for m in _OPEN_MODELS[_OPEN_MODELS.index(own) + 1:]
              if m.name == own.name), None)
@@ -424,12 +560,6 @@ class _SessionBase:
                 f"finds a model by its name. End that session first, or "
                 f"give each session its own name."
             )
-        if own.name not in gmsh.model.list():
-            raise SessionModelError(
-                f"{own.session} cannot be used: its Gmsh model was removed "
-                f"or renamed with raw Gmsh, and the current model is that "
-                f"of {other.session}."
-            )
         gmsh.model.setCurrent(own.name)
 
     def _drop_model(self) -> None:
@@ -439,6 +569,7 @@ class _SessionBase:
         back to that one.
         """
         own, self._gmsh_model = self._gmsh_model, None
+        self._ended = own is not None
         if own is None or own not in _OPEN_MODELS or not gmsh.isInitialized():
             return
         later = _OPEN_MODELS[_OPEN_MODELS.index(own) + 1:]
@@ -448,7 +579,7 @@ class _SessionBase:
                 m.before = own.before
         if _GMSH_INIT_COUNT == 1 and not _GMSH_IS_USERS:
             return      # the release finalizes gmsh next
-        if own.name in gmsh.model.list() and all(
+        if own.exists() and all(
                 m.name != own.name for m in later):
             gmsh.model.setCurrent(own.name)
             gmsh.model.remove()
@@ -768,20 +899,9 @@ class _SessionBase:
             Surfaces in the error message so users can pinpoint the
             offending call.
         """
-        # A composite kept in a variable (``geo = g.model.geometry``) does
-        # not pass ``_CompositeSlot`` again.  Too late to switch here: a
-        # primitive has already made its shape when it is checked.
-        if len(_OPEN_MODELS) > 1 and not self._is_current():
-            other = self._other_current_model()
-            if other is not None and self._gmsh_model is not None:
-                raise SessionModelError(
-                    f"{operation}: called on {self._gmsh_model.session} "
-                    f"while Gmsh works on the model of {other.session}. "
-                    f"Write the call from the session, as in "
-                    f"g.model.geometry.add_box(...), which selects its "
-                    f"model; do not keep g.model.geometry in a variable "
-                    f"while another session is open."
-                )
+        # Also for what ``_GuardedMethod`` cannot stop: a method kept in a
+        # variable (``add = g.model.geometry.add_box``).
+        self._check_model(operation)
         if getattr(self, "_fem", None) is None:
             return
         from .core._compose_errors import ChainPhaseError
@@ -804,7 +924,7 @@ class _SessionBase:
             try:
                 mod = importlib.import_module(module_path, package=__package__)
                 cls = getattr(mod, class_name)
-                setattr(self, attr_name, cls(self))
+                setattr(self, attr_name, _guard(cls(self), attr_name))
             except ImportError as exc:
                 if is_optional:
                     setattr(

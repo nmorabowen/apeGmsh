@@ -273,6 +273,10 @@ def _from_gmsh(
     from .FEMData import (
         NodeComposite, ElementComposite, MeshInfo, _compute_bandwidth,
     )
+    from .._session import _SessionBase
+
+    if isinstance(session, _SessionBase):
+        session._check_model("get_fem_data()")
 
     # ── 1. Extract ────────────────────────────────────────────
     (node_tags, node_coords, elem_tags, groups,
@@ -880,10 +884,11 @@ def _from_msh(
     from .FEMData import (
         NodeComposite, ElementComposite, MeshInfo, _compute_bandwidth,
     )
-    from .._session import _gmsh_acquire, _gmsh_release
+    from .._session import _SessionBase
 
-    _gmsh_acquire()
-    try:
+    # A session of its own: the file is loaded into a Gmsh model that is
+    # removed afterwards, not into the model of an open session.
+    with _SessionBase("from_msh"):
         gmsh.option.setNumber("General.Terminal", 0)
         gmsh.merge(str(path))
 
@@ -922,7 +927,5 @@ def _from_msh(
             gmsh_source=gmsh_source,
             entity=entity,
         )
-    finally:
-        _gmsh_release()
 
     return cls(nodes=nodes, elements=elements, info=info)
