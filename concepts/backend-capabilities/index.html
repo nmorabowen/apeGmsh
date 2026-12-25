@@ -3987,8 +3987,9 @@ supports and diaphragm nodes) gets in-plane stiffness. An older build
 condenses the diaphragm onto the outer loop only. The diaphragm passes the
 constant-strain patch test from fork build <code>b6d3e3d2</code> on; on <code>c83ee812e</code> its
 in-plane stiffness reads about a quarter low. So the live route and every
-emitted deck refuse these options on a build not measured to carry
-<code>b6d3e3d2</code>.</p>
+emitted deck refuse these options on a build that neither lists the
+<code>membraneDiaphragmOptions</code> capability in its <code>ladrunoSchema()</code> nor is
+measured to carry <code>b6d3e3d2</code>.</p>
 <h3 id="integrators">Integrators<a class="headerlink" href="#integrators" title="Permanent link">&para;</a></h3>
 <!-- capability-map:integrators -->
 <p><code>CentralDifferenceLadruno</code>, <code>CentralDifferenceSMS</code>, <code>ExplicitBathe</code>,
@@ -4047,10 +4048,14 @@ are unaffected and run on any build.</p>
 <p>These need fork build <code>c83ee812e</code> or later. <code>FORK_PIN</code>
 (<code>ladruno-v20261023</code>) carries it. An older build does not refuse what it
 cannot do: some features give a different answer, and one ends the
-process. No command marks these features, so apeGmsh checks the build by
-its <code>ladrunoBuild</code> sha, against the builds measured to carry <code>c83ee812e</code>.
-It refuses stock OpenSees and every other build, including an unmeasured
-newer one.</p>
+process. No command marks these features. For the two that apeGmsh refuses,
+it asks the build whether its <code>ladrunoSchema()</code> lists the capability:
+<code>asdShellPDelta</code> for <code>-pDelta</code>, and <code>feastModalProperties</code> for
+<code>modalProperties</code> after <code>eigen -feast</code>. The second name does not promise that
+FEAST is compiled in: a build without MKL lists it and refuses <code>eigen -feast</code>
+itself. A build that carries the features but predates the names is accepted
+by its <code>ladrunoBuild</code> sha, against the builds measured to carry <code>c83ee812e</code>.
+Stock OpenSees and every other build are refused.</p>
 <ul>
 <li><strong><code>ASDShellQ4</code> / <code>ASDShellT3</code> <code>p_delta=True</code></strong> (<code>-pDelta</code>) adds the
   initial-stress stiffness of the current membrane forces, for gravity, then
