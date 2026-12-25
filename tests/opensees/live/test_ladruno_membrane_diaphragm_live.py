@@ -32,7 +32,8 @@ import pytest
 
 from apeGmsh.opensees import apeSees
 from apeGmsh.opensees._internal.build.stage_emit import (
-    fork_build_has_membrane_wp208,
+    MEMBRANE_WP208_GUARD,
+    fork_build_passes,
 )
 from apeGmsh.opensees.emitter import live
 from tests.opensees.fixtures.fem_stub import FEMStub, _ElementsStub, _NodesStub
@@ -45,18 +46,18 @@ _S, _H, _EPS = 2.0, 0.5, 1e-4
 
 @pytest.fixture(autouse=True)
 def _require_wp208() -> None:
-    """Run on a build measured to carry fork WP-208 (``b6d3e3d2``), the
-    table the live route and the decks check
-    (``stage_emit.FORK_BUILD_HAS_MEMBRANE_WP208``).  Below it the live
+    """Run on a build that promises or is measured to carry fork WP-208
+    (``b6d3e3d2``), the check of the live route and the decks
+    (``stage_emit.MEMBRANE_WP208_GUARD``).  Below it the live
     route refuses these options, so there is nothing to measure.  A probe
     of the parser cannot stand in: an older build refuses every option it
     does not know, and ``c83ee812e`` parses them but fails the patch
     test."""
-    build = live.get_backend_info().build
-    if not fork_build_has_membrane_wp208(build):
+    info = live.get_backend_info()
+    if not fork_build_passes(MEMBRANE_WP208_GUARD, info):
         pytest.skip(
-            f"fork build {build!r} is not one measured to carry b6d3e3d2 "
-            "(fork WP-208)")
+            f"fork build {info.build!r} neither promises nor is measured to "
+            "carry b6d3e3d2 (fork WP-208)")
 
 
 def test_the_bound_build_accepts_f11() -> None:

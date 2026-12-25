@@ -481,7 +481,8 @@ class EigenResult:
         After :meth:`apeSees.eigen_feast` this needs a fork build at or
         after ``c83ee812e`` (fork WP-203: ``modalProperties`` after
         ``eigen -feast``); an older build ends the process there, so any
-        build not measured to carry it
+        build whose ``ladrunoSchema`` does not list
+        ``feastModalProperties`` and that is not measured to carry it
         (``stage_emit.FORK_BUILD_HAS_C83``) is refused before the call.
         :meth:`apeSees.modal_properties` remains the one-call route for an
         ARPACK / LAPACK solve.
@@ -491,15 +492,16 @@ class EigenResult:
         ``RuntimeError`` for a FEAST solve on such a build.
         """
         from .._internal.build.stage_emit import (
-            FEAST_MODAL_PROPERTIES_MESSAGE,
-            fork_build_has_c83,
+            FEAST_MODAL_PROPERTIES_GUARD,
+            fork_build_passes,
         )
         from ..emitter.live import get_backend_info
         from .modal import ModalPropertiesResult
 
         self._checked_solve("modal_properties")
-        if self._feast and not fork_build_has_c83(get_backend_info().build):
-            raise RuntimeError(FEAST_MODAL_PROPERTIES_MESSAGE)
+        if self._feast and not fork_build_passes(
+                FEAST_MODAL_PROPERTIES_GUARD, get_backend_info()):
+            raise RuntimeError(FEAST_MODAL_PROPERTIES_GUARD.message)
         properties = self._live.modal_properties(unorm=unorm)
         return ModalPropertiesResult(
             eigenvalues=np.asarray(self.eigenvalues, dtype=np.float64),

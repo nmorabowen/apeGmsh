@@ -209,16 +209,19 @@ def engine_has_capability(
 
 
 class ForkBuildAllowlist(NamedTuple):
-    """Ladruno fork builds that an emitted deck accepts by exact sha.
+    """Ladruno fork builds that an emitted deck accepts by exact sha, or by
+    the :attr:`capability` they promise.
 
     The deck asks the running build for ``ladrunoBuild``.  A build without
     the command runs on when :attr:`stock_runs` (stock OpenSees, which the
     guard says is right) and stops otherwise (a fork-only feature that
-    stock ignores).  A build with it must answer one of :attr:`builds`,
+    stock ignores).  A build with it must answer one of :attr:`builds`, or
+    pass the :class:`ForkBuildCapability` check for :attr:`capability`,
     else the deck stops with :attr:`message`: an unknown, unmeasured or
     unanswering fork build is refused (fail closed).  Used where no
     command marks the fix, so no :class:`ForkBuildFloor` probe can
-    (#2516).
+    (#2516).  The shas keep the builds that carry the fix but predate its
+    capability.  The live route asks :func:`fork_build_passes`.
     """
 
     #: The accepted ``ladrunoBuild()`` answers, 40 lowercase hex each.
@@ -231,6 +234,26 @@ class ForkBuildAllowlist(NamedTuple):
     #: ``ladrunoBuild`` runs on iff its ``version`` answer starts with
     #: ``X.Y.Z`` at or after this; any other answer stops the deck.
     stock_min_version: "tuple[int, int, int] | None" = None
+    #: The ``ladrunoSchema`` v1 capability that promises the fix, or
+    #: ``None`` when only :attr:`builds` pass.
+    capability: "str | None" = None
+
+
+def fork_build_passes(guard: ForkBuildAllowlist, info: "BackendInfo") -> bool:
+    """Whether ``info`` describes a fork build that passes ``guard``: a sha
+    in its ``builds``, or a schema that lists its ``capability``
+    (:func:`engine_has_capability`).
+
+    Stock is always ``False``: whether stock runs is the caller's
+    question.  So an unknown schema (``info.schema is None``) never
+    reaches :func:`engine_has_capability`, which passes stock.
+    """
+    if info.build in guard.builds:
+        return True
+    return (
+        guard.capability is not None and info.schema is not None
+        and engine_has_capability(
+            ForkBuildCapability(guard.capability, guard.message), info, None))
 
 
 #: A check an emitted deck runs on the build at its start.
@@ -295,12 +318,24 @@ LADRUNO_NODE_REGION_GUARD = ForkBuildCapability(
 #: ``modalProperties`` after ``eigen -feast``.
 C83_FORK_COMMIT = "c83ee812e1fa53d870004687e6b2a26e24e89d1d"
 
+#: The ``ladrunoSchema`` v1 capability that promises ``-pDelta`` on
+#: ``ASDShellQ4`` and ``ASDShellT3`` (fork WP-205, WP-209).
+ASDSHELL_PDELTA_CAPABILITY = "asdShellPDelta"
+
+#: The ``ladrunoSchema`` v1 capability that promises that, when
+#: ``eigen -feast`` runs, ``modalProperties`` after it is right and does
+#: not end the process (fork WP-203).  It does not promise that FEAST is
+#: compiled in: a build without MKL lists it and refuses ``eigen -feast``.
+FEAST_MODAL_PROPERTIES_CAPABILITY = "feastModalProperties"
+
 #: Fork builds measured for :data:`C83_FORK_COMMIT`, by exact
 #: ``ladrunoBuild()`` sha: does the build carry it?  No command marks these
 #: features, and a sha cannot be ordered, so a build joins only once its
-#: ancestry is checked on the fork, and every fork build not listed
-#: ``True`` is refused (fail closed).  A ``FORK_PIN`` bump adds its row (a
-#: unit lock fails otherwise).
+#: ancestry is checked on the fork, and a fork build not listed ``True``
+#: passes only by the capability of the feature it needs,
+#: :data:`ASDSHELL_PDELTA_CAPABILITY` or
+#: :data:`FEAST_MODAL_PROPERTIES_CAPABILITY` (fail closed).  A
+#: ``FORK_PIN`` bump adds its row (a unit lock fails otherwise).
 FORK_BUILD_HAS_C83: dict[str, bool] = {
     # The maintainer's Linux venv build (4b55b87cd): c83ee812e is its ancestor
     # (GitHub compare: ahead 1633, behind 0). It was built with 4 files
@@ -406,8 +441,10 @@ ASDSHELL_PDELTA_MESSAGE = (
     f"{C83_FORK_COMMIT[:9]} honours. Stock OpenSees and older fork builds "
     "accept the token and run without the geometric stiffness, a wrong "
     "answer with no warning (apeGmsh PR #2493). The running OpenSees has "
-    "no ladrunoBuild command, or its ladrunoBuild sha is not one measured "
-    "to carry that commit. Rebuild the Ladruno fork at FORK_PIN."
+    "no ladrunoBuild command, or its ladrunoSchema does not list the "
+    f"{ASDSHELL_PDELTA_CAPABILITY} capability and its ladrunoBuild sha is "
+    "not one measured to carry that commit. Rebuild the Ladruno fork at "
+    "FORK_PIN."
 )
 
 #: The guard a deck with an ASD shell ``-pDelta`` element runs: stock is
@@ -416,7 +453,8 @@ ASDSHELL_PDELTA_GUARD = ForkBuildAllowlist(
     builds=tuple(sorted(
         sha for sha, ok in FORK_BUILD_HAS_C83.items() if ok)),
     message=ASDSHELL_PDELTA_MESSAGE,
-    stock_runs=False)
+    stock_runs=False,
+    capability=ASDSHELL_PDELTA_CAPABILITY)
 
 
 def is_asdshell_p_delta(
@@ -435,10 +473,21 @@ FEAST_MODAL_PROPERTIES_MESSAGE = (
     "needs a Ladruno fork build at or after fork commit "
     f"{C83_FORK_COMMIT[:9]} (fork WP-203). An older build ends the "
     "process (DomainModalProperties: inconsistent eigenvector matrix and "
-    "ID), and the running build's ladrunoBuild sha is not one measured to "
-    "carry that commit. Rebuild the Ladruno fork at FORK_PIN, or call "
-    "apeSees.modal_properties, which runs its own ARPACK solve."
+    "ID), and the running build's ladrunoSchema does not list the "
+    f"{FEAST_MODAL_PROPERTIES_CAPABILITY} capability and its ladrunoBuild "
+    "sha is not one measured to carry that commit. Rebuild the Ladruno "
+    "fork at FORK_PIN, or call apeSees.modal_properties, which runs its own "
+    "ARPACK solve."
 )
+
+#: The check :meth:`EigenResult.modal_properties` makes after
+#: ``eigen_feast``, with the shas of :data:`ASDSHELL_PDELTA_GUARD`.  Live
+#: only: no deck runs it.
+FEAST_MODAL_PROPERTIES_GUARD = ForkBuildAllowlist(
+    builds=ASDSHELL_PDELTA_GUARD.builds,
+    message=FEAST_MODAL_PROPERTIES_MESSAGE,
+    stock_runs=False,
+    capability=FEAST_MODAL_PROPERTIES_CAPABILITY)
 
 
 #: The Ladruno fork commit (fork WP-208) from which a
@@ -447,11 +496,16 @@ FEAST_MODAL_PROPERTIES_MESSAGE = (
 #: them, a uniform stretch reads ``R / (E t eps S)`` = 0.72 to 0.74.
 MEMBRANE_WP208_FORK_COMMIT = "b6d3e3d212430c85760ec8f8e344c8a7bfbad92f"
 
+#: The ``ladrunoSchema`` v1 capability that promises the
+#: ``LadrunoMembrane`` options of :data:`MEMBRANE_WP208_FORK_COMMIT`.
+MEMBRANE_WP208_CAPABILITY = "membraneDiaphragmOptions"
+
 #: Fork builds measured for :data:`MEMBRANE_WP208_FORK_COMMIT`, by exact
 #: ``ladrunoBuild()`` sha.  No command marks WP-208, so no
 #: :class:`ForkBuildFloor` probe can, and a sha cannot be ordered: a build
 #: joins once its ancestry is checked on the fork (GitHub compare), and
-#: every fork build not listed ``True`` is refused (fail closed).  A
+#: a fork build not listed ``True`` passes only by
+#: :data:`MEMBRANE_WP208_CAPABILITY` (fail closed).  A
 #: ``FORK_PIN`` bump adds its row (a unit lock fails otherwise).
 FORK_BUILD_HAS_MEMBRANE_WP208: dict[str, bool] = {
     # The floor commit itself.
@@ -563,8 +617,10 @@ MEMBRANE_WP208_MESSAGE = (
     "c83ee812e accepts them with an in-plane stiffness 26 to 28 percent "
     "low, a wrong answer with no warning, and older builds and stock "
     "OpenSees refuse them. The running OpenSees has no ladrunoBuild "
-    "command, or its ladrunoBuild sha is not one measured to carry that "
-    "commit. Rebuild the Ladruno fork at FORK_PIN."
+    "command, or its ladrunoSchema does not list the "
+    f"{MEMBRANE_WP208_CAPABILITY} capability and its ladrunoBuild sha is "
+    "not one measured to carry that commit. Rebuild the Ladruno fork at "
+    "FORK_PIN."
 )
 
 #: The guard a deck with such a membrane runs: stock is refused too, since
@@ -573,7 +629,8 @@ MEMBRANE_WP208_GUARD = ForkBuildAllowlist(
     builds=tuple(sorted(
         sha for sha, ok in FORK_BUILD_HAS_MEMBRANE_WP208.items() if ok)),
     message=MEMBRANE_WP208_MESSAGE,
-    stock_runs=False)
+    stock_runs=False,
+    capability=MEMBRANE_WP208_CAPABILITY)
 
 
 def is_membrane_wp208(
@@ -600,12 +657,19 @@ def is_membrane_wp208(
 #: (``tests/opensees/live/test_beam_uniform_3d_trapezoid_live.py``).
 BEAM3D_PARTIAL_LOAD_FORK_COMMIT = "34df942c75fa8006da7fa930d32645c0fd37b20f"
 
+#: The ``ladrunoSchema`` v1 capability that promises the 3-D partial load
+#: on :data:`BEAM3D_PARTIAL_LOAD_FLOOR_ELEMENTS` and everything
+#: :data:`FORCE_BEAM_PARTIAL_LOAD_CAPABILITY` promises, so it is enough for
+#: a load that also reaches a ``forceBeamColumn``
+#: (:class:`Beam3dPartialLoadTargets`).
+BEAM3D_PARTIAL_LOAD_CAPABILITY = "beam3dPartialLoad"
+
 #: Fork builds measured for :data:`BEAM3D_PARTIAL_LOAD_FORK_COMMIT`, by
 #: exact ``ladrunoBuild()`` sha.  No command marks the load, so no
 #: :class:`ForkBuildFloor` probe can, and a sha cannot be ordered: a build
 #: joins once its ancestry is checked on the fork by a GitHub compare
-#: (a build GitHub cannot see is not listed), and every fork build not
-#: listed ``True`` is refused
+#: (a build GitHub cannot see is not listed), and a fork build not listed
+#: ``True`` passes only by :data:`BEAM3D_PARTIAL_LOAD_CAPABILITY`
 #: (fail closed).  A ``FORK_PIN`` bump adds its row (a unit lock fails
 #: otherwise).
 FORK_BUILD_HAS_BEAM3D_PARTIAL_LOAD: dict[str, bool] = {
@@ -722,7 +786,9 @@ BEAM3D_PARTIAL_LOAD_MESSAGE = (
     "drops the whole load on ElasticTimoshenkoBeam, dispBeamColumn and "
     "LadrunoDispBeamColumn while analyze returns 0 (apeGmsh issues "
     "#2550, #2565). The running OpenSees has no ladrunoBuild command, or "
-    "its ladrunoBuild sha is not one measured to carry that commit. "
+    f"its ladrunoSchema does not list the {BEAM3D_PARTIAL_LOAD_CAPABILITY} "
+    "capability and its ladrunoBuild sha is not one measured to carry that "
+    "commit. "
     "Rebuild the Ladruno fork at FORK_PIN."
 )
 
@@ -733,7 +799,8 @@ BEAM3D_PARTIAL_LOAD_GUARD = ForkBuildAllowlist(
         sha for sha, ok in FORK_BUILD_HAS_BEAM3D_PARTIAL_LOAD.items()
         if ok)),
     message=BEAM3D_PARTIAL_LOAD_MESSAGE,
-    stock_runs=False)
+    stock_runs=False,
+    capability=BEAM3D_PARTIAL_LOAD_CAPABILITY)
 
 
 def is_beam3d_partial_load(
@@ -790,9 +857,15 @@ FORCE_BEAM_PARTIAL_LOAD_COMMIT = "f4c791df6a5886cd0a98e08be29582ae691eaa1c"
 #: openseespy 3.6.0.3 included although it carries the fix.
 FORCE_BEAM_PARTIAL_LOAD_STOCK_VERSION: tuple[int, int, int] = (3, 7, 0)
 
+#: The ``ladrunoSchema`` v1 capability that promises the 3-D
+#: partial load on ``forceBeamColumn``
+#: (:data:`FORCE_BEAM_PARTIAL_LOAD_COMMIT`).
+FORCE_BEAM_PARTIAL_LOAD_CAPABILITY = "forceBeamPartialLoad"
+
 #: Fork builds measured for :data:`FORCE_BEAM_PARTIAL_LOAD_COMMIT`, by
 #: exact ``ladrunoBuild()`` sha, each by a GitHub compare on the fork.
-#: Every fork build not listed ``True`` is refused (fail closed).  A
+#: A fork build not listed ``True`` passes only by
+#: :data:`FORCE_BEAM_PARTIAL_LOAD_CAPABILITY` (fail closed).  A
 #: ``FORK_PIN`` bump adds its row (a unit lock fails otherwise).
 FORK_BUILD_HAS_FORCE_BEAM_PARTIAL_LOAD: dict[str, bool] = {
     # The 3-D partial-load floor commit (compare: ahead 4045, behind 0).
@@ -909,18 +982,23 @@ FORCE_BEAM_PARTIAL_LOAD_MESSAGE = (
     "trapezoid on forceBeamColumn needs a build with upstream OpenSees "
     f"commit {FORCE_BEAM_PARTIAL_LOAD_COMMIT[:9]}: OpenSees "
     f"{'.'.join(map(str, FORCE_BEAM_PARTIAL_LOAD_STOCK_VERSION))} or "
-    "later, or a Ladruno fork build measured to carry it. Older builds "
+    "later, or a Ladruno fork build that promises or is measured to carry "
+    "it. Older builds "
     "drop the trapezoid part or the whole load, a wrong answer with no "
     "warning (apeGmsh issue #2565). The running OpenSees reports a "
-    "version before that or one that cannot be read, or its ladrunoBuild "
-    "sha is not one measured to carry the commit. openseespy 3.6.0.3 "
+    "version before that or one that cannot be read, or it is a fork build "
+    "whose ladrunoSchema does not list the "
+    f"{FORCE_BEAM_PARTIAL_LOAD_CAPABILITY} capability and whose "
+    "ladrunoBuild sha is not one measured to carry the commit. "
+    "openseespy 3.6.0.3 "
     "carries it but reports 3.6.0 like the 3.6.0 builds without it, so it "
     "is refused too. Upgrade OpenSees, or rebuild the Ladruno fork at "
     "FORK_PIN."
 )
 
 #: The guard a deck runs when its 3-D partial load reaches
-#: ``forceBeamColumn`` alone: a listed fork build, or stock at or after
+#: ``forceBeamColumn`` alone: a fork build that is listed or promises
+#: :data:`FORCE_BEAM_PARTIAL_LOAD_CAPABILITY`, or stock at or after
 #: :data:`FORCE_BEAM_PARTIAL_LOAD_STOCK_VERSION`.
 FORCE_BEAM_PARTIAL_LOAD_GUARD = ForkBuildAllowlist(
     builds=tuple(sorted(
@@ -928,7 +1006,8 @@ FORCE_BEAM_PARTIAL_LOAD_GUARD = ForkBuildAllowlist(
         if ok)),
     message=FORCE_BEAM_PARTIAL_LOAD_MESSAGE,
     stock_runs=False,
-    stock_min_version=FORCE_BEAM_PARTIAL_LOAD_STOCK_VERSION)
+    stock_min_version=FORCE_BEAM_PARTIAL_LOAD_STOCK_VERSION,
+    capability=FORCE_BEAM_PARTIAL_LOAD_CAPABILITY)
 
 
 class Beam3dPartialLoadTargets:
@@ -941,7 +1020,8 @@ class Beam3dPartialLoadTargets:
     :data:`FORCE_BEAM_PARTIAL_LOAD_GUARD`; one with any other target (a
     listed element, an unknown token, a tag never created, or a target list
     other than ``-ele t1 t2 ...``) needs :data:`BEAM3D_PARTIAL_LOAD_GUARD`
-    (fail closed).
+    (fail closed).  That guard alone covers a load on both kinds: its
+    commit and its capability include the ``forceBeamColumn`` fix.
     """
 
     def __init__(self) -> None:
@@ -980,8 +1060,9 @@ def fork_guard_lines(
 
     A :class:`ForkBuildFloor` stops the deck when the build lacks its
     probe command; a :class:`ForkBuildAllowlist` when the build has
-    ``ladrunoBuild`` and it does not answer a listed sha, or lacks it and
-    the guard is not ``stock_runs``; a :class:`ForkBuildCapability` when
+    ``ladrunoBuild`` and neither answers a listed sha nor lists the
+    guard's capability, or lacks it and the guard is not ``stock_runs``;
+    a :class:`ForkBuildCapability` when
     the build has ``ladrunoBuild`` and its ``ladrunoSchema`` is not a v1
     schema listing the capability; a :class:`~.fork_types.ForkOnlyType`
     when the build is not the fork.  Any other object raises.
@@ -1008,35 +1089,23 @@ def fork_guard_lines(
                     "ladrunoBuild sha.")
         if guard.stock_min_version is not None:
             return _versioned_allowlist_lines(guard, dialect)
-        if not guard.stock_runs:
-            if dialect == "tcl":
+        if dialect == "tcl":
+            refused = _tcl_fork_refused(guard)
+            if not guard.stock_runs:
                 return ['if {[info commands ladrunoBuild] eq "" || '
-                        "[catch {ladrunoBuild} _apesees_build] || "
-                        f"[lsearch -exact {{{' '.join(guard.builds)}}} "
-                        "[string trim $_apesees_build]] < 0} {",
+                        f"{refused}}} {{",
                         f'    error "{guard.message}"',
                         "}"]
-            return ["try:",
-                    "    _apesees_build = str(ops.ladrunoBuild()).strip()",
-                    "except Exception:",
-                    "    _apesees_build = ''",
-                    f"if _apesees_build not in {tuple(guard.builds)!r}:",
-                    f"    raise SystemExit({guard.message!r})"]
-        if dialect == "tcl":
             return ['if {[info commands ladrunoBuild] ne ""} {',
-                    "    if {[catch {ladrunoBuild} _apesees_build] || "
-                    f"[lsearch -exact {{{' '.join(guard.builds)}}} "
-                    "[string trim $_apesees_build]] < 0} {",
+                    f"    if {{{refused}}} {{",
                     f'        error "{guard.message}"',
                     "    }",
                     "}"]
+        lines = _py_fork_refused(guard)
+        if not guard.stock_runs:
+            return lines
         return ["if hasattr(ops, 'ladrunoBuild'):",
-                "    try:",
-                "        _apesees_build = str(ops.ladrunoBuild()).strip()",
-                "    except Exception:",
-                "        _apesees_build = ''",
-                f"    if _apesees_build not in {tuple(guard.builds)!r}:",
-                f"        raise SystemExit({guard.message!r})"]
+                *(f"    {line}" for line in lines)]
     raise BridgeError(
         f"fork_guard_lines: {type(guard).__name__} is not a fork build "
         "guard (ForkBuildFloor, ForkBuildAllowlist, ForkBuildCapability or "
@@ -1048,45 +1117,91 @@ def fork_guard_lines(
 _CAPABILITY_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 
 
-def _capability_lines(
-    guard: ForkBuildCapability, dialect: 'Literal["py", "tcl"]',
-) -> list[str]:
-    """:func:`fork_guard_lines` for a :class:`ForkBuildCapability`.
+def _tcl_fork_refused(guard: ForkBuildAllowlist) -> str:
+    """The Tcl condition, inside an ``if {...}``, that a build with
+    ``ladrunoBuild`` fails ``guard``: no listed sha and no capability."""
+    unlisted = (
+        "[catch {ladrunoBuild} _apesees_build] || "
+        f"[lsearch -exact {{{' '.join(guard.builds)}}} "
+        "[string trim $_apesees_build]] < 0")
+    if guard.capability is None:
+        return unlisted
+    return f"({unlisted}) && ({_tcl_lacks_capability(guard.capability)})"
 
-    Tcl has no JSON parser, so it matches the compact JSON the fork
-    renders: ``"schema_version":1`` (not 10, not 1.0) and the name
-    quoted as one entry of the ``"capabilities":[...]`` list (after the
-    ``[`` or a comma, before a comma or the ``]``).  The py deck parses
-    the answer with ``json.loads`` and checks the same two facts.
-    """
-    _refuse_tcl_syntax("ForkBuildCapability", guard.message)
-    cap = guard.capability
+
+def _py_fork_refused(guard: ForkBuildAllowlist) -> list[str]:
+    """The py deck lines that stop a build which fails ``guard``: no listed
+    sha and no capability.  A build without ``ladrunoBuild`` fails."""
+    lines = ["try:",
+             "    _apesees_build = str(ops.ladrunoBuild()).strip()",
+             "except Exception:",
+             "    _apesees_build = ''",
+             f"if _apesees_build not in {tuple(guard.builds)!r}:"]
+    if guard.capability is None:
+        return [*lines, f"    raise SystemExit({guard.message!r})"]
+    return [*lines,
+            *(f"    {line}" for line in _py_has_capability(guard.capability)),
+            "    if not (hasattr(ops, 'ladrunoBuild') and _apesees_ok):",
+            f"        raise SystemExit({guard.message!r})"]
+
+
+def _check_capability_name(cap: str) -> None:
     if not _CAPABILITY_RE.fullmatch(cap):
         raise BridgeError(
             f"ForkBuildCapability: {cap!r} is not a ladrunoSchema "
             "capability name (a letter, then letters, digits or _).")
+
+
+def _tcl_lacks_capability(cap: str) -> str:
+    """The Tcl condition, inside an ``if {...}``, that the build's
+    ``ladrunoSchema`` is not a v1 schema listing ``cap``.
+
+    Tcl has no JSON parser, so it matches the compact JSON the fork
+    renders: ``"schema_version":1`` (not 10, not 1.0) and the name
+    quoted as one entry of the ``"capabilities":[...]`` list (after the
+    ``[`` or a comma, before a comma or the ``]``).
+    """
+    _check_capability_name(cap)
+    return ('[info commands ladrunoSchema] eq "" || '
+            "[catch {ladrunoSchema} _apesees_schema] || "
+            r'![regexp {"schema_version"\s*:\s*1([^0-9.eE]|$)} '
+            "$_apesees_schema] || "
+            r'![regexp {"capabilities"\s*:\s*\[(\s*|[^]]*,\s*)"'
+            f'{cap}'
+            r'"\s*[],]} $_apesees_schema]')
+
+
+def _py_has_capability(cap: str) -> list[str]:
+    """The py deck lines that set ``_apesees_ok`` to whether the build's
+    ``ladrunoSchema``, read with ``json.loads``, is a v1 schema listing
+    ``cap``."""
+    _check_capability_name(cap)
+    return ["try:",
+            "    import json as _apesees_json",
+            "    _apesees_schema = _apesees_json.loads(ops.ladrunoSchema())",
+            "    _apesees_v = _apesees_schema['schema_version']",
+            "    _apesees_caps = _apesees_schema['capabilities']",
+            "    _apesees_ok = (type(_apesees_v) is int and _apesees_v == 1"
+            f" and type(_apesees_caps) is list and {cap!r} in _apesees_caps)",
+            "except Exception:",
+            "    _apesees_ok = False"]
+
+
+def _capability_lines(
+    guard: ForkBuildCapability, dialect: 'Literal["py", "tcl"]',
+) -> list[str]:
+    """:func:`fork_guard_lines` for a :class:`ForkBuildCapability`: a build
+    without ``ladrunoBuild`` runs on, one with it must list the
+    capability."""
+    _refuse_tcl_syntax("ForkBuildCapability", guard.message)
     if dialect == "tcl":
         return ['if {[info commands ladrunoBuild] ne ""} {',
-                '    if {[info commands ladrunoSchema] eq "" || '
-                "[catch {ladrunoSchema} _apesees_schema] || "
-                r'![regexp {"schema_version"\s*:\s*1([^0-9.eE]|$)} '
-                "$_apesees_schema] || "
-                r'![regexp {"capabilities"\s*:\s*\[(\s*|[^]]*,\s*)"'
-                f'{cap}'
-                r'"\s*[],]} $_apesees_schema]} {',
+                f"    if {{{_tcl_lacks_capability(guard.capability)}}} {{",
                 f'        error "{guard.message}"',
                 "    }",
                 "}"]
     return ["if hasattr(ops, 'ladrunoBuild'):",
-            "    try:",
-            "        import json as _apesees_json",
-            "        _apesees_schema = _apesees_json.loads(ops.ladrunoSchema())",
-            "        _apesees_v = _apesees_schema['schema_version']",
-            "        _apesees_caps = _apesees_schema['capabilities']",
-            "        _apesees_ok = (type(_apesees_v) is int and _apesees_v == 1"
-            f" and type(_apesees_caps) is list and {cap!r} in _apesees_caps)",
-            "    except Exception:",
-            "        _apesees_ok = False",
+            *(f"    {line}" for line in _py_has_capability(guard.capability)),
             "    if not _apesees_ok:",
             f"        raise SystemExit({guard.message!r})"]
 
@@ -1124,19 +1239,12 @@ def _versioned_allowlist_lines(
             "< 0} {",
             f'        error "{guard.message}"',
             "    }",
-            "} elseif {[catch {ladrunoBuild} _apesees_build] || "
-            f"[lsearch -exact {{{' '.join(guard.builds)}}} "
-            "[string trim $_apesees_build]] < 0} {",
+            f"}} elseif {{{_tcl_fork_refused(guard)}}} {{",
             f'    error "{guard.message}"',
             "}"]
     return [
         "if hasattr(ops, 'ladrunoBuild'):",
-        "    try:",
-        "        _apesees_build = str(ops.ladrunoBuild()).strip()",
-        "    except Exception:",
-        "        _apesees_build = ''",
-        f"    if _apesees_build not in {tuple(guard.builds)!r}:",
-        f"        raise SystemExit({guard.message!r})",
+        *(f"    {line}" for line in _py_fork_refused(guard)),
         "else:",
         "    import re as _apesees_re",
         "    try:",
