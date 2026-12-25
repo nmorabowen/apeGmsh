@@ -716,6 +716,28 @@ def test_a_raw_model_with_the_name_of_an_inner_part_is_kept():
     g.end()
 
 
+def test_the_model_of_an_ended_part_is_not_taken_for_the_session():
+    """The part and the session have one name, and the user's raw model kept
+    the model of the part in Gmsh."""
+    base = _open("base")
+    g = _open("m")
+    _box(g, 1)
+    part = Part("m").begin()
+    _box(part, 2)
+    _raw_model("m", 7)
+    with pytest.warns(_session_mod.SessionModelWarning, match="a newer model"):
+        part.end()
+    gmsh.model.setCurrent("m")
+    gmsh.model.remove()
+    gmsh.model.setCurrent("m")          # what is left first is that of the part
+    assert _volumes() == [2]
+    _box(g, 3, x=5)
+    assert _volumes() == [1, 3]
+    assert gmsh.model.list() == ["", "base", "m"]
+    g.end()
+    base.end()
+
+
 def test_a_raw_model_with_the_name_of_the_outer_session_is_named():
     """The model of the session is out of reach: an error or a warning,
     never the user's model in its place."""
