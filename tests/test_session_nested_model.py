@@ -608,6 +608,25 @@ def test_the_views_of_the_user_stay():
     assert [_x_in(v, 1.7) for v in views] == pytest.approx([1.7, 1.7])
 
 
+def test_results_loaded_before_an_inner_session_begins_stay(tmp_path):
+    """Also when the user removes one of the views himself."""
+    msh = str(tmp_path / "x.msh")
+    with _open_with("w") as w:
+        _box(w, 1)
+        gmsh.view.write(_view_of_x(w), msh)
+    g = _open("g")
+    g.loader.from_msh(msh, dim=3)
+    view, = gmsh.view.getTags()
+    with _open_with("inner") as inner:
+        _box(inner, 1)
+        gone = _view_of_x(inner)
+        assert g.model is not None and inner.model is not None  # notes them
+        gmsh.view.remove(gone)
+    assert list(gmsh.view.getTags()) == [view]
+    assert _x_in(view, 0.7) == pytest.approx(0.7)
+    g.end()
+
+
 def test_from_msh_leaves_no_view_of_the_model_it_read(tmp_path):
     msh = str(tmp_path / "x.msh")
     g = _open("g")

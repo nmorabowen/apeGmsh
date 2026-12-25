@@ -164,8 +164,7 @@ def _remove_views(model: str) -> None:
             try:
                 gmsh.view.getListDataStrings(tag, 2)
             except Exception:       # it holds model data
-                if tag in gmsh.view.getTags():
-                    gmsh.view.remove(tag)
+                gmsh.view.remove(tag)
     finally:
         gmsh.option.setNumber("General.Terminal", terminal)
 
