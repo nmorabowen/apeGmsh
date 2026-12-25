@@ -23,7 +23,7 @@ import threading
 import uuid
 import warnings
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import gmsh
 
@@ -55,6 +55,10 @@ from ._optional import MissingOptionalDependency
 # only when the refcount returns to zero.
 _GMSH_INIT_LOCK = threading.Lock()
 _GMSH_INIT_COUNT = 0
+# True when raw Gmsh was running, with a model of the user in it, before
+# the first acquire: that model outlives the last release, so the release
+# does not finalize.
+_GMSH_IS_USERS = False
 
 # ----------------------------------------------------------------------
 # gmsh runtime lock — one thread inside gmsh at a time
@@ -81,6 +85,44 @@ _GMSH_INIT_COUNT = 0
 # (``RLock`` is owner-bound), so a session begun on one thread cannot
 # be ended on another.
 _GMSH_RUNTIME_LOCK = threading.RLock()
+
+
+# ----------------------------------------------------------------------
+# one gmsh model per open session
+# ----------------------------------------------------------------------
+# Every gmsh call works on the *current* model, and gmsh knows a model by
+# its name only.  ``begin()`` makes the session's own model current,
+# ``end()`` removes it and makes the one before it current again, and
+# ``_use_own_model`` switches when another open session's model is
+# current.  Models may share a name: ``setCurrent`` then takes the
+# newest, so of the open sessions with one name only the last begun can
+# be reached.
+
+
+class _OpenModel:
+    """The gmsh model of one open session."""
+
+    __slots__ = ("name", "session", "before")
+
+    def __init__(self, name: str, session: str, before: "str | None") -> None:
+        self.name = name
+        #: The session, as messages name it.
+        self.session = session
+        #: The model that was current when the session began; ``None`` when
+        #: the session started gmsh, so there was none.
+        self.before = before
+
+
+#: Open sessions' models, in the order the sessions began.
+_OPEN_MODELS: list[_OpenModel] = []
+
+
+class SessionModelError(RuntimeError):
+    """The Gmsh model of an open session cannot be made current."""
+
+
+class SessionModelWarning(UserWarning):
+    """The end of a session found a Gmsh model missing."""
 
 
 class ArtifactTargetUnavailable(RuntimeError):
@@ -153,7 +195,7 @@ def _gmsh_acquire() -> None:
 def _gmsh_init_locked() -> None:
     """The refcount + ``gmsh.initialize`` half of :func:`_gmsh_acquire`,
     with the runtime lock already held."""
-    global _GMSH_INIT_COUNT
+    global _GMSH_INIT_COUNT, _GMSH_IS_USERS
     with _GMSH_INIT_LOCK:
         if not gmsh.isInitialized():
             # gmsh runtime is down.  Either this is the first acquire, or
@@ -165,6 +207,8 @@ def _gmsh_init_locked() -> None:
             # acquire from re-initializing and every later session would
             # operate on a dead runtime.
             _GMSH_INIT_COUNT = 0
+            _GMSH_IS_USERS = False
+            _OPEN_MODELS.clear()
             # ``gmsh.initialize`` installs a SIGINT handler when
             # ``interruptible`` is set, and ``signal.signal`` only works
             # on the main thread — so off the main thread (e.g. the ADR
@@ -176,6 +220,11 @@ def _gmsh_init_locked() -> None:
                 gmsh.initialize(interruptible=on_main)
             except TypeError:  # pragma: no cover - very old gmsh
                 gmsh.initialize()
+        elif _GMSH_INIT_COUNT == 0:
+            # Raw gmsh always holds one empty model named ''.
+            _GMSH_IS_USERS = gmsh.model.list() != [""] or bool(
+                gmsh.model.getEntities() or gmsh.model.occ.getEntities()
+            )
         _GMSH_INIT_COUNT += 1
 
 
@@ -183,12 +232,13 @@ def _gmsh_release() -> None:
     """Decrement the gmsh init refcount and drop the runtime lock.
 
     Calls ``gmsh.finalize()`` only when the last session releases
-    (refcount hits 0).  Raises ``RuntimeError`` if the refcount
+    (refcount hits 0) and gmsh held no model of the user before the first
+    one.  Raises ``RuntimeError`` if the refcount
     underflows — a release without a matching acquire indicates a
     session-lifecycle bug — **without** touching the runtime lock,
     since this thread never took it.
     """
-    global _GMSH_INIT_COUNT
+    global _GMSH_INIT_COUNT, _GMSH_IS_USERS
     with _GMSH_INIT_LOCK:
         if _GMSH_INIT_COUNT <= 0:
             raise RuntimeError(
@@ -196,8 +246,9 @@ def _gmsh_release() -> None:
             )
         _GMSH_INIT_COUNT -= 1
         if _GMSH_INIT_COUNT == 0:
-            if gmsh.isInitialized():
+            if gmsh.isInitialized() and not _GMSH_IS_USERS:
                 gmsh.finalize()
+            _GMSH_IS_USERS = False
     try:
         _GMSH_RUNTIME_LOCK.release()
     except RuntimeError as exc:      # owner-bound: wrong thread released
@@ -208,10 +259,40 @@ def _gmsh_release() -> None:
         ) from exc
 
 
+class _CompositeSlot:
+    """``g.<composite>``: reaching it makes the session's model current.
+
+    Every composite is reached through its session, so this is the one
+    place that keeps a session off the model of another open one.
+    """
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+
+    def __get__(self, session: "_SessionBase | None", owner: type) -> Any:
+        if session is None:
+            raise AttributeError(
+                f"{owner.__name__}.{self._name} exists on a session only")
+        if len(_OPEN_MODELS) > 1:
+            session._use_own_model()
+        try:
+            return session.__dict__[self._name]
+        except KeyError:
+            raise AttributeError(self._name) from None
+
+    def __set__(self, session: "_SessionBase", value: Any) -> None:
+        session.__dict__[self._name] = value
+
+
 class _SessionBase:
     """Base class for objects that own a Gmsh session and parent composites."""
 
     _COMPOSITES: ClassVar[tuple[tuple[str, str, str, bool], ...]] = ()
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        for attr_name, _, _, _ in cls.__dict__.get("_COMPOSITES", ()):
+            setattr(cls, attr_name, _CompositeSlot(attr_name))
 
     def __init__(self, name: str, *, verbose: bool = False) -> None:
         self.name: str = name
@@ -254,6 +335,8 @@ class _SessionBase:
         # True only on ``Part`` — the main ``apeGmsh`` session leaves
         # this False so labels in the assembly don't produce unwanted PGs.
         self._auto_pg_from_label: bool = False
+        # This session's entry in ``_OPEN_MODELS``, from ``begin()`` on.
+        self._gmsh_model: _OpenModel | None = None
         # Pre-declare composite slots as None
         for attr_name, _, _, _ in self._COMPOSITES:
             setattr(self, attr_name, None)
@@ -266,6 +349,90 @@ class _SessionBase:
     def is_active(self) -> bool:
         """True when the wrapped Gmsh session is open."""
         return self._active
+
+    # ------------------------------------------------------------------
+    # The session's gmsh model
+    # ------------------------------------------------------------------
+
+    def _add_model(self) -> None:
+        """Add the session's gmsh model, which makes it current."""
+        before = (
+            gmsh.model.getCurrent()
+            if _GMSH_INIT_COUNT > 1 or _GMSH_IS_USERS else None
+        )
+        gmsh.model.add(self.name)
+        self._gmsh_model = _OpenModel(
+            self.name, f"{type(self).__name__} session {self.name!r}", before)
+        _OPEN_MODELS.append(self._gmsh_model)
+
+    def _use_own_model(self) -> None:
+        """Make this session's model current if another session's is.
+
+        A model that the user made with raw gmsh and made current stays
+        current.  Raises :class:`SessionModelError` when gmsh cannot give
+        the session's model back.
+        """
+        own = self._gmsh_model
+        if own is None or own not in _OPEN_MODELS or not gmsh.isInitialized():
+            return
+        current = gmsh.model.getCurrent()
+        later = _OPEN_MODELS[_OPEN_MODELS.index(own) + 1:]
+        twin = next((m for m in later if m.name == own.name), None)
+        if current == own.name and twin is None:
+            return
+        other = next(
+            (m for m in reversed(_OPEN_MODELS)
+             if m is not own and m.name == current), None)
+        if other is None:
+            return
+        if twin is not None:
+            raise SessionModelError(
+                f"{own.session} cannot be used now: {twin.session} began "
+                f"after it with the same name and is still open, and Gmsh "
+                f"finds a model by its name. End that session first, or "
+                f"give each session its own name."
+            )
+        if own.name not in gmsh.model.list():
+            raise SessionModelError(
+                f"{own.session} cannot be used: its Gmsh model was removed "
+                f"or renamed with raw Gmsh, and the current model is that "
+                f"of {other.session}."
+            )
+        gmsh.model.setCurrent(own.name)
+
+    def _drop_model(self) -> None:
+        """Remove the session's gmsh model; make the one before it current.
+
+        A session that ends while a later one is still open gives gmsh
+        back to that one.
+        """
+        own, self._gmsh_model = self._gmsh_model, None
+        if own is None or own not in _OPEN_MODELS or not gmsh.isInitialized():
+            return
+        later = _OPEN_MODELS[_OPEN_MODELS.index(own) + 1:]
+        _OPEN_MODELS.remove(own)
+        for m in later:
+            if m.before == own.name:
+                m.before = own.before
+        if _GMSH_INIT_COUNT == 1 and not _GMSH_IS_USERS:
+            return      # the release finalizes gmsh next
+        if own.name in gmsh.model.list() and all(
+                m.name != own.name for m in later):
+            gmsh.model.setCurrent(own.name)
+            gmsh.model.remove()
+        back = later[-1].name if later else own.before
+        if back is None:
+            return
+        if back in gmsh.model.list():
+            gmsh.model.setCurrent(back)
+            return
+        warnings.warn(
+            f"{own.session} ended, but the Gmsh model {back!r} cannot be "
+            f"made current again: it was removed or renamed with raw Gmsh. "
+            f"The current model is {gmsh.model.getCurrent()!r}.",
+            SessionModelWarning,
+            stacklevel=3,
+        )
 
     # ------------------------------------------------------------------
     # Session lifecycle
@@ -292,7 +459,7 @@ class _SessionBase:
         self._geometry_capture = None
         _gmsh_acquire()
         try:
-            gmsh.model.add(self.name)
+            self._add_model()
             if self._verbose:
                 print(f"Gmsh version: {gmsh.__version__}")
             self._create_composites()
@@ -302,13 +469,19 @@ class _SessionBase:
             # leaks and gmsh can never finalize for the process lifetime.
             # BaseException: a KeyboardInterrupt mid-begin in a notebook
             # leaves the kernel alive and must not leak either.
-            _gmsh_release()
+            try:
+                self._drop_model()
+            finally:
+                _gmsh_release()
             raise
         self._active = True
         return self
 
     def end(self) -> None:
         """Close the Gmsh session.
+
+        The session's gmsh model is removed, and the model that was
+        current when the session began is current again.
 
         An artifact-writing session (``_WRITES_ARTIFACTS``, i.e.
         ``apeGmsh``) first writes its artifacts (ADR 0112 D1):
@@ -324,19 +497,29 @@ class _SessionBase:
         """
         if self._active:
             try:
-                # Labels held on sync=False entities reach the artifacts
-                # (or, when this model is not current, are reported lost).
-                from .core.Labels import release_held_labels
-                release_held_labels(self)
-                if self._writes_artifacts:
-                    self._autosaving = True
-                    self._write_artifacts()
+                try:
+                    self._use_own_model()
+                except SessionModelError as exc:
+                    warnings.warn(
+                        f"{exc} The session ends and nothing is written.",
+                        SessionModelWarning, stacklevel=2)
+                else:
+                    # Labels held on sync=False entities reach the artifacts
+                    # (or are reported lost).
+                    from .core.Labels import release_held_labels
+                    release_held_labels(self)
+                    if self._writes_artifacts:
+                        self._autosaving = True
+                        self._write_artifacts()
             finally:
                 self._autosaving = False
                 # A KeyboardInterrupt during the write must not leak the
                 # acquire: release runs whatever happened above.
-                _gmsh_release()
-                self._active = False
+                try:
+                    self._drop_model()
+                finally:
+                    _gmsh_release()
+                    self._active = False
 
     def _write_artifacts(self) -> None:
         """Write ``model.h5`` and ``<stem>.geometry.h5`` before finalize.
@@ -553,6 +736,10 @@ class _SessionBase:
             Surfaces in the error message so users can pinpoint the
             offending call.
         """
+        # A composite kept in a variable (``geo = g.model.geometry``) does
+        # not pass ``_CompositeSlot`` again; its build verbs pass here.
+        if len(_OPEN_MODELS) > 1:
+            self._use_own_model()
         if getattr(self, "_fem", None) is None:
             return
         from .core._compose_errors import ChainPhaseError
