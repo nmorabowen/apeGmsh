@@ -22,6 +22,21 @@ label is how the rest of the script refers to the entity. A box authored with
 physical group, target it in loads and constraints, and the name survives every
 edit that would have renumbered the tag.
 
+If you do use tags, remember that a tag is unique only within its dimension:
+line 1, surface 1 and volume 1 are three different shapes. A plain number means
+the shape of dimension `dim=`, and `(dim, tag)` says the same without `dim=`:
+
+```python
+g.model.queries.boundary(1, dim=2)      # the curves of surface 1
+g.model.queries.boundary((2, 1))        # the same
+g.model.queries.boundary(1)             # the faces of volume 1: dim=3 is the default
+```
+
+`extrude`, `revolve` and `sweep` take surfaces by default, and
+`g.mesh.sizing.set_size` takes points. If no shape of that dimension has the
+number, apeGmsh looks for it from volumes down to points, so
+`g.model.boolean.fragment([1], [2])` works on two plates as well.
+
 The primitives cover points, lines, arcs, splines, rectangles, boxes, and the
 rest of the usual vocabulary. What they don't cover is *shape complexity* —
 tapered members, curved centerlines, revolved rings. That's what transforms

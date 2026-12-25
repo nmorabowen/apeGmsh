@@ -74,11 +74,12 @@ def test_has_logging_verbose_false(g, capsys):
 # ---------------------------------------------------------------------------
 
 def test_resolve_dim_finds_existing(gmsh_session):
-    """resolve_dim returns the correct dimension for an existing entity."""
+    """A box has a solid 1 and a face 1: the dimension asked decides."""
     from apeGmsh.core._helpers import resolve_dim
     tag = gmsh.model.occ.addBox(0, 0, 0, 1, 1, 1)
     gmsh.model.occ.synchronize()
-    assert resolve_dim(tag, default_dim=2) == 3  # box is dim=3
+    assert resolve_dim(tag, default_dim=3) == 3
+    assert resolve_dim(tag, default_dim=2) == 2
 
 
 def test_resolve_dim_returns_default(gmsh_session):
