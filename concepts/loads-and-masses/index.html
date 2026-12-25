@@ -3752,9 +3752,9 @@ area <code>A</code> puts <code>p·A/3</code> on each corner. It is exact for uni
 linear elements and, crucially, it is <em>checkable</em>: sum the resolved forces
 and you should recover <code>p·A</code> or <code>ρ·g·V</code> by hand. The alternative,
 <code>reduction="consistent"</code>, integrates the load against the element shape
-functions instead. For linear elements the two coincide; consistent earns
-its keep on quadratic elements, where mid-side nodes need the correct
-weighting. Rule of thumb: tributary unless your elements are higher-order
+functions instead. For undistorted linear elements the two coincide;
+consistent earns its keep on quadratic elements, where mid-side nodes need
+the correct weighting. Rule of thumb: tributary unless your elements are higher-order
 and the answer depends on it.</p>
 <p>Which shape functions, though? That question has two answers, and picking
 the wrong one is silent. A consistent reduction integrates against the
@@ -3763,7 +3763,8 @@ target element's DOFs are nodal values (<code>TenNodeTetrahedron</code>,
 <code>SixNodeTri</code>). The Ladruno fork's Bézier elements (<code>BezierTet10</code>,
 <code>BezierTri6</code>) read the same connectivity as Bernstein <strong>control values</strong>,
 and the Lagrange vector applied to control values is a strongly
-oscillatory traction: the resultant stays exact, but locally it spikes
+oscillatory traction: on straight-sided elements the resultant stays exact,
+but locally it spikes
 hard enough to drive near-surface Gauss points of a pressure-sensitive
 material into apex or tension. Pass <code>basis="bernstein"</code> on the field-load
 verbs when you are loading a Bézier region, and a uniform pressure lands
@@ -3773,11 +3774,17 @@ as equal <code>q·A/6</code> loads on all six face control points instead of
 </span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>    <span class="s2">"Footing"</span><span class="p">,</span> <span class="n">magnitude</span><span class="o">=</span><span class="n">q</span><span class="p">,</span> <span class="n">reduction</span><span class="o">=</span><span class="s2">"consistent"</span><span class="p">,</span> <span class="n">basis</span><span class="o">=</span><span class="s2">"bernstein"</span><span class="p">,</span>
 </span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="p">)</span>
 </span></code></pre></div>
-<p>You do not need the knob for gravity or <code>g.loads.volume</code> — their equal
-split already <em>is</em> the Bernstein-consistent vector for a constant body
-force. And if you forget it, the bridge warns at <code>build()</code>
-(<code>WarnLoadBasisMismatch</code>) when an imported case's loads land on an
-element family whose basis disagrees. See ADR 0091.</p>
+<p>Gravity and <code>g.loads.volume</code> follow the same rule. The default tributary
+split gives every node of an element the same share, mid-side nodes
+included. <code>reduction="consistent"</code> integrates the body force against the
+Lagrange functions on the element's own geometry: a straight <code>tet10</code> takes
+−1/20 of its weight at each corner and +1/5 at each mid-edge node, and
+<code>hex20</code> and <code>quad8</code> corners are negative too. A Bézier region either keeps
+the tributary split, which already <em>is</em> its consistent vector on straight
+elements, or passes <code>basis="bernstein"</code>, which gives the same numbers. If
+you forget the basis, the bridge warns at <code>build()</code>
+(<code>WarnLoadBasisMismatch</code>) when an imported case's loads land on an element
+family whose basis disagrees. See ADR 0091.</p>
 <p>There are, deliberately, no element loads. You will not find an <code>eleLoad</code>
 anywhere in this pipeline — every <code>g.loads</code> verb resolves to nodal force
 records, and the OpenSees bridge consumes nothing else (ADR 0051). Nodal
