@@ -4680,6 +4680,12 @@
       "skill": "references/opensees-bridge.md",
       "symbol": "ops.test.LadrunoStabilizedUnbalance"
     },
+    "ops.test.NormDispAndUnbalance": {
+      "doc": "``test NormDispAndUnbalance tolDisp tolUnbalance maxIter [pFlag normType]``.",
+      "signature": "NormDispAndUnbalance(*, tol_disp: 'float', tol_unbalance: 'float', max_iter: 'int', print_flag: 'int' = 0, norm_type: 'int' = 2) -> 'NormDispAndUnbalance'",
+      "skill": "references/opensees-bridge.md",
+      "symbol": "ops.test.NormDispAndUnbalance"
+    },
     "ops.test.NormDispIncr": {
       "doc": "``test NormDispIncr tol maxIter [pFlag normType]``.",
       "signature": "NormDispIncr(*, tol: 'float', max_iter: 'int', print_flag: 'int' = 0, norm_type: 'int' = 2) -> 'NormDispIncr'",

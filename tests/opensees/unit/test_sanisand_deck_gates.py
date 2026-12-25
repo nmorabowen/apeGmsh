@@ -89,6 +89,16 @@ class TestConvergenceTestGate:
         ):
             _flat_test([_sand()], [_test(name)])
 
+    def test_displacement_and_unbalance_warns(self) -> None:
+        from apeGmsh.opensees.analysis.test import NormDispAndUnbalance
+
+        test = NormDispAndUnbalance(
+            tol_disp=1e-8, tol_unbalance=1e-3, max_iter=200)
+        with pytest.warns(
+            ManzariConvergenceTestWarning, match="UNREACHABLE"
+        ):
+            _flat_test([_sand()], [test])
+
     @pytest.mark.parametrize("name", ["NormUnbalance", "EnergyIncr"])
     def test_force_and_energy_are_silent(self, name: str) -> None:
         """EnergyIncr was measured to converge on the same deck."""

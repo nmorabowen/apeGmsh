@@ -101,6 +101,7 @@ from apeGmsh.opensees.analysis.system import (
 from apeGmsh.opensees.analysis.test import (
     EnergyIncr,
     FixedNumIter,
+    NormDispAndUnbalance,
     NormDispIncr,
     NormUnbalance,
     RelativeNormDispIncr,
@@ -151,6 +152,7 @@ ALL_TESTS: list[type[ConvergenceTest]] = [
     EnergyIncr,
     FixedNumIter,
     RelativeNormDispIncr,
+    NormDispAndUnbalance,
 ]
 
 ALL_ALGORITHMS: list[type[SolutionAlgorithm]] = [
@@ -237,6 +239,8 @@ _MINIMAL_PARAMS: dict[type[Primitive], dict[str, Any]] = {
     EnergyIncr: {"tol": 1e-6, "max_iter": 10},
     FixedNumIter: {"max_iter": 5},
     RelativeNormDispIncr: {"tol": 1e-6, "max_iter": 10},
+    NormDispAndUnbalance: {
+        "tol_disp": 1e-6, "tol_unbalance": 1e-3, "max_iter": 10},
     # algorithm
     AlgorithmLinear: {},
     Newton: {},

@@ -15,7 +15,7 @@
 # may only go down (name the argv, or add a roster sample, and delete
 # the line); N_NOSTORE pins the nostore lines exactly.
 N_LEDGER = 58
-N_NOSTORE = 130
+N_NOSTORE = 131
 unnamed damping.URD
 unnamed damping.URDbeta
 unnamed nDMaterial.DruckerPrager
@@ -201,6 +201,7 @@ nostore system.UmfPack
 nostore test.EnergyIncr
 nostore test.FixedNumIter
 nostore test.LadrunoStabilizedUnbalance
+nostore test.NormDispAndUnbalance
 nostore test.NormDispIncr
 nostore test.NormUnbalance
 nostore test.RelativeNormDispIncr
