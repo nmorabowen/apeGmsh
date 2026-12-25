@@ -309,15 +309,50 @@ with g.loads.case("live"):
 ```
 
 With `target_form="element"` the broker contains one
-`ElementLoadRecord` per beam element, carrying the original `q_xyz`
-and an element id. An OpenSees adapter emits `ops.eleLoad("-ele",
+`ElementLoadRecord` per loaded beam element, carrying the element id and
+its part of the load. An OpenSees adapter emits `ops.eleLoad("-ele",
 eid, "-type", "-beamUniform", qy, qz, qx)` and the solver recovers a
 proper parabolic moment diagram inside the element. With
 `target_form="nodal"`, the same line load lumps into two end forces
 per element and the internal moment diagram is piecewise linear —
 still correct at the nodes, but wrong between them.
 
-### 6.1 Normal pressure on a curve — `normal=True`
+### 6.1 A load on part of a line, and a ramp
+
+In element form, `span=(aL, bL)` loads a part of the line, and two
+magnitudes (or two `q_xyz` vectors) give a load that varies linearly from
+one end of the span to the other:
+
+```python
+g.loads.line("girder", magnitude=(10e3, 20e3), direction=(0, 0, -1),
+             span=(0.25, 0.75), target_form="element")
+```
+
+Both are measured along the line, from its first point to its last one, so
+the result does not depend on the mesh. The length is that of the mesh
+elements, end to end. Each mesh element gets its own part of the load, and
+an element outside the span gets no record. A callable `magnitude` gives
+each element the value at the middle of its loaded part.
+
+A line is one curve of the model. Several curves that do not touch are
+measured one by one. When curves of the target touch, a partial span or a
+ramp raises a `ValueError` until you say what to measure along:
+
+- `along="each"`: every curve on its own.
+- `along="chain"`: curves that touch are one line, such as a girder that
+  `fragment_all()` cut at its columns. They have to be one open path, and
+  all run in the same direction.
+
+Curves touch when they share a mesh node, or when ends of them are at the
+same place. A uniform load over the full length needs none of this.
+
+A ramp or a partial load in a 3-D model needs the Ladruno fork. So does
+`ops.run()` in a 2-D model.
+
+`p.beam_uniform(span=...)` on the bridge is different: it is OpenSees'
+own load, so its span and its ramp are those of each element.
+
+### 6.2 Normal pressure on a curve — `normal=True`
 
 For 2-D pressure loads (or in-plane normal pressure on a 3-D edge
 that bounds a single surface), pass `normal=True` instead of a
@@ -340,7 +375,9 @@ Without `away_from`, apeGmsh consults the parent surface's Gmsh
 boundary orientation to decide which side is "into the structure".
 If the curve has no adjacent surface, or bounds more than one, the
 resolver raises `ValueError` — disambiguate by passing `away_from`.
-See `Loads.py:98-99` (`LineLoadDef.normal` / `away_from`).
+See `LineLoadDef.normal` / `away_from`. In element form each element gets the
+load along its own normal, with the same sign rule, and two magnitudes
+give its size along the line.
 
 
 ## 7. Surface loads
@@ -418,12 +455,12 @@ integral, worth using only with quadratic volume elements. The
 element-form output hands the solver a per-element body force it can
 apply natively.
 
-Gravity targets must resolve to *volumes* (3-D entities). Applying
-`g.loads.gravity(...)` to a surface or curve target is a no-op: the
-volume iterator in `_target_elements` silently skips non-3D dim-tags.
-This is a deliberate choice — gravity on a shell is meaningful only
-with a thickness and a material density, which belongs on the shell
-section, not the load.
+Gravity targets must resolve to *volumes* or *surfaces*. On a surface,
+`g.loads.gravity(...)` is a load per unit area: `density` is then the mass
+per unit area, so give a shell `ρ · t` (or put its self-weight on the shell
+section, but not both). A target that holds volumes and surfaces loads
+the volumes only, and one without either, such as a curve, raises a
+`ValueError`.
 
 
 ## 9. Generic body forces
@@ -614,7 +651,7 @@ order-of-magnitude error in ΣF that you spot on the first read.
 
 If a load definition succeeds but produces no records, the target
 almost certainly resolved to the wrong entity dimension: a pressure
-targeted at a volume label, a gravity targeted at a surface. The
+targeted at a volume label. The
 `_target_*` methods in `LoadsComposite` filter by dimension and
 silently drop mismatches, which is friendly for mixed-entity targets
 but less friendly when you typed the wrong label.

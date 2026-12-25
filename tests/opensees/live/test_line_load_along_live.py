@@ -94,17 +94,18 @@ def _reactions(live: Any, ndm: int) -> tuple[float, float]:
 
 
 def _midspan_moment(live: Any, ndm: int) -> float:
-    """From the end forces of the element that reaches midspan from the left,
-    less the 10 per metre between x = 1 and midspan that is on it."""
+    """The end moment of the element that ends at midspan.  Without a node
+    there, from the first end of the element that crosses it: its moment and
+    shear, less the 10 per metre from x = 1 on that is on it."""
+    # sagging positive: minus Mz in 2-D, plus My in 3-D, at the first end
+    first, last, sign = (2, 5, -1.0) if ndm == 2 else (4, 10, 1.0)
     for e in live.getEleTags():
-        i, j = live.eleNodes(e)
-        x, end = live.nodeCoord(i)[0], live.nodeCoord(j)[0]
-        if x < 2.0 <= end + 1e-9:
-            force = live.eleResponse(e, "forces")
-            shear = force[UP[ndm]]
-            # sagging positive: minus Mz in 2-D, plus My in 3-D
-            moment = -force[2] if ndm == 2 else force[4]
-            return (moment + shear * (2.0 - x)
+        x, end = (live.nodeCoord(n)[0] for n in live.eleNodes(e))
+        force = live.eleResponse(e, "forces")
+        if abs(end - 2.0) < 1e-9:
+            return -sign * force[last]
+        if x < 2.0 < end:
+            return (sign * force[first] + force[UP[ndm]] * (2.0 - x)
                     - 10.0 * (2.0 - max(x, 1.0)) ** 2 / 2)
     raise AssertionError("no element reaches midspan")
 

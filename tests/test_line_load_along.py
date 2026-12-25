@@ -265,6 +265,12 @@ def test_a_chain_gives_what_the_girder_gave_before_the_cut(g, how):
     # uniform over the full length: nothing to measure
     assert len(_load(g, magnitude=10.0)) == 10
     assert len(girder) == 3
+    # the pieces of a partition are still the three lines, and one chain
+    g.mesh.partitioning.partition(4)
+    np.testing.assert_allclose(
+        _along_x(_load(g, along="chain", **how)), got, atol=1e-12)
+    with pytest.raises(ValueError, match="touch at"):
+        _load(g, **how)
     with apeGmsh(model_name="whole", verbose=False) as whole:
         _girder(whole, cut=False)
         np.testing.assert_allclose(

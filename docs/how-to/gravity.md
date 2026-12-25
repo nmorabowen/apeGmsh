@@ -50,11 +50,12 @@ ops.run(...)
   for the identical volume). That stacks two copies of self-weight and
   doubles the dead load — a silent, order-of-magnitude error in the
   reactions. Declare it in exactly one place.
-- **Target volumes only.** Gravity must resolve to 3-D entities. Targeting
-  a surface or curve is a **no-op** — the volume iterator silently skips
-  non-3D dim-tags. (Self-weight of a shell belongs on the shell section's
-  thickness × density, not on a load.) If a gravity def produces zero
-  records, you almost certainly targeted the wrong-dimension label.
+- **On a surface it is per unit area.** Gravity takes volumes or surfaces.
+  On a surface `density` is the mass per unit **area**: give a shell
+  `density` × thickness. If the shell section already carries its
+  self-weight, do not add this load as well. A target that holds volumes
+  and surfaces loads the volumes only. A target without either, such as a
+  curve, raises a `ValueError`.
 - **`g` is unit-sensitive.** `(0, 0, -9.81)` is for SI-metre models. For
   a kg-mm-s model use `(0, 0, -9810)`. A unit mismatch in `g` or `density`
   (kg/m³ vs g/cm³) shows up as an order-of-magnitude error in `ΣF`.
