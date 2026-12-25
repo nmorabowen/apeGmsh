@@ -4,8 +4,8 @@
 // window opens; the stub is a shell script, so those tests skip on Windows.
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -80,6 +80,40 @@ test("--help prints the usage and starts nothing", () => {
   assert.equal(r.status, 0, r.out);
   assert.match(r.out, /usage: apegmsh-viewer \[file\]/);
   assert.deepEqual(r.argv, []);
+});
+
+test("SIGTERM to apegmsh-viewer forwards to Electron's main PID in its own process group and exits cleanly", { skip: windows }, async () => {
+  const dir = folder();
+  const readyFile = join(dir, "ready");
+  const sigFile = join(dir, "sig");
+  writeFileSync(
+    join(dir, "electron-stub", "electron"),
+    [
+      "#!/bin/sh",
+      `trap 'printf "TERM" > "${sigFile}"; exit 0' TERM`,
+      `printf "%s %s\\n" "$$" "$(ps -o pgid= -p $$ | tr -d " ")" > "${readyFile}"`,
+      "while :; do sleep 0.1; done",
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  const env = { ...process.env, ELECTRON_OVERRIDE_DIST_PATH: join(dir, "electron-stub") };
+  const child = spawn(process.execPath, [cli, "a model.h5"], { cwd: dir, env, stdio: "pipe", detached: true });
+  try {
+    const deadline = Date.now() + 10_000;
+    while (!existsSync(readyFile) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
+    assert.ok(existsSync(readyFile), "stub did not start in time");
+    const [stubPid, stubPgid] = readFileSync(readyFile, "utf8").trim().split(/\s+/).map(Number);
+    assert.equal(stubPgid, stubPid, "Electron runs in its own process group so process-group signals do not hit its children directly");
+    assert.notEqual(stubPgid, child.pid, "Electron's process group is separate from the launcher's");
+    const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((r) => child.once("exit", (code, signal) => r({ code, signal })));
+    child.kill("SIGTERM");
+    const res = await exited;
+    assert.equal(res.code, 0);
+    assert.equal(readFileSync(sigFile, "utf8"), "TERM");
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  }
 });
 
 test("package.json names the command", async () => {

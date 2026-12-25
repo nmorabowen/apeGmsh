@@ -58,6 +58,41 @@ if (!["view", "measure", "capture", "render", "describe", "present", "snapshot"]
   console.error("usage: launch.mjs view|measure|capture [model.h5] [out.png], or render <spec.json> <outdir>, or describe <file.h5> <outdir>, or present <spec.json>, or snapshot <outdir>");
   process.exit(2);
 }
+/**
+ * Start the Electron binary and forward POSIX termination signals to its main
+ * browser PID alone. Putting Electron in its own process group on POSIX keeps
+ * process-group signals (such as `timeout`) from killing its zygote and GPU
+ * children before the browser process can exit, which otherwise triggers a
+ * Chromium `SIGTRAP` core dump (`GPU process isn't usable. Goodbye.`).
+ */
+function spawnElectron(args) {
+  const posix = process.platform !== "win32";
+  const child = spawn(electronBinary, args, { stdio: "inherit", detached: posix });
+  if (posix) {
+    const forward = (sig) => {
+      if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+        try {
+          process.kill(child.pid, sig);
+        } catch {
+          // Electron already exited.
+        }
+      }
+    };
+    const onTerm = () => forward("SIGTERM");
+    const onInt = () => forward("SIGINT");
+    const onHup = () => forward("SIGHUP");
+    process.on("SIGTERM", onTerm);
+    process.on("SIGINT", onInt);
+    process.on("SIGHUP", onHup);
+    child.once("exit", () => {
+      process.off("SIGTERM", onTerm);
+      process.off("SIGINT", onInt);
+      process.off("SIGHUP", onHup);
+    });
+  }
+  return child;
+}
+
 if (mode === "present" || mode === "snapshot") {
   // ADR 0128 D5, D6: these reach the running window, and never open one.
   if (!file) {
@@ -69,7 +104,7 @@ if (mode === "present" || mode === "snapshot") {
     process.exit(2);
   }
   const target = mode === "present" ? `--spec=${resolve(file)}` : `--out=${resolve(file)}`;
-  const child = spawn(electronBinary, [root, `--mode=${mode}`, target], { stdio: "inherit" });
+  const child = spawnElectron([root, `--mode=${mode}`, target]);
   child.on("exit", (code) => process.exit(code ?? 1));
 } else if (mode === "render" || mode === "describe") {
   // ADR 0128 D4: an agent mode writes into its folder only; the app writes and exits with the code.
@@ -83,7 +118,7 @@ if (mode === "present" || mode === "snapshot") {
     process.exit(2);
   }
   const args = [root, `--mode=${mode}`, `--t0=${Date.now()}`, mode === "render" ? `--spec=${resolve(file)}` : `--file=${resolve(file)}`, `--out=${resolve(outArg)}`];
-  const child = spawn(electronBinary, args, { stdio: "inherit" });
+  const child = spawnElectron(args);
   child.on("exit", (code) => process.exit(code ?? 1));
 } else {
   runViewMeasureCapture();
@@ -119,7 +154,7 @@ function runViewMeasureCapture() {
   for (const name of ["colour", "output", "scrub-ms", "grid", "particles", "history", "hide", "relative"]) if (passed(name)) args.push(passed(name));
   if (out) args.push(`--out=${out}`);
 
-  const child = spawn(electronBinary, args, { stdio: "inherit" });
+  const child = spawnElectron(args);
   child.on("exit", (code) => {
     if (mode === "view") process.exit(code ?? 0);
     if (mode === "capture") {

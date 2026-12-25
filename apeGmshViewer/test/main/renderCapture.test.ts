@@ -43,6 +43,7 @@ interface Frame {
   width: number;
   height: number;
   empty?: boolean;
+  hang?: boolean;
 }
 /** The PNG bytes a frame encodes to: the signature, then its bitmap, so the file names the frame it came from. */
 const pngOf = (f: Frame): Uint8Array => Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, f.bitmap]);
@@ -79,6 +80,7 @@ async function drive(): Promise<void> {
   const capturePage = () => {
     captures++;
     const f = (frames.length > 1 ? frames.shift() : frames[0])!;
+    if (f.hang) return new Promise(() => undefined);
     return Promise.resolve({
       toBitmap: () => Buffer.from([f.bitmap]),
       getSize: () => ({ width: f.width, height: f.height }),
@@ -180,6 +182,12 @@ async function drive(): Promise<void> {
     answer["exitsBefore"] = [...exits];
     answer["done"] = await call("render:done", { describe: { model: "m.h5" } });
     answer["describe"] = existsSync(join(out!, "describe.json")) ? JSON.parse(readFileSync(join(out!, "describe.json"), "utf8")) : null;
+    answer["listing"] = listing(out!);
+  } else if (which === "hang") {
+    start(["a"]);
+    // First capture returns, second hangs in Chromium's compositor (the Linux Wayland hidden-window stall).
+    frames = [{ bitmap: 1, width: 80, height: 64 }, { bitmap: 0, width: 0, height: 0, hang: true }];
+    answer["hung"] = await call("render:capture", "a");
     answer["listing"] = listing(out!);
   } else if (which === "done-capture") {
     register();
@@ -326,6 +334,13 @@ async function tests(): Promise<void> {
     assert.deepEqual(r.stdout, [`apeGmshViewer: describe: ${join(r.out, "describe.json")}\n`]);
     assert.deepEqual(r.exits, [0]);
     assert.deepEqual(r["listing"], ["describe.json"]);
+  });
+
+  test("render:capture refuses when capturePage stalls past --hang-ms, and writes no PNG", () => {
+    const r = run("hang", "render", (d) => [`--spec=${join(d, "spec.json")}`, `--out=${join(d, "out")}`, "--hang-ms=50"]);
+    assert.equal(r["startup"], false, "the spec was accepted");
+    assert.deepEqual(r["hung"], { threw: "capturePage timed out after 50 ms (--hang-ms)" });
+    assert.deepEqual(r["listing"], [".chromium"]);
   });
 
   test("render:done outside an agent mode is refused and ends nothing", () => {
