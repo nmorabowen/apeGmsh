@@ -283,6 +283,13 @@ class _Queries:
         -------
         self — for method chaining
 
+        Raises
+        ------
+        ValueError
+            With ``dims``, if a shape lies in or on a body of a dimension that
+            is left out, and the other shapes would divide it too, as in
+            ``g.model.boolean.fragment()``.  Nothing is changed.
+
         Warnings
         --------
         ``make_conformal()`` **renumbers OCC entities**, so a tag that your

@@ -21,16 +21,23 @@ fewer faces. Now the name has all of the shape that it was given, each piece onc
 - A load on a part whose shapes were removed raises. It could act on a new shape
   that had got the same number.
 - A bar or a plate that lies in a solid or in a slab, and is cut alone, stays
-  joined to it. The old one does not stay beside the pieces.
+  joined to it. The old one does not stay beside the pieces. This holds also in a
+  model that has no names yet.
 - **`g.model.boolean.fragment` can now stop with an error**: when a shape in the
   call lies in or on a body that is not in the call, and the other shapes would
   divide that body too. Before, the two could come apart and share no nodes. The
   message names the body, and nothing was changed. Put the body in the call as
   well, or use `g.model.geometry.slice`, which divides only its targets.
+  `g.parts.fragment_all(dim=...)` and `make_conformal(dims=[...])` can stop in the
+  same way, when a dimension that you left out has such a body. The model does not
+  need to have names for it.
+- `g.model.queries.make_conformal()` on touching solids or plates, in a model
+  without names: Gmsh kept old faces and edges, and the call or the mesh could
+  stop (`Could not fix wire`, `PLC Error`). Now Gmsh has the new ones.
 - The number of faces, edges and points can differ from before in a model with
   groups, labels or parts, because no shape is left twice at the same place. Use
   names instead of tag numbers. A model without any names gets the same tags as
-  before.
+  before, except when a shape in the call lies in or on a body that is not in it.
 - A shape that got other sides loses the mesh settings that were put on it before
   the call, such as `transfinite` or `recombine`. Make these settings after the
   last fragment or slice. A shape that did not change keeps them.

@@ -358,10 +358,12 @@ def test_a_load_on_a_removed_part_does_not_load_its_successor(g):
 # A shape that lies in or on another one
 # ---------------------------------------------------------------------
 
-@pytest.mark.parametrize("guest", (
-    (1, 1, 2, 2, 0, 0), (1, 1, 2, 2, 2, 0), (1, 1, 4, 2, 0, 0),
-    (1, 1, 4, 2, 2, 0)),
-    ids=("bar-in", "plate-in", "bar-on", "plate-on"))
+GUESTS = {
+    "bar-in": (1, 1, 2, 2, 0, 0), "plate-in": (1, 1, 2, 2, 2, 0),
+    "bar-on": (1, 1, 4, 2, 0, 0), "plate-on": (1, 1, 4, 2, 2, 0)}
+
+
+@pytest.mark.parametrize("guest", GUESTS.values(), ids=GUESTS)
 @pytest.mark.parametrize("how", ("slice", "fragment"))
 def test_a_guest_that_is_cut_alone_stays_joined(g, guest, how):
     """There is one guest in two pieces, and not the old one beside them, and
@@ -423,6 +425,139 @@ def test_a_tool_that_would_divide_another_solid_is_refused(g, tool, silent):
     _check_model()
     for who, box in zip("ABC", boxes):
         _check(g, who, box)
+
+
+# ---------------------------------------------------------------------
+# The same with nothing named: a model can get its names after the cuts
+# ---------------------------------------------------------------------
+
+@pytest.mark.parametrize("guest", GUESTS.values(), ids=GUESTS)
+@pytest.mark.parametrize("how", ("slice", "fragment"))
+def test_a_guest_without_a_name_stays_joined(g, guest, how):
+    host = (0, 0, 0, 4, 4, 4)
+    shapes = [_draw(g, box) for box in (host, guest)]
+    dim = shapes[1][0]
+    g.model.sync()
+    g.parts.fragment_all()
+    one, = (e for e in _entities(dim) if _on_a_side(e, guest))
+    if how == "slice":
+        g.model.geometry.slice([one[1]], axis="x", offset=2., dim=dim)
+    else:
+        line = _draw(g, (2, .5, guest[2], 0, 3, 0))
+        g.model.sync()
+        g.model.boolean.fragment([one], [line], dim=dim, cleanup_free=False)
+    _check_model()
+    pieces = [e for e in _entities(dim) if _on_a_side(e, guest)]
+    assert _total(pieces) == pytest.approx(2 * dim)
+    assert len(pieces) == 2
+    solid, = _entities(3)
+    g.mesh.sizing.set_global_size(.8)
+    g.mesh.generation.generate(dim=3)
+    of_solid = {int(n) for block in gmsh.model.mesh.getElements(*solid)[2]
+                for n in block}
+    for piece in pieces:
+        own = {int(n) for n in gmsh.model.mesh.getNodes(*piece, True)[0]}
+        assert own and own <= of_solid
+
+
+def test_a_tool_that_would_divide_a_solid_is_refused_without_names(g):
+    host, guest = (0, 0, 0, 4, 4, 4), (1, 1, 2, 2, 2, 0)
+    solid, plate = (_draw(g, box) for box in (host, guest))
+    g.model.sync()
+    g.parts.fragment_all()
+    solid, = _entities(3)
+    plate, = (e for e in _entities(2) if _on_a_side(e, guest))
+    tool = _standing(2, -1, -1, 9, 9)
+    before = _state(g)
+    with pytest.raises(ValueError, match=(
+            rf"^g\.model\.boolean\.fragment\(\): .* \(3, {solid[1]}\)")):
+        g.model.boolean.fragment([plate], [tool], dim=2, cleanup_free=False)
+    assert _state(g) == before
+    _check_model()
+    g.model.boolean.fragment(
+        [plate, solid], [tool], dim=2, cleanup_free=False)
+    _check_model()
+    assert len(_entities(3)) == 2
+    assert _total(e for e in _entities(2) if _on_a_side(e, guest)) \
+        == pytest.approx(4)
+
+
+@pytest.mark.parametrize("seed", range(25))
+def test_a_name_elsewhere_does_not_change_the_model(g, seed):
+    """Joined shapes, and then single ones are changed: with nothing named the
+    same shapes come out, and the same calls refuse, as with a label on a box
+    that is far away."""
+    def build(named):
+        r = random.Random(seed)
+
+        def half(a, b):
+            return r.randint(a, b) / 2
+
+        def places():
+            return sorted((e[0], *(round(c, 4) + 0. for c in
+                                   gmsh.model.occ.getBoundingBox(*e)),
+                           round(_size(e), 4)) for e in _entities())
+
+        gmsh.clear()
+        g.model._metadata.clear()
+        for i in range(r.randint(2, 4)):
+            kind = r.choice("BBPL") if i else "B"
+            _draw(g, (half(0, 4), half(0, 4), half(0, 3),
+                      half(2, 4), half(2, 4) if kind in "BP" else 0,
+                      half(1, 3) if kind == "B" else 0))
+        far = g.model.geometry.add_box(90, 0, 0, 1, 1, 1)
+        g.model.sync()
+        if named:
+            g.labels.add(3, [far], "far")
+        g.parts.fragment_all()
+        steps = [places()]
+        for _ in range(3):
+            # by place, because the tags need not be the same
+            dim, one = r.choice(sorted(
+                (e for e in _entities() if e[0] and (
+                    e[0] > 1 or not len(gmsh.model.getAdjacencies(*e)[0]))
+                 and gmsh.model.occ.getCenterOfMass(*e)[0] < 80),
+                key=lambda e: (e[0], *(round(c, 4) + 0. for c in (
+                    *gmsh.model.occ.getBoundingBox(*e), _size(e))))))
+            x, y = half(0, 5) + .27, half(0, 5) + .27
+            z = gmsh.model.occ.getCenterOfMass(dim, one)[2]
+            if r.random() < .5:
+                g.model.geometry.slice([one], axis="x", offset=x, dim=dim)
+            else:
+                tool = _draw(g, ((x, y, z - .1, 1.1, 1.3, .9), (
+                    x, y, z, 1.1, 1.3, 0), (x, 0, z, 0, 6, 0))[3 - dim])
+                g.model.sync()
+                try:
+                    g.model.boolean.fragment(
+                        [(dim, one)], [tool], dim=dim, cleanup_free=False)
+                except ValueError as refusal:
+                    assert "lies in or on" in str(refusal)
+                    steps.append("refused")
+            _check_model()
+            steps.append(places())
+        return steps
+
+    warnings.simplefilter("ignore", UserWarning)
+    assert build(named=False) == build(named=True)
+
+
+@pytest.mark.parametrize("pair", ("stacked", "smaller-on-larger", "plates",
+                                  "bar-in-solid", "plate-on-solid"))
+def test_make_conformal_without_names_leaves_a_model_that_meshes(g, pair):
+    """It gives Gmsh the shapes together with their sides.  Gmsh then had the
+    old sides of a shape that kept its tag, and what came next raised."""
+    for box in PAIRS[pair]:
+        _draw(g, box)
+    g.model.sync()
+    g.model.queries.make_conformal()
+    _check_model()
+    dim, box = max((sum(c > 0 for c in box[3:]), box) for box in PAIRS[pair])
+    one = min(e for e in _entities(dim) if _on_a_side(e, box))
+    middle = gmsh.model.occ.getCenterOfMass(*one)[0]
+    g.model.geometry.slice([one[1]], axis="x", offset=middle, dim=dim)
+    _check_model()
+    g.mesh.sizing.set_global_size(.5)
+    g.mesh.generation.generate(dim=dim)
 
 
 def test_the_joint_of_a_solid_that_is_cut_alone_is_held_once(g, silent):

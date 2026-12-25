@@ -484,6 +484,13 @@ class _PartsFragmentationMixin:
             tags of the highest dim present so single-dim callers
             (the existing volume-only tests) see the same shape they
             used to.
+
+        Raises
+        ------
+        ValueError
+            With ``dim``, if one of its shapes lies in or on a body of another
+            dimension that the other shapes would divide too, as in
+            ``g.model.boolean.fragment()``.  Nothing is changed.
         """
         # ── Auto-detect dims ────────────────────────────────────────
         # Single-dim mode (legacy or explicit ``dim=``): the OCC
