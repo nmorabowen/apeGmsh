@@ -107,16 +107,18 @@ def _held(g, who, dim):
         "part": list(g.parts.get(who).entities[dim])}
 
 
-def _check(g, who, box, *, apart=False):
+def _check(g, who, box, *, apart=False, kept=()):
     """The names of *who* have its sides, and nothing else.
 
     With *apart*, two shapes can have come apart at a joint, because one of
     them was cut alone.  The part has the side that bounds its own body.  A
-    group cannot always tell, but it has one of the two."""
+    group cannot always tell, but it has one of the two.
+
+    *kept* is what the part has beside the pieces, for its nodes."""
     top = sum(c > 0 for c in box[3:])
     body = [(top, t) for t in g.parts.get(who).entities[top]]
     # Its nodes are those of the shapes that it is made of.
-    assert set(g.parts._made_of(g.parts.get(who))) == set(body)
+    assert set(g.parts._made_of(g.parts.get(who))) == {*body, *kept}
     of_body = _closure(body)
     for dim in range(top, -1, -1):
         held = _held(g, who, dim)
@@ -459,7 +461,8 @@ def test_a_line_on_an_edge_that_is_not_cut_stays_apart(g, silent):
 @pytest.mark.parametrize("keep", ("object", "tool"))
 def test_an_input_that_the_call_keeps(g, keep, sync):
     """The solid stays, and its pieces lie at the same place.  Its names go to
-    the pieces, so a load is not there twice."""
+    the pieces, so a load is not there twice.  Its part gives the nodes of
+    both."""
     a, b = _draw_named(g, PAIRS["overlapping"]).values()
     g.model.boolean.fragment(
         [a], [b], cleanup_free=False, sync=sync, **{f"remove_{keep}": False})
@@ -467,7 +470,7 @@ def test_an_input_that_the_call_keeps(g, keep, sync):
     kept = a if keep == "object" else b
     assert kept in _entities()
     for who, box in zip("AB", PAIRS["overlapping"]):
-        _check(g, who, box)
+        _check(g, who, box, kept=[kept] * (who == "AB"[keep == "tool"]))
         assert kept[1] not in g.parts.get(who).entities[3]
 
 
