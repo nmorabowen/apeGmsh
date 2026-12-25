@@ -3723,14 +3723,68 @@ close it yourself, and the cleanup is your job:</p>
 notebook the symptom is a correct cell erroring because a previous cell
 crashed. The rule of thumb: use <code>with</code> unless you have a concrete reason not
 to, and when you do go explicit, wrap the body in <code>try / finally</code>.</p>
-<p>Sessions also nest safely. The Gmsh runtime is reference-counted inside
-apeGmsh, so opening a <code>Part</code> (which owns its own session — more below) while a
-main session is running won't tear the outer session down when the inner one
-closes. You don't have to think about this; it's the reason you don't have to
-think about it.</p>
-<p>After <code>end()</code> the composites still exist as Python objects, but the Gmsh state
-they referenced is gone — calling anything on them raises. A closed session is
-closed.</p>
+<p>You can make a <code>Part</code> (which owns its own session, see below), or a section of
+<code>apeGmsh.sections</code>, while a main session is open. Each session has its own Gmsh
+model. When the inner session closes, its model is removed and the main session
+goes on with what was drawn before. Gmsh itself stops when the last session
+closes. If you had a model of your own in raw Gmsh before the first session,
+Gmsh keeps running and that model is current again.</p>
+<p>With two sessions open at once, each call made from a session (<code>g1.model...</code>,
+<code>g2.mesh...</code>) works on the model of that session. They can end in any order, and
+they can have the same name: Gmsh finds a model by its name, so the model of the
+second session <code>m</code> is called <code>m (2)</code> in Gmsh. <code>g.name</code> and the file names keep
+the name that you gave; the messages add the name in Gmsh where it differs. Gmsh
+also writes its own name inside two of its formats: the title of a <code>.vtk</code> file,
+and the name of the mesh in a <code>.med</code> file.</p>
+<p>Two sessions with the same name also have the same automatic <code>&lt;model_name&gt;.h5</code>:
+the one that ends last replaces the file of the other, with no message. Give
+them different names, or a <code>save_to=</code> each, to keep both.</p>
+<p>Two rules apply:</p>
+<ul>
+<li>Write the call from the session. A composite kept in a variable
+  (<code>geo = g1.model.geometry</code>) does not select the model of <code>g1</code>. While another
+  session is current, most changes through it stop with <code>SessionModelError</code>; if
+  the shape is already drawn, the message says so. What only reads
+  (<code>queries.bounding_box</code>, <code>labels.entities</code>), <code>g.mesh.field</code>, <code>g.parts.add</code> and
+  <code>part.edit</code> are not stopped, and work on the model of the other session.
+  When that session has ended, the variable works again. <code>g.mesh.options</code> is
+  never stopped: its options are those of Gmsh, and hold for every open session.</li>
+<li>With raw Gmsh, do not add a model with the name of a session that is open, and
+  do not remove the model of one. A model that you make current with
+  <code>gmsh.model.add</code> or <code>gmsh.model.setCurrent</code> stays current, and the calls of the
+  sessions work on it. But one with the name of a session's model hides that
+  model, and with two sessions open a call on a session whose model is hidden or
+  removed stops with <code>SessionModelError</code>. What apeGmsh cannot tell: after you
+  removed a model with raw Gmsh, a raw model with the name of a session's model
+  can be taken for the model of the session, which removes it when it ends, or
+  the other way round.</li>
+</ul>
+<p>After <code>end()</code> the composites still exist as Python objects, but the Gmsh model
+they worked on is gone. While another session is open, <code>model</code>, <code>labels</code>,
+<code>physical</code>, <code>sections</code> and the others that work on Gmsh raise
+<code>SessionModelError</code> with the name of the session that has ended, and nothing is
+drawn in the open one. Through a composite kept in a variable a shape can be
+drawn before the check; the message then says so. You can still read <code>part.file_path</code>,
+<code>g.parts.instances</code>, the loads and constraints that you declared, and the FEM
+data that <code>g.mesh.queries.get_fem_data()</code> gave before, and you can make copies
+with <code>part.edit.copy()</code>. Do not change anything through <code>g.parts</code>,
+<code>g.mesh.field</code> or <code>g.mesh.options</code> of a session that has ended: that is not
+stopped in time, and changes the open model or how it is meshed.</p>
+<p>The Gmsh views that show data on the mesh of a session go with its model: those
+of <code>g.view.add_node_scalar</code>, <code>add_node_vector</code>, <code>add_element_scalar</code> and
+<code>add_element_vector</code>, and results that came with a <code>.msh</code> file. Use them (a size
+field, <code>gmsh.view.probe</code>, <code>gmsh.view.write</code>, the Gmsh window) before the session
+ends; afterwards Gmsh says that the view does not exist. Views of
+<code>g.view.add_list_scalar</code> and <code>add_list_tensor</code> have their own coordinates and
+stay while another session is open, so a size field for the next mesh can come
+from one of those. A view that does not come from <code>g.view</code> counts as one of the
+model that is current when a session is next begun, selected or ended. So after
+you loaded results into one session, go to another with a call from it
+(<code>g2.model...</code>), not with <code>gmsh.model.setCurrent</code>: apeGmsh would take the view
+for one of the wrong session, and Gmsh can crash on a view that stays behind.</p>
+<p><code>FEMData.from_msh(path)</code> reads the file into a model of its own, so you can call
+it while a session is open; results in the file are not kept as views. To load a mesh into the session, use
+<code>g.loader.from_msh(path)</code>.</p>
 <h2 id="synchronization">Synchronization<a class="headerlink" href="#synchronization" title="Permanent link">&para;</a></h2>
 <p>Every geometry call — <code>add_box</code>, <code>add_point</code>, the transforms — flushes the OCC
 kernel before returning, so the model is always in a consistent, queryable
