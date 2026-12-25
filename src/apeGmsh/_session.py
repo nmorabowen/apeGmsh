@@ -259,15 +259,32 @@ def _gmsh_release() -> None:
         ) from exc
 
 
-class _CompositeSlot:
+class _CompositeSlot(property):
     """``g.<composite>``: reaching it makes the session's model current.
 
     Every composite is reached through its session, so this is the one
     place that keeps a session off the model of another open one.
     """
 
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, module: str, class_name: str) -> None:
+        super().__init__()
         self._name = name
+        self._module = module
+        self._class_name = class_name
+
+    # A property with a return annotation, for tools that read the API
+    # from the class (the docs resolver); imported only when they ask.
+    @property
+    def fget(self) -> "_CompositeSlot":  # type: ignore[override]
+        return self
+
+    @property
+    def __annotations__(self) -> dict[str, Any]:  # type: ignore[override]
+        try:
+            module = importlib.import_module(self._module, __package__)
+        except ImportError:         # an optional extra is not installed
+            return {}
+        return {"return": getattr(module, self._class_name)}
 
     def __get__(self, session: "_SessionBase | None", owner: type) -> Any:
         if session is None:
@@ -291,8 +308,8 @@ class _SessionBase:
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
-        for attr_name, _, _, _ in cls.__dict__.get("_COMPOSITES", ()):
-            setattr(cls, attr_name, _CompositeSlot(attr_name))
+        for name, module, class_name, _ in cls.__dict__.get("_COMPOSITES", ()):
+            setattr(cls, name, _CompositeSlot(name, module, class_name))
 
     def __init__(self, name: str, *, verbose: bool = False) -> None:
         self.name: str = name
