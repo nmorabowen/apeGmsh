@@ -1,0 +1,1133 @@
+--- a/src/apeGmsh/core/_geometry_topology.py
++++ b/src/apeGmsh/core/_geometry_topology.py
+@@ -22,14 +22,13 @@
+ from __future__ import annotations
+ 
+ import warnings
+-from typing import TYPE_CHECKING, Iterable, Sequence
++from typing import TYPE_CHECKING, Iterable
+ 
+ import gmsh
+ 
+-from .Labels import (
+-    _physical_groups_entities, bind_held_labels, cleanup_label_pgs)
+-from ._parts_fragmentation import (
+-    PartShapeChangedWarning, _Entities, _Form, parts_told)
++from .Labels import cleanup_label_pgs
++from ._parts_fragmentation import PartShapeChangedWarning, parts_told
++from ._shape_map import _hosts
+ 
+ if TYPE_CHECKING:
+     from .Model import Model
+@@ -309,91 +308,6 @@
+             - _boundary_closure(list(targets)) - tool)
+ 
+ 
+-def _hosts() -> dict[DimTag, set[DimTag]]:
+-    """The faces and solids that an entity lies in and does not bound, as a
+-    line in a slab after ``fragment_all()``."""
+-    hosts: dict[DimTag, set[DimTag]] = {}
+-    for d in (2, 3):
+-        for _, t in gmsh.model.getEntities(d):
+-            for low, tag in gmsh.model.mesh.getEmbedded(d, t):
+-                hosts.setdefault((int(low), int(tag)), set()).add((d, int(t)))
+-    return hosts
+-
+-
+-def carried_along(
+-    model: "Model", targets: list[DimTag],
+-) -> dict[DimTag, _Form]:
+-    """What a cut of *targets* cuts too, and that has to be followed.
+-
+-    That is what bounds only targets and has a name or is a shape of a part,
+-    and what lies in them and bounds nothing: a line in a slab, a bar in a
+-    beam.  The cut gets these as objects, because Gmsh says only of its inputs
+-    what became of them.
+-    """
+-    from ._model_boolean import _boundary_closure
+-
+-    hosts = _hosts()
+-    reach = _boundary_closure(targets)
+-    reach |= _boundary_closure([e for e in hosts if hosts[e] & reach])
+-    bind_held_labels()
+-    named = _part_shapes(model).union(*(
+-        {(dim, t) for t in tags}
+-        for (dim, _), tags in _physical_groups_entities().items()))
+-    forms = _Entities()
+-    gone, out = set(targets), {}
+-    for d, t in sorted(reach - gone, reverse=True):
+-        bounds = {(d + 1, int(up))
+-                  for up in gmsh.model.getAdjacencies(d, t)[0]}
+-        if not bounds | hosts.get((d, t), set()) <= gone:
+-            continue
+-        gone.add((d, t))
+-        form = forms.form((d, t))
+-        if form is not None and ((d, t) in named or not bounds):
+-            out[d, t] = form
+-    return out
+-
+-
+-def follow(
+-    model: "Model", carried: dict[DimTag, _Form],
+-    result_map: Sequence[Sequence[DimTag]], rest: set[DimTag],
+-) -> dict[DimTag, list[DimTag]]:
+-    """The pieces of each entity of :func:`carried_along`, which take its
+-    ``_metadata``.
+-
+-    *result_map* is what Gmsh gives for them, and *rest* what :func:`others`
+-    gave before the cut.  The map is right for an entity that was cut.  One
+-    that was not can have another tag now, and the map gives the old one.  An
+-    entity of which the pieces are not found is left out.
+-    """
+-    forms = _Entities()
+-    out: dict[DimTag, list[DimTag]] = {}
+-    for (e, form), new in zip(carried.items(), result_map):
+-        now = forms.form(e)
+-        if now is not None and form.same(now):
+-            out[e] = [e]
+-            continue
+-        pieces = [(n, f) for n in dict.fromkeys(
+-            (int(d), int(t)) for d, t in new)
+-            if n[0] == e[0] and (f := forms.form(n)) and form.holds(f)]
+-        if pieces and abs(sum(f.size for _, f in pieces) - form.size
+-                          ) <= 1e-4 * form.size:
+-            out[e] = [n for n, _ in pieces]
+-            continue
+-        near = gmsh.model.getEntitiesInBoundingBox(
+-            *(form.box[:3] - form._tol), *(form.box[3:] + form._tol), e[0])
+-        for n in ((int(d), int(t)) for d, t in near):
+-            if n not in rest and (f := forms.form(n)) and form.same(f):
+-                out[e] = [n]
+-                break
+-    # A curve loop has a tag of its own, which can be that of a curve too.
+-    known = {e: model._metadata.pop(e) for e in out if e in model._metadata
+-             and model._metadata[e].get('kind') != 'curve_loop'}
+-    for e, entry in known.items():
+-        for n in out[e]:
+-            model._metadata[n] = dict(entry)
+-    return out
+-
+-
+ def sweep_cut(
+     model: "Model", rest: set[DimTag], targets: Iterable[DimTag],
+     tool: Iterable[DimTag],
+--- a/src/apeGmsh/core/_helpers.py
++++ b/src/apeGmsh/core/_helpers.py
+@@ -352,6 +352,7 @@
+     if parts_comp is not None:
+         inst = getattr(parts_comp, '_instances', {}).get(name)
+         if inst is not None:
++            parts_comp._refuse_emptied(inst)
+             part_hits = [
+                 (int(d), int(t))
+                 for d, tags in inst.entities.items()
+@@ -490,6 +491,7 @@
+     if parts_comp is not None:
+         inst = getattr(parts_comp, '_instances', {}).get(name)
+         if inst is not None:
++            parts_comp._refuse_emptied(inst)
+             if dim is not None:
+                 part_tags = [int(t) for t in inst.entities.get(dim, [])]
+             else:
+--- a/src/apeGmsh/core/_model_boolean.py
++++ b/src/apeGmsh/core/_model_boolean.py
+@@ -8,6 +8,7 @@
+ from ._helpers import Tag, resolve_to_dimtags
+ from .Labels import pg_preserved
+ from ._parts_fragmentation import parts_told
++from ._shape_map import Became, fragment
+ from apeGmsh._types import DimTag, EntityRefs
+ 
+ if TYPE_CHECKING:
+@@ -100,6 +101,52 @@
+     def __init__(self, model: "Model") -> None:
+         self._model = model
+ 
++    def _rebuild(self, targets: list, names: set[str]) -> set[str]:
++        """Make the groups again that a part finds by itself (DRM box lines),
++        and return their names."""
++        for inst, rebuild_fn in targets:
++            rebuild_fn(self._model._parent, inst)
++        return names
++
++    def _cut_or_fuse(self, fn_name, obj_dt, tool_dt, remove_object,
++                     remove_tool, sync, absorbed, rebuild_targets,
++                     skip_pg_names):
++        parent = self._model._parent
++        with pg_preserved() as pg:
++            with parts_told(parent, obj_dt + tool_dt,
++                            f"g.model.boolean.{fn_name}()", fn_name) as told:
++                result, result_map = getattr(gmsh.model.occ, fn_name)(
++                    obj_dt, tool_dt,
++                    removeObject=remove_object,
++                    removeTool=remove_tool,
++                )
++                if sync:
++                    gmsh.model.occ.synchronize()
++                told.result = result
++                # Nothing of a tool is in what a cut leaves.  Gmsh can say
++                # that it is, when a piece of an object now has its tag.
++                told.result_map = result_map if fn_name != 'cut' else (
++                    result_map[:len(obj_dt)]
++                    + [[] if remove_tool else [dt] for dt in tool_dt])
++            pg.set_result(
++                obj_dt + tool_dt, result_map,
++                result=result,
++                absorbed_into_result=absorbed,
++            )
++            if skip_pg_names:
++                pg.skip(skip_pg_names)
++
++            # Rebuild topology-derived PGs (e.g. DRM box line PGs)
++            # *inside* the pg_preserved block so the rebuilt PGs are
++            # created after the standard remap removed the stale
++            # snapshot entries and before the user observes any
++            # state.  Runs after ``parts_told`` because the
++            # rebuild reads ``inst.entities[3]`` to scope its
++            # boundary query.
++            for inst, rebuild_fn in rebuild_targets:
++                rebuild_fn(parent, inst)
++        return result, result_map
++
+     # ------------------------------------------------------------------
+     # Boolean operations
+     # ------------------------------------------------------------------
+@@ -135,7 +182,6 @@
+         tool_dt = resolve_to_dimtags(
+             tools, default_dim=default_dim, session=parent,
+         )
+-        fn      = getattr(gmsh.model.occ, fn_name)
+ 
+         # Snapshot label names attached to inputs before the op.  Used
+         # below when ``label=`` is set so we can drop the old labels
+@@ -184,41 +230,20 @@
+         # ``chain_phase_guard`` idiom above and sidesteps any core
+         # intra-package import-order concern.
+         from ._model_queries import _temporary_tolerance
+-        with pg_preserved() as pg, _temporary_tolerance(
++        with _temporary_tolerance(
+             tolerance, keys=("Geometry.ToleranceBoolean",),
+         ):
+-            with parts_told(parent, obj_dt + tool_dt,
+-                            f"g.model.boolean.{fn_name}()", fn_name) as told:
+-                result, result_map = fn(
+-                    obj_dt, tool_dt,
+-                    removeObject=remove_object,
+-                    removeTool=remove_tool,
+-                )
+-                if sync:
+-                    gmsh.model.occ.synchronize()
+-                told.result = result
+-                # Nothing of a tool is in what a cut leaves.  Gmsh can say
+-                # that it is, when a piece of an object now has its tag.
+-                told.result_map = result_map if fn_name != 'cut' else (
+-                    result_map[:len(obj_dt)]
+-                    + [[] if remove_tool else [dt] for dt in tool_dt])
+-            pg.set_result(
+-                obj_dt + tool_dt, result_map,
+-                result=result,
+-                absorbed_into_result=absorbed,
+-            )
+-            if skip_pg_names:
+-                pg.skip(skip_pg_names)
+-
+-            # Rebuild topology-derived PGs (e.g. DRM box line PGs)
+-            # *inside* the pg_preserved block so the rebuilt PGs are
+-            # created after the standard remap removed the stale
+-            # snapshot entries and before the user observes any
+-            # state.  Runs after ``parts_told`` because the
+-            # rebuild reads ``inst.entities[3]`` to scope its
+-            # boundary query.
+-            for inst, rebuild_fn in rebuild_targets:
+-                rebuild_fn(parent, inst)
++            if fn_name == 'fragment':
++                result, result_map, became = fragment(
++                    parent, obj_dt, tool_dt, "g.model.boolean.fragment()",
++                    remove_object=remove_object, remove_tool=remove_tool,
++                    sync=sync, skip=lambda: self._rebuild(
++                        rebuild_targets, skip_pg_names))
++            else:
++                became = Became()
++                result, result_map = self._cut_or_fuse(
++                    fn_name, obj_dt, tool_dt, remove_object, remove_tool,
++                    sync, absorbed, rebuild_targets, skip_pg_names)
+ 
+         # Clean up registry: remove consumed objects/tools.  For a
+         # non-absorbing op the input's own ``result_map`` entry is the
+@@ -244,7 +269,8 @@
+         # survived.
+         if sync:
+             live = {(int(d), int(t)) for d, t in gmsh.model.getEntities()}
+-            for dt in input_closure:
++            # and what lay in them, which ``became`` has
++            for dt in input_closure | became.old.keys():
+                 if dt not in live:
+                     meta.pop(dt, None)
+ 
+--- a/src/apeGmsh/core/_model_geometry.py
++++ b/src/apeGmsh/core/_model_geometry.py
+@@ -7,10 +7,10 @@
+ from numpy import ndarray
+ 
+ from ._geometry_topology import (
+-    carried_along, follow, only_a_tool, others, own_entities, sweep_cut,
++    only_a_tool, others, own_entities, sweep_cut,
+     sweep_dangling)
+ from ._helpers import DimTag, EntityRef, Tag
+-from .Labels import pg_preserved
++from ._shape_map import Became, closure, fragment
+ from ._parts_fragmentation import parts_told
+ 
+ if TYPE_CHECKING:
+@@ -2176,31 +2176,15 @@
+         # What else bounds or is an edge of the tool would go with it, so
+         # then the tool is removed after the cut and not by it.
+         with_cut = not keep_surface and only_a_tool(self._model, tool_dt[0])
+-        carried = (carried_along(self._model, obj_dt)
+-                   if remove_original else {})
+-        rest = others([*obj_dt, *carried], own)
+-        with pg_preserved() as pg, _temporary_tolerance(
++        rest = others(closure(obj_dt) if remove_original else obj_dt, own)
++        with _temporary_tolerance(
+             tolerance, keys=("Geometry.ToleranceBoolean",),
+-        ), parts_told(
+-            self._model._parent, obj_dt + tool_dt,
+-            "g.model.geometry.cut_by_surface()",
+-        ) as told:
+-            out_dimtags, result_map = gmsh.model.occ.fragment(
+-                [*obj_dt, *carried],
+-                tool_dt,
+-                removeObject=remove_original,
+-                removeTool=with_cut,
+-            )
+-            # Always sync before PG remap — remap needs topology visible.
+-            gmsh.model.occ.synchronize()
+-            for dt in [*(obj_dt if remove_original else ()), *own]:
+-                self._model._metadata.pop(dt, None)
+-            sides = follow(self._model, carried,
+-                           result_map[len(obj_dt):-1], rest)
+-            result_map = [*result_map[:len(obj_dt)], result_map[-1]]
+-            pg.set_result([*obj_dt, *tool_dt, *sides],
+-                          [*result_map, *sides.values()])
+-            told.result_map, told.sides = result_map, sides
++        ):
++            out_dimtags, result_map, became = fragment(
++                self._model._parent, obj_dt, tool_dt,
++                "g.model.geometry.cut_by_surface()", inside=True,
++                remove_object=remove_original, remove_tool=with_cut)
++        self._after_cut(became, [*(obj_dt if remove_original else ()), *own])
+ 
+         new_volume_tags: list[Tag] = [
+             int(t) for (d, t) in out_dimtags if d == 3
+@@ -2629,6 +2613,18 @@
+                 return True
+         return False
+ 
++    def _after_cut(self, became: Became, cut: list[DimTag]) -> None:
++        """The pieces of a drawn line or point are drawn too."""
++        meta = self._model._metadata
++        for dt in cut:
++            meta.pop(dt, None)
++        # A curve loop has a tag of its own, which can be that of a curve too.
++        known = {e: meta.pop(e) for e in became.old if e in meta
++                 and meta[e].get('kind') != 'curve_loop'}
++        for e, entry in known.items():
++            for n in became.old[e]:
++                meta[n] = dict(entry)
++
+     def _fragment_targets(
+         self,
+         obj_dimtags: list[DimTag],
+@@ -2661,26 +2657,14 @@
+         from ._model_queries import _temporary_tolerance
+         gmsh.model.occ.synchronize()
+         own = own_entities(tool_dt[0])
+-        carried = carried_along(self._model, obj_dt)
+-        rest = others([*obj_dt, *carried], own)
+-        with pg_preserved() as pg, _temporary_tolerance(
++        rest = others(closure(obj_dt), own)
++        with _temporary_tolerance(
+             tolerance, keys=("Geometry.ToleranceBoolean",),
+-        ), parts_told(
+-            self._model._parent, obj_dt + tool_dt, "g.model.geometry.slice()",
+-        ) as told:
+-            _, result_map = gmsh.model.occ.fragment(
+-                [*obj_dt, *carried], tool_dt,
+-                removeObject=True, removeTool=True,
+-            )
+-            gmsh.model.occ.synchronize()
+-            for dt in [*obj_dt, *own]:
+-                self._model._metadata.pop(dt, None)
+-            sides = follow(self._model, carried,
+-                           result_map[len(obj_dt):-1], rest)
+-            result_map = [*result_map[:len(obj_dt)], result_map[-1]]
+-            pg.set_result([*obj_dt, *tool_dt, *sides],
+-                          [*result_map, *sides.values()])
+-            told.result_map, told.sides = result_map, sides
++        ):
++            _, result_map, became = fragment(
++                self._model._parent, obj_dt, tool_dt,
++                "g.model.geometry.slice()", inside=True)
++        self._after_cut(became, [*obj_dt, *own])
+ 
+         # result_map[i] is the child list of input i; take only the
+         # object inputs (the first len(obj_dt) entries), keeping each
+--- a/src/apeGmsh/core/_model_io.py
++++ b/src/apeGmsh/core/_model_io.py
+@@ -10,7 +10,6 @@
+ 
+ from ._helpers import Tag, TagsLike
+ from ._geometry_errors import WarnGeomHealSkipsSewing, WarnGeomImportHealth
+-from .Labels import pg_preserved
+ 
+ if TYPE_CHECKING:
+     from .Model import Model
+@@ -682,11 +681,8 @@
+         and curves that bound none of them keep their tags.
+         """
+         from ._model_queries import merge_duplicates
+-        with pg_preserved() as pg:
+-            inputs, result, images = merge_duplicates(self._model._parent)
+-            if len(inputs) > 1:
+-                pg.set_result(inputs, images, result=result)
+-            gmsh.model.occ.synchronize()
++        inputs, _, images = merge_duplicates(self._model._parent)
++        gmsh.model.occ.synchronize()
+         if any(dim > 1 for dim, _ in inputs):
+             return None
+         return {
+--- a/src/apeGmsh/core/_model_queries.py
++++ b/src/apeGmsh/core/_model_queries.py
+@@ -9,9 +9,7 @@
+ from ._helpers import _INT, DimTag, Tag, TagsLike, _is_dimtag_tuple
+ from .Labels import (
+     bind_held_labels,
+-    pg_preserved,
+     cleanup_label_pgs,
+-    reconcile_label_pgs,
+ )
+ from ._parts_fragmentation import parts_told
+ # selection-unification v2 P3-R / §6.3 M-CORRECTION (REVISED): only
+@@ -59,10 +57,9 @@
+     inputs = occ.getEntities(top)
+     if len(inputs) < 2:     # gmsh fragments nothing below two entities
+         return inputs, inputs, [[dt] for dt in inputs]
+-    with parts_told(session, inputs,
+-                    "g.model.queries.remove_duplicates()") as told:
+-        result, images = occ.fragment(inputs, [])
+-        told.result_map = images
++    from ._shape_map import fragment
++    result, images, _ = fragment(
++        session, inputs, [], "g.model.queries.remove_duplicates()")
+     return inputs, result, images
+ 
+ 
+@@ -223,9 +220,6 @@
+         for dt in stale_dts:
+             del self._model._metadata[dt]
+ 
+-        # Reconcile label PGs: walk them all and drop dead entity tags.
+-        reconcile_label_pgs()
+-
+         after = {d: len(gmsh.model.getEntities(d)) for d in range(4)}
+         removed = {d: before[d] - after[d] for d in range(4) if before[d] != after[d]}
+         tol_str = f"tolerance={tolerance}" if tolerance is not None else ""
+@@ -332,17 +326,11 @@
+             self._model._log("make_conformal(): no entities found, nothing to do")
+             return self
+ 
+-        with pg_preserved() as pg, \
+-             _temporary_tolerance(tolerance, keys=("Geometry.ToleranceBoolean",)), \
+-             parts_told(self._model._parent, all_dimtags,
+-                        "g.model.queries.make_conformal()") as told:
+-            _, result_map = gmsh.model.occ.fragment(
+-                all_dimtags, [], removeObject=True, removeTool=True,
+-            )
+-            if sync:
+-                gmsh.model.occ.synchronize()
+-            pg.set_result(all_dimtags, result_map)
+-            told.result_map = result_map
++        from ._shape_map import fragment
++        with _temporary_tolerance(
++                tolerance, keys=("Geometry.ToleranceBoolean",)):
++            fragment(self._model._parent, all_dimtags, [],
++                     "g.model.queries.make_conformal()", sync=sync)
+ 
+         # Rebuild metadata from scratch — fragment renumbers entities.
+         # Only kind/normal/point metadata is preserved; labels live
+--- a/src/apeGmsh/core/_parts_fragmentation.py
++++ b/src/apeGmsh/core/_parts_fragmentation.py
+@@ -10,11 +10,13 @@
+ import gmsh
+ import numpy as np
+ 
++from ._shape_map import _Entities, _Form, _Shape, fragment
+ from .Labels import pg_preserved
+ from apeGmsh._types import DimTag
+ 
+ if TYPE_CHECKING:
+     from ._parts_registry import Instance
++    from ._shape_map import Became
+ 
+ 
+ class UnregisteredPartEntityWarning(UserWarning):
+@@ -37,83 +39,6 @@
+ # ---------------------------------------------------------------------------
+ 
+ @dataclass(eq=False)
+-class _Form:
+-    """Size and place of an OCC entity."""
+-    size: float             # volume, area or length; 1 for a point
+-    centre: np.ndarray
+-    box: np.ndarray
+-
+-    @classmethod
+-    def of(cls, dim: int, tag: int) -> "_Form":
+-        occ = gmsh.model.occ
+-        box = np.array(occ.getBoundingBox(dim, tag))
+-        if dim == 0:
+-            return cls(1., (box[:3] + box[3:]) / 2, box)
+-        # OCC gives a negative volume for a solid that is inside out
+-        return cls(abs(occ.getMass(dim, tag)),
+-                   np.array(occ.getCenterOfMass(dim, tag)), box)
+-
+-    @property
+-    def _tol(self) -> float:
+-        return float(1e-4 * np.linalg.norm(self.box[3:] - self.box[:3])
+-                     + 1e-9 * np.abs(self.box).max() + 1e-6)
+-
+-    def same(self, other: "_Form") -> bool:
+-        return bool(
+-            abs(self.size - other.size) <= 1e-4 * self.size
+-            and np.abs(self.centre - other.centre).max() <= self._tol
+-            and np.abs(self.box - other.box).max() <= self._tol)
+-
+-    def holds(self, other: "_Form") -> bool:
+-        """Whether the box of *other* is in its box."""
+-        return bool((other.box[:3] >= self.box[:3] - self._tol).all()
+-                    and (other.box[3:] <= self.box[3:] + self._tol).all())
+-
+-
+-class _Entities:
+-    """The entities of the model, each read once."""
+-
+-    def __init__(self) -> None:
+-        self._occ: dict[DimTag, _Form | None] = dict.fromkeys(
+-            gmsh.model.occ.getEntities())
+-        self._others: set[DimTag] | None = None
+-
+-    def form(self, entity: DimTag) -> _Form | None:
+-        """None for an entity that the OCC kernel does not have."""
+-        if entity not in self._occ:
+-            return None
+-        form = self._occ[entity]
+-        if form is None:
+-            form = self._occ[entity] = _Form.of(*entity)
+-        return form
+-
+-    def has(self, shape: "_Shape") -> bool:
+-        """Whether *shape* is there, as it was recorded."""
+-        now = self.form(shape.entity)
+-        if shape.form is not None:
+-            return now is not None and shape.form.same(now)
+-        if self._others is None:
+-            self._others = set(gmsh.model.getEntities())
+-        return shape.entity in self._others
+-
+-
+-@dataclass(eq=False)
+-class _Shape:
+-    """An entity that a part is made of, as apeGmsh last knew it."""
+-    entity: DimTag
+-    #: None for an entity that the OCC kernel does not have
+-    form: _Form | None
+-    #: it was changed, and not by apeGmsh
+-    lost: bool = False
+-    #: the operation that replaced it with it is not known what
+-    replaced_by: str = ""
+-    #: a point in it, for the fuse that comes
+-    point: list[float] | None = None
+-    #: it is only what a removal left of a shape that is gone
+-    left: bool = False
+-
+-
+-@dataclass(eq=False)
+ class _Told:
+     """What an operation did: see :func:`parts_told`."""
+     result_map: Sequence[Sequence[DimTag]] | None = None
+@@ -228,6 +153,44 @@
+             dimtags: list[DimTag],
+         ) -> tuple[float, float, float, float, float, float] | None: ...
+ 
++    def _mark_lost(self) -> None:
++        """A shape that is not as recorded was changed by something else than
++        apeGmsh: it is lost, whatever now has its tag."""
++        model = _Entities()
++        for inst in self._instances.values():
++            for s in inst._shapes:
++                s.lost = s.lost or not (s.replaced_by or model.has(s))
++
++    def _follow(self, became: "Became", by: str) -> None:
++        """Give every part what an operation made of its shapes."""
++        model = _Entities()
++        for inst in self._instances.values():
++            shapes: dict[Any, _Shape] = {}
++            for s in inst._shapes:
++                now = [s]
++                if (s.entity in became.old or s.entity in became.between) \
++                        and not (s.lost or s.replaced_by):
++                    new, _, merged = became.of([s.entity])
++                    if merged and not new:
++                        s.replaced_by = by
++                    else:
++                        now = [_Shape(e, model.form(e), left=s.left)
++                               for e in new]
++                for n in now:
++                    shapes.setdefault(
++                        (n.entity, bool(n.lost or n.replaced_by)), n)
++            if inst._shapes and not shapes:
++                inst._emptied_by = by
++                inst.entities.clear()
++            inst._shapes = list(shapes.values())
++            held = [(d, t) for d, ts in inst.entities.items() for t in ts]
++            if not (became.old.keys() | became.between) & set(held):
++                continue
++            new, _, _ = became.of(held)
++            for d in inst.entities:
++                inst.entities[d] = sorted(
++                    {t for k, t in new if k == d and model.form((k, t))})
++
+     def _before(self, inputs: list[DimTag], op: str) -> list[_Shape]:
+         """The shapes that an operation on *inputs* can change.
+ 
+@@ -383,9 +346,14 @@
+             entities.update(out)
+ 
+     def _refuse_emptied(self, *instances: "Instance") -> None:
+-        """Raise for a part that an operation left nothing of.  A tag in its
+-        list can be that of a new shape."""
++        """Raise for a part that an operation left nothing of, or made one
++        with another shape.  A tag in its list can be that of a new shape."""
+         for inst in instances:
++            by = {s.replaced_by for s in inst._shapes}
++            if by and "" not in by and not any(inst.entities.values()):
++                raise ValueError(
++                    f"Target {inst.label!r}: {', '.join(sorted(by))} made the "
++                    f"part one with a shape that is not of the part.")
+             if inst._emptied_by and not inst._shapes:
+                 raise ValueError(
+                     f"Target {inst.label!r}: {inst._emptied_by} left nothing "
+@@ -505,14 +473,8 @@
+         tool = list(all_ents[1:])
+         input_ents = obj + tool
+ 
+-        with pg_preserved() as pg, parts_told(
+-                self._parent, input_ents, "g.parts.fragment_all()") as told:
+-            result, result_map = gmsh.model.occ.fragment(
+-                obj, tool, removeObject=True, removeTool=True,
+-            )
+-            gmsh.model.occ.synchronize()
+-            pg.set_result(input_ents, result_map)
+-            told.result_map = result_map
++        result, _, _ = fragment(
++            self._parent, obj, tool, "g.parts.fragment_all()")
+ 
+         self._reap_consumed_metadata(input_ents)
+ 
+@@ -606,14 +568,8 @@
+ 
+         input_ents = obj + tool
+ 
+-        with pg_preserved() as pg, parts_told(
+-                self._parent, input_ents, "g.parts.fragment_pair()") as told:
+-            result, result_map = gmsh.model.occ.fragment(
+-                obj, tool, removeObject=True, removeTool=True,
+-            )
+-            gmsh.model.occ.synchronize()
+-            pg.set_result(input_ents, result_map)
+-            told.result_map = result_map
++        result, _, _ = fragment(
++            self._parent, obj, tool, "g.parts.fragment_pair()")
+ 
+         self._reap_consumed_metadata(input_ents)
+ 
+--- a/src/apeGmsh/core/_parts_registry.py
++++ b/src/apeGmsh/core/_parts_registry.py
+@@ -1639,11 +1639,6 @@
+                     _top_level_entities(list(raw)),
+                     tolerance=heal_tol, sync=True,
+                 )
+-        if dedupe:
+-            dedupe_tol = None if dedupe is True else float(dedupe)
+-            self._parent.model.queries.remove_duplicates(
+-                tolerance=dedupe_tol, sync=True,
+-            )
+         if will_mutate:
+             raw = [
+                 (d, t)
+@@ -1653,6 +1648,18 @@
+                     - snapshot.get(d, set())
+                 )
+             ]
++        if dedupe:      # as a part, it follows its shapes
++            tolerance = None if dedupe is True else float(dedupe)
++            new: dict[int, list[int]] = {}
++            for d, t in raw:
++                new.setdefault(d, []).append(t)
++            inst = self._register_instance(Instance(label, part_name, None, new))
++            try:
++                self._parent.model.queries.remove_duplicates(
++                    tolerance=tolerance, sync=True)
++            finally:
++                del self._instances[label]
++            raw = [(d, t) for d, ts in inst.entities.items() for t in ts]
+         elif not heal:
+             # Raw import: surface a non-mutating health advisory so the
+             # assembly path gets the same signal as g.model.io.load_step.
+--- a/src/apeGmsh/core/_resolution.py
++++ b/src/apeGmsh/core/_resolution.py
+@@ -141,6 +141,7 @@
+         if parts is not None and hasattr(parts, "_instances"):
+             inst = parts._instances.get(target)
+             if inst is not None:
++                parts._refuse_emptied(inst)
+                 for d, ts in inst.entities.items():
+                     out.extend((int(d), int(t)) for t in ts)
+ 
+--- a/src/apeGmsh/core/_shape_map.py
++++ b/src/apeGmsh/core/_shape_map.py
+@@ -0,0 +1,434 @@
++"""What an OCC operation made of every shape, for parts, groups and labels.
++
++Gmsh gives the map of an operation for its inputs only.  So the shapes that
++matter go into the call too:
++
++* :func:`fragment` passes what bounds the inputs, lower shapes first.  The map
++  is then exact in every dimension, and the model is the same.
++
++With nothing named and no parts it only makes the call.
++"""
++from __future__ import annotations
++
++import warnings
++from collections.abc import Callable, Iterable, Sequence
++from dataclasses import dataclass, field
++from typing import Any
++
++import gmsh
++import numpy as np
++
++from apeGmsh._types import DimTag
++
++from .Labels import _physical_groups_entities, bind_held_labels
++
++
++@dataclass(eq=False)
++class _Form:
++    """Size and place of an OCC entity."""
++    size: float             # volume, area or length; 1 for a point
++    centre: np.ndarray
++    box: np.ndarray
++
++    @classmethod
++    def of(cls, dim: int, tag: int) -> "_Form":
++        occ = gmsh.model.occ
++        box = np.array(occ.getBoundingBox(dim, tag))
++        if dim == 0:
++            return cls(1., (box[:3] + box[3:]) / 2, box)
++        # OCC gives a negative volume for a solid that is inside out
++        return cls(abs(occ.getMass(dim, tag)),
++                   np.array(occ.getCenterOfMass(dim, tag)), box)
++
++    @property
++    def _tol(self) -> float:
++        return float(1e-4 * np.linalg.norm(self.box[3:] - self.box[:3])
++                     + 1e-9 * np.abs(self.box).max() + 1e-6)
++
++    def same(self, other: "_Form") -> bool:
++        return bool(
++            abs(self.size - other.size) <= 1e-4 * self.size
++            and np.abs(self.centre - other.centre).max() <= self._tol
++            and np.abs(self.box - other.box).max() <= self._tol)
++
++    def holds(self, other: "_Form") -> bool:
++        """Whether the box of *other* is in its box."""
++        return bool((other.box[:3] >= self.box[:3] - self._tol).all()
++                    and (other.box[3:] <= self.box[3:] + self._tol).all())
++
++
++class _Entities:
++    """The entities of the model, each read once."""
++
++    def __init__(self) -> None:
++        self._occ: dict[DimTag, _Form | None] = dict.fromkeys(
++            gmsh.model.occ.getEntities())
++        self._others: set[DimTag] | None = None
++
++    def form(self, entity: DimTag) -> _Form | None:
++        """None for an entity that the OCC kernel does not have."""
++        if entity not in self._occ:
++            return None
++        form = self._occ[entity]
++        if form is None:
++            form = self._occ[entity] = _Form.of(*entity)
++        return form
++
++    def has(self, shape: "_Shape") -> bool:
++        """Whether *shape* is there, as it was recorded."""
++        now = self.form(shape.entity)
++        if shape.form is not None:
++            return now is not None and shape.form.same(now)
++        if self._others is None:
++            self._others = set(gmsh.model.getEntities())
++        return shape.entity in self._others
++
++
++@dataclass(eq=False)
++class _Shape:
++    """An entity that a part is made of, as apeGmsh last knew it."""
++    entity: DimTag
++    #: None for an entity that the OCC kernel does not have
++    form: _Form | None
++    #: it was changed, and not by apeGmsh
++    lost: bool = False
++    #: the operation that replaced it with it is not known what
++    replaced_by: str = ""
++    #: a point in it, for the fuse that comes
++    point: list[float] | None = None
++    #: it is only what a removal left of a shape that is gone
++    left: bool = False
++
++
++@dataclass(eq=False)
++class Became:
++    """What became of the shapes that an operation took or that bound them.
++
++    A shape is a set of pieces.  A new shape is what became of old ones if all
++    its pieces are of theirs."""
++    old: dict[DimTag, set[DimTag]] = field(default_factory=dict)
++    new: dict[DimTag, set[DimTag]] = field(default_factory=dict)
++    #: a side between a shape that changed and one that did not: what it is
++    #: on the first and on the second.  ``old`` does not have it.
++    between: dict[DimTag, tuple[set[DimTag], set[DimTag]]] = field(
++        default_factory=dict)
++    _with: dict[DimTag, set[DimTag]] = field(default_factory=dict)
++
++    def of(self, shapes: Iterable[DimTag]
++           ) -> tuple[list[DimTag], list[DimTag], list[DimTag]]:
++        """The new shapes, those of *shapes* that left nothing, and those
++        that are now one with a shape that is not in *shapes*."""
++        if not self._with:
++            for n, pieces in self.new.items():
++                for p in pieces:
++                    self._with.setdefault(p, set()).add(n)
++        shapes = list(dict.fromkeys(shapes))
++        known = [e for e in shapes if e in self.old]
++        out = {e: None for e in shapes
++               if e not in self.old and e not in self.between}
++        # It goes with the shape that the other sides are of.  Alone it stays.
++        for e in shapes:
++            if e in self.between:
++                on, off = self.between[e]
++                out.update(dict.fromkeys(sorted(on if known else off)))
++        pieces = set().union(*(self.old[e] for e in known))
++        fits = {n for p in pieces for n in self._with.get(p, ())
++                if self.new[n] <= pieces}
++        gone, merged = [], []
++        for e in known:
++            into = {n for p in self.old[e] for n in self._with.get(p, ())}
++            out.update(dict.fromkeys(sorted(into & fits)))
++            if into - fits:
++                merged.append(e)
++            elif not into:
++                gone.append(e)
++        return list(out), gone, merged
++
++
++def closure(shapes: Iterable[DimTag]) -> set[DimTag]:
++    """*shapes*, what bounds them and what lies in them."""
++    out = {(int(d), int(t)) for d, t in shapes}
++    front = list(out)
++    while front:
++        d, t = front.pop()
++        if d == 0:
++            continue
++        low = [(d - 1, int(b)) for b in gmsh.model.getAdjacencies(d, t)[1]]
++        if d > 1:
++            low += [(int(k), int(b))
++                    for k, b in gmsh.model.mesh.getEmbedded(d, t)]
++        for e in low:
++            if e not in out:
++                out.add(e)
++                front.append(e)
++    return out
++
++
++def _hosts() -> dict[DimTag, set[DimTag]]:
++    """The faces and solids that an entity lies in and does not bound, as a
++    line in a slab after ``fragment_all()``."""
++    hosts: dict[DimTag, set[DimTag]] = {}
++    for d in (2, 3):
++        for _, t in gmsh.model.getEntities(d):
++            for low, tag in gmsh.model.mesh.getEmbedded(d, t):
++                hosts.setdefault((int(low), int(tag)), set()).add((d, int(t)))
++    return hosts
++
++
++def _above(shapes: Iterable[DimTag]) -> set[DimTag]:
++    """What *shapes* bound or lie in, and what that bounds or lies in."""
++    hosts = _hosts()
++    below = set(shapes)
++    out: set[DimTag] = set()
++    front = list(below)
++    while front:
++        d, t = e = front.pop()
++        for u in [*((d + 1, int(k)) for k in
++                    gmsh.model.getAdjacencies(d, t)[0]), *hosts.get(e, ())]:
++            if u not in out:
++                out.add(u)
++                front.append(u)
++    return out - below
++
++
++def _refuse_across(whole: set[DimTag], tools: list[DimTag],
++                   ours: set[DimTag], by: str) -> None:
++    """Raise if *tools* divide a shape of *whole*, which is not cut, or change
++    a side that it has with one that is not in *whole*.  The model stays."""
++    occ = gmsh.model.occ
++    if not tools:
++        return
++    low = sorted(closure(whole) - ours)
++    before = set(occ.getEntities())
++    _, images = occ.fragment(low, tools, removeObject=False, removeTool=False)
++    now = {e: {(int(d), int(t)) for d, t in m if d == e[0]}
++           for e, m in zip(low, images)}
++    occ.remove(sorted(set(occ.getEntities()) - before, reverse=True))
++    occ.synchronize()
++    bad = [e for e, m in now.items() if m != {e} and (
++        len(m) > 1 if e in whole else not _above([e]) <= whole)]
++    if bad:
++        body = max(whole & (_above(bad) | set(bad)))
++        raise ValueError(
++            f"{by}: a shape in the call lies in or on {body}, which is not in "
++            f"it and which the other shapes would cut too.  Give {body} as "
++            f"well, or use g.model.geometry.slice(): it cuts only its targets.")
++
++
++def _clear(shapes: Sequence[DimTag], images: Sequence[Sequence[DimTag]],
++           gone: Iterable[DimTag]) -> None:
++    """After a fragment of *shapes*: remove those of *gone* that OCC replaced
++    and Gmsh still has, and have ``synchronize()`` read what changed again.
++    An entity whose tag stays is not read again by itself, and the old one does
++    not fit the new model: ``Could not fix wire``.  One that did not change
++    keeps the mesh settings that it has."""
++    occ = gmsh.model.occ
++    new = [{(int(d), int(t)) for d, t in m} for m in images]
++    left = set(gone).intersection(occ.getEntities()).difference(*new)
++    if left:
++        occ.remove(sorted(left, reverse=True))
++    same = {e for e, m in zip(shapes, new) if m == {e}}
++    there = set(gmsh.model.getEntities())
++    changed = ({*shapes, *gone} - same) & there
++    # A shape that now lies in another one changes it, and both keep their tag.
++    low = sorted(e for e in set(occ.getEntities()).difference(there).union(
++        *new) if e[0] < 3)
++    box = np.array([occ.getBoundingBox(*e) for e in low]).reshape(-1, 6)
++    for e in same - changed:
++        if e[0] > 1:
++            b = np.array(occ.getBoundingBox(*e))
++            within = ((box[:, :3] >= b[:3] - 1e-6)
++                      & (box[:, 3:] <= b[3:] + 1e-6)).all(axis=1)
++            if {low[k] for k in np.flatnonzero(within)
++                    if low[k][0] < e[0]} - closure([e]):
++                changed.add(e)
++    _read_again(changed | _above(changed))
++    occ.synchronize()
++
++
++def _read_again(shapes: Iterable[DimTag]) -> None:
++    """Have ``synchronize()`` read *shapes* from OCC again: see :func:`_clear`."""
++    there = set(gmsh.model.getEntities())
++    gmsh.model.removeEntities(sorted(there.intersection(shapes), reverse=True))
++
++
++class _Names:
++    """The groups, the labels and the parts before an operation."""
++
++    def __init__(self, session: Any, parts: bool = True) -> None:
++        bind_held_labels()
++        self.groups = {
++            pg: (gmsh.model.getPhysicalName(*pg), tags)
++            for pg, tags in _physical_groups_entities().items()}
++        reg = getattr(session, "parts", None) if parts else None
++        self.parts = reg if reg is not None and reg._instances else None
++        self.shapes = {(d, t) for (d, _), (_, tags) in self.groups.items()
++                       for t in tags}
++        self.held: set[DimTag] = set()
++        if self.parts is not None:
++            for inst in self.parts._instances.values():
++                self.shapes |= {s.entity for s in inst._shapes}
++                self.held |= {(d, t) for d, ts in inst.entities.items()
++                              for t in ts}
++            self.parts._mark_lost()
++
++    def __bool__(self) -> bool:
++        return bool(self.groups) or self.parts is not None
++
++    def follow(self, became: Became, by: str,
++               skip: Iterable[str] = ()) -> None:
++        """Give every group and label what became of its shapes."""
++        now = _physical_groups_entities()
++        stale, again = [], []
++        for (dim, pg), (name, tags) in self.groups.items():
++            if name in skip:
++                continue
++            new, gone, merged = became.of((dim, t) for t in tags)
++            keep = sorted(t for _, t in new)
++            for es, what in ((gone, "was consumed by the boolean operation"),
++                             (merged, "is now one with an entity that is not "
++                                      "in the group")):
++                if es:
++                    warnings.warn(
++                        f"Physical group '{name}' (dim={dim}): entity "
++                        f"{', '.join(str(t) for _, t in es)} {what} ({by}).",
++                        stacklevel=4)
++            if keep and sorted(now.get((dim, pg), ())) == keep:
++                continue
++            stale.append((dim, pg))
++            if keep:
++                again.append((dim, pg, keep, name))
++            elif tags:
++                warnings.warn(
++                    f"Physical group '{name}' (dim={dim}) is now empty: "
++                    f"{by} left nothing of it.", stacklevel=4)
++        if stale:
++            gmsh.model.removePhysicalGroups(stale)
++        for dim, pg, keep, name in again:
++            gmsh.model.setPhysicalName(
++                dim, gmsh.model.addPhysicalGroup(dim, keep, pg), name)
++
++
++def fragment(
++    session: Any, objects: Sequence[DimTag], tools: Sequence[DimTag], by: str,
++    *, remove_object: bool = True, remove_tool: bool = True,
++    sync: bool = True, inside: bool = False, skip: Callable = tuple,
++) -> tuple[list[DimTag], list[list[DimTag]], Became]:
++    """``occ.fragment``: its result, its map for the inputs, and what became
++    of everything.  With *inside*, what lies in the inputs is cut too."""
++    occ = gmsh.model.occ
++    given = [(int(d), int(t)) for d, t in (*objects, *tools)]
++    names = _Names(session)
++    if not (names or inside):
++        result, images = occ.fragment(
++            objects, tools, removeObject=remove_object, removeTool=remove_tool)
++        if sync:
++            occ.synchronize()
++        return result, images, Became()
++
++    occ.synchronize()
++    removed = {*(given[:len(objects)] if remove_object else ()),
++               *(given[len(objects):] if remove_tool else ())}
++    reach = closure(given)
++    low = reach - set(given)
++    whole = (low & (names.shapes | names.held)
++             or any((d + 1, int(u)) in reach for d, t in given
++                    for u in gmsh.model.getAdjacencies(d, t)[0]))
++    if not whole:
++        low = {e for e in low
++               if inside and not len(gmsh.model.getAdjacencies(*e)[0])}
++    # What bounds a shape that is not cut stays, and the pieces come beside it.
++    ours = closure(removed)
++    own: set[DimTag] = set()
++    uppers: dict[DimTag, list[DimTag]] = {}
++    for e in sorted(reach, reverse=True):
++        uppers[e] = [(e[0] + 1, int(u)) for u in
++                     gmsh.model.getAdjacencies(*e)[0]]
++        if e in removed or e in ours and own.issuperset(uppers[e]):
++            own.add(e)
++    # What an input lies in or bounds, and is not cut, is joined again after it.
++    around = _above(ours) - own if names and _above(own) else set()
++    if around and not inside:
++        _refuse_across(around - set(given), [
++            e for e in given if not _above([e]) - own], ours, by)
++    # A shape must come before those that it bounds, or its map is wrong.
++    out = (sorted((low & own) | removed) if whole else list(dict.fromkeys(
++        e for e in (*given[:len(objects)], *sorted(low & own),
++                    *given[len(objects):]) if e in removed or e in low & own)))
++    stay = sorted((low - own) | (set(given) - removed))
++    before = set(occ.getEntities())
++    if out:
++        result, images = occ.fragment(out, stay, removeTool=False)
++    else:
++        result, images = occ.fragment(stay, [], removeObject=False)
++    if not images:      # one shape alone: OCC did nothing
++        result = [*out, *stay]
++        images = [[e] for e in result]
++    if names:
++        _clear([*out, *stay], images, out)
++    else:
++        occ.synchronize()
++    live = set(occ.getEntities())
++    became = Became()
++    sides = (low - own) & ours
++    for e, image in zip([*out, *stay], images):
++        new = {(int(d), int(t)) for d, t in image if d == e[0]} & live
++        if e in sides:
++            became.between[e] = new, {e}
++            continue
++        if e in stay:       # an operation can keep its inputs
++            new.add(e)
++        became.old[e] = new
++        became.new.update((n, {n}) for n in new)
++    if around:
++        if inside:      # the cutting plane does not cut them
++            loose = {n for e in given[len(objects):] for n in became.old[e]
++                     if not len(gmsh.model.getAdjacencies(*n)[0])}
++            occ.remove(sorted(loose), recursive=True)
++            occ.synchronize()
++        # A host brings the shapes that lay in it back, with new tags
++        back = set(occ.getEntities()).difference(before, *became.old.values())
++        became = _join(around, became, set(out), back)
++    mapped = [sorted(became.old[e]) for e in given]
++    given_images = {n for m in mapped for n in m}
++    result = [e for e in dict.fromkeys(map(tuple, result)) if e in live] \
++        if not around else sorted(given_images)
++    low_new = {n for e in low for n in became.old.get(e, ())} - given_images
++    low_new |= {n for on, _ in became.between.values() for n in on}
++    result = [e for e in result if e not in low_new]
++    _tell(session, names, became, by, skip)
++    return result, mapped, became
++
++
++def _join(whole: set[DimTag], became: Became, cut: set[DimTag],
++          back: set[DimTag]) -> Became:
++    """Cut the hosts by the pieces of what lay in them."""
++    occ = gmsh.model.occ
++    live = set(occ.getEntities())
++    pieces = {n for e in cut for n in became.old[e]} & live
++    inputs = sorted((closure(whole) | closure(pieces) | back) & live)
++    _, images = occ.fragment(inputs, [])
++    images = images or [[e] for e in inputs]
++    _clear(inputs, images, [*inputs, *cut])
++    live = set(occ.getEntities())
++    then = {e: {(int(d), int(t)) for d, t in m if d == e[0]} & live
++            for e, m in zip(inputs, images)}
++
++    def after(new: set[DimTag]) -> set[DimTag]:
++        return set().union(*(then.get(n, {n}) for n in new)) & live
++
++    out = Became({e: after(new) for e, new in became.old.items()},
++                 between={e: (after(on), after(off))
++                          for e, (on, off) in became.between.items()})
++    for e, new in then.items():
++        out.old.setdefault(e, new)
++    for new in out.old.values():
++        out.new.update((n, {n}) for n in new)
++    return out
++
++
++def _tell(session: Any, names: _Names, became: Became, by: str,
++          skip: Callable = tuple) -> None:
++    if names.parts is not None:
++        names.parts._follow(became, by)
++    names.follow(became, by, skip())

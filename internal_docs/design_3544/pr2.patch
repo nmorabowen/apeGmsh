@@ -1,0 +1,299 @@
+--- a/src/apeGmsh/core/_instance_edit.py
++++ b/src/apeGmsh/core/_instance_edit.py
+@@ -63,8 +63,11 @@
+               op: str) -> AbstractContextManager[object]:
+         """Tell the parts: this one, and those that share a shape with it."""
+         from ._parts_fragmentation import parts_told
+-        return parts_told(self._registry._parent, dimtags,
+-                          f"edit.{verb}() of part {self._inst.label!r}", op)
++        from ._shape_map import moved
++        by = f"edit.{verb}() of part {self._inst.label!r}"
++        if op == "move":
++            return moved(self._registry._parent, dimtags, by)
++        return parts_told(self._registry._parent, dimtags, by, op)
+ 
+     def _refresh_bbox(self) -> None:
+         """Recompute the cached bounding box after a transform."""
+--- a/src/apeGmsh/core/_model_transforms.py
++++ b/src/apeGmsh/core/_model_transforms.py
+@@ -6,8 +6,7 @@
+ import gmsh
+ 
+ from ._helpers import Tag, DimTag, resolve_to_dimtags
+-from .Labels import pg_preserved_identity
+-from ._parts_fragmentation import parts_told
++from ._shape_map import moved, same_tags
+ from apeGmsh._types import EntityRefs
+ 
+ if TYPE_CHECKING:
+@@ -69,13 +68,12 @@
+             g.model.transforms.translate(box, 5, 0, 0)
+             g.model.transforms.translate("col.body", 0, 0, 5)
+         """
+-        with pg_preserved_identity():
+-            dts = self._resolve_dt(tags, dim)
+-            with parts_told(self._model._parent, dts,
+-                            "g.model.transforms.translate()", "move"):
+-                gmsh.model.occ.translate(dts, dx, dy, dz)
+-                if sync:
+-                    gmsh.model.occ.synchronize()
++        dts = self._resolve_dt(tags, dim)
++        with moved(self._model._parent, dts,
++                   "g.model.transforms.translate()") as dts:
++            gmsh.model.occ.translate(dts, dx, dy, dz)
++            if sync:
++                gmsh.model.occ.synchronize()
+         self._model._log(f"translate by ({dx}, {dy}, {dz})")
+         return self
+ 
+@@ -100,18 +98,17 @@
+         -------
+         ``g.model.transforms.rotate(box, math.pi / 4, az=1)``
+         """
+-        with pg_preserved_identity():
+-            dts = self._resolve_dt(tags, dim)
+-            with parts_told(self._model._parent, dts,
+-                            "g.model.transforms.rotate()", "move"):
+-                gmsh.model.occ.rotate(
+-                    dts,
+-                    cx, cy, cz,
+-                    ax, ay, az,
+-                    angle,
+-                )
+-                if sync:
+-                    gmsh.model.occ.synchronize()
++        dts = self._resolve_dt(tags, dim)
++        with moved(self._model._parent, dts,
++                   "g.model.transforms.rotate()") as dts:
++            gmsh.model.occ.rotate(
++                dts,
++                cx, cy, cz,
++                ax, ay, az,
++                angle,
++            )
++            if sync:
++                gmsh.model.occ.synchronize()
+         self._model._log(
+             f"rotate {math.degrees(angle):.2f}\u00b0 about axis=({ax},{ay},{az}) "
+             f"through ({cx},{cy},{cz})"
+@@ -137,17 +134,16 @@
+         -------
+         ``g.model.transforms.scale(box, 2, 2, 2)``   # uniform double
+         """
+-        with pg_preserved_identity():
+-            dts = self._resolve_dt(tags, dim)
+-            with parts_told(self._model._parent, dts,
+-                            "g.model.transforms.scale()", "move"):
+-                gmsh.model.occ.dilate(
+-                    dts,
+-                    cx, cy, cz,
+-                    sx, sy, sz,
+-                )
+-                if sync:
+-                    gmsh.model.occ.synchronize()
++        dts = self._resolve_dt(tags, dim)
++        with moved(self._model._parent, dts,
++                   "g.model.transforms.scale()") as dts:
++            gmsh.model.occ.dilate(
++                dts,
++                cx, cy, cz,
++                sx, sy, sz,
++            )
++            if sync:
++                gmsh.model.occ.synchronize()
+         self._model._log(f"scale ({sx},{sy},{sz}) about ({cx},{cy},{cz})")
+         return self
+ 
+@@ -169,13 +165,12 @@
+         -------
+         ``g.model.transforms.mirror(box, 1, 0, 0, 0)``   # reflect through YZ plane
+         """
+-        with pg_preserved_identity():
+-            dts = self._resolve_dt(tags, dim)
+-            with parts_told(self._model._parent, dts,
+-                            "g.model.transforms.mirror()", "move"):
+-                gmsh.model.occ.mirror(dts, a, b, c, d)
+-                if sync:
+-                    gmsh.model.occ.synchronize()
++        dts = self._resolve_dt(tags, dim)
++        with moved(self._model._parent, dts,
++                   "g.model.transforms.mirror()") as dts:
++            gmsh.model.occ.mirror(dts, a, b, c, d)
++            if sync:
++                gmsh.model.occ.synchronize()
+         self._model._log(f"mirror through plane {a}x + {b}y + {c}z + {d} = 0")
+         return self
+ 
+@@ -196,7 +191,7 @@
+         -------
+         ``copies = g.model.transforms.copy([box, sphere])``
+         """
+-        with pg_preserved_identity():
++        with same_tags(self._model._parent):
+             new_dimtags = gmsh.model.occ.copy(self._resolve_dt(tags, dim))
+             if sync:
+                 gmsh.model.occ.synchronize()
+@@ -257,7 +252,7 @@
+         dt = self._resolve_dt(tags, dim)
+         ne = num_elements if num_elements is not None else []
+         ht = heights if heights is not None else []
+-        with pg_preserved_identity():
++        with same_tags(self._model._parent):
+             result: list[tuple[int, int]] = gmsh.model.occ.extrude(
+                 dt, dx, dy, dz,
+                 numElements=ne,
+@@ -315,7 +310,7 @@
+         dt = self._resolve_dt(tags, dim)
+         ne = num_elements if num_elements is not None else []
+         ht = heights if heights is not None else []
+-        with pg_preserved_identity():
++        with same_tags(self._model._parent):
+             result: list[tuple[int, int]] = gmsh.model.occ.revolve(
+                 dt, x, y, z, ax, ay, az, angle,
+                 numElements=ne,
+@@ -397,7 +392,7 @@
+             out     = g.model.transforms.sweep(section, path, label="curved_beam")
+         """
+         dt = self._resolve_dt(profiles, dim)
+-        with pg_preserved_identity():
++        with same_tags(self._model._parent):
+             result: list[tuple[int, int]] = gmsh.model.occ.addPipe(
+                 dt, int(path), trihedron=trihedron,
+             )
+@@ -495,7 +490,7 @@
+                 "thru_sections requires at least two wires (got "
+                 f"{len(wires)})."
+             )
+-        with pg_preserved_identity():
++        with same_tags(self._model._parent):
+             result: list[tuple[int, int]] = gmsh.model.occ.addThruSections(
+                 list(wires),
+                 makeSolid      = make_solid,
+--- a/src/apeGmsh/core/_shape_map.py
++++ b/src/apeGmsh/core/_shape_map.py
+@@ -5,13 +5,15 @@
+ 
+ * :func:`fragment` passes what bounds the inputs, lower shapes first.  The map
+   is then exact in every dimension, and the model is the same.
++* :func:`moved` walks what bounds a shape before and after, in the same order.
+ 
+-With nothing named and no parts it only makes the call.
++With nothing named and no parts both only make the call.
+ """
+ from __future__ import annotations
+ 
+ import warnings
+-from collections.abc import Callable, Iterable, Sequence
++from collections.abc import Callable, Iterable, Iterator, Sequence
++from contextlib import contextmanager
+ from dataclasses import dataclass, field
+ from typing import Any
+ 
+@@ -112,6 +114,11 @@
+     #: on the first and on the second.  ``old`` does not have it.
+     between: dict[DimTag, tuple[set[DimTag], set[DimTag]]] = field(
+         default_factory=dict)
++    #: after a move, when the two sides of *between* are at two places: the
++    #: other sides of the shapes that did not move, and what was moved.
++    #: Otherwise the two are at one place, and a name must hold it once.
++    beyond: set[DimTag] = field(default_factory=set)
++    given: set[DimTag] = field(default_factory=set)
+     _with: dict[DimTag, set[DimTag]] = field(default_factory=dict)
+ 
+     def of(self, shapes: Iterable[DimTag]
+@@ -126,11 +133,16 @@
+         known = [e for e in shapes if e in self.old]
+         out = {e: None for e in shapes
+                if e not in self.old and e not in self.between}
+-        # It goes with the shape that the other sides are of.  Alone it stays.
++        # It goes with the shape that the other sides are of.  Alone it stays,
++        # unless it was moved itself.
++        beside = not self.beyond.isdisjoint(out)
+         for e in shapes:
+             if e in self.between:
+                 on, off = self.between[e]
+-                out.update(dict.fromkeys(sorted(on if known else off)))
++                mine = known or e in self.given and not beside
++                out.update(dict.fromkeys(sorted(
++                    (on if mine else set())
++                    | (off if beside or not mine else set()))))
+         pieces = set().union(*(self.old[e] for e in known))
+         fits = {n for p in pieces for n in self._with.get(p, ())
+                 if self.new[n] <= pieces}
+@@ -427,6 +439,76 @@
+     return out
+ 
+ 
++def _in_order(shape: DimTag) -> list[tuple[DimTag, int]]:
++    """What bounds *shape* and lies in it, as Gmsh lists it, and how many
++    sides each has."""
++    d, t = shape
++    sides = [] if d == 0 else [
++        (int(k), abs(int(b))) for k, b in gmsh.model.getBoundary(
++            [shape], combined=False, oriented=False)]
++    if d > 1:
++        sides += [(int(k), int(b))
++                  for k, b in gmsh.model.mesh.getEmbedded(d, t)]
++    return [(shape, len(sides)), *(e for side in sides
++                                   for e in _in_order(side))]
++
++
++@contextmanager
++def moved(session: Any, inputs: Sequence[DimTag], by: str
++          ) -> Iterator[Sequence[DimTag]]:
++    """An operation that gives what bounds *inputs* and lies in them new tags.
++    An input that bounds or lies in another one can get a new tag too.
++
++    Gives the inputs in the order that Gmsh needs: after a solid and then a
++    bar in it, ``synchronize()`` can fail with ``Could not fix wire``."""
++    names = _Names(session)
++    if not names:
++        yield inputs
++        return
++    gmsh.model.occ.synchronize()
++    given = {(int(d), int(t)) for d, t in inputs}
++    # Gmsh can list the sides from another one than OCC, or have an embedding
++    # that only the mesh has, and that does not move: OCC decides.
++    ours = closure(given)
++    _read_again(ours | _above(ours))
++    gmsh.model.occ.synchronize()
++    ours = closure(given)
++    near = _above(ours)             # what shares a side with them
++    others = closure(near)
++    # The highest ones keep their tags: the rest is reached through them.
++    of_given = set().union(*(closure([e]) - {e} for e in given))
++    of_near = set().union(*(closure([e]) - {e} for e in near))
++    before = {e: _in_order(e) for e in (given - of_given) | (near - of_near)}
++    _read_again(ours | near)
++    try:
++        yield sorted(given)
++    finally:
++        gmsh.model.occ.synchronize()
++    on: dict[DimTag, set[DimTag]] = {}
++    off: dict[DimTag, set[DimTag]] = {}
++    for e, sides in before.items():
++        for (a, n), (b, m) in zip(sides, _in_order(e), strict=True):
++            if n != m:
++                raise RuntimeError(f"{by}: {e} has other sides now.")
++            (on if e in given else off).setdefault(a, set()).add(b)
++    became = Became({e: n for e, n in on.items() if e not in others},
++                    between={e: (on[e], off[e]) for e in on if e in others},
++                    beyond=others - ours, given=given)
++    # those of a neighbour have new tags too
++    became.old.update((e, n) for e, n in off.items() if e not in on
++                      and n != {e})
++    became.new = {n: {n} for new in became.old.values() for n in new}
++    _tell(session, names, became, by)
++
++
++@contextmanager
++def same_tags(session: Any) -> Iterator[None]:
++    """For a copy or an extrusion: ``synchronize()`` empties the groups."""
++    names = _Names(session, parts=False)
++    yield
++    names.follow(Became(), "the operation")
++
++
+ def _tell(session: Any, names: _Names, became: Became, by: str,
+           skip: Callable = tuple) -> None:
+     if names.parts is not None:

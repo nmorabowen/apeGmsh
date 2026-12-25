@@ -1,0 +1,1702 @@
+--- a/src/apeGmsh/core/Labels.py
++++ b/src/apeGmsh/core/Labels.py
+@@ -36,10 +36,7 @@
+ Boolean safety
+ --------------
+ Both label PGs and user PGs survive every OCC boolean operation
+-(``fragment``, ``fuse``, ``cut``, ``intersect``).  Two module-level
+-functions — :func:`snapshot_physical_groups` and
+-:func:`remap_physical_groups` — implement a snapshot-then-remap
+-pattern that every boolean call site wraps around the OCC call.
++(``fragment``, ``fuse``, ``cut``, ``intersect``): see ``_shape_map``.
+ Users never need to re-resolve labels after a boolean.
+ 
+ Naming convention
+@@ -59,7 +56,6 @@
+ from typing import TYPE_CHECKING, Iterator
+ 
+ import gmsh
+-import numpy as np
+ 
+ from apeGmsh._logging import _HasLogging
+ from apeGmsh._types import DimTag
+@@ -88,370 +84,6 @@
+ )
+ 
+ 
+-# =====================================================================
+-# Boolean-safe PG preservation
+-# =====================================================================
+-#
+-# Gmsh's OCC boolean operations (fragment, fuse, cut, intersect)
+-# destroy physical group membership after synchronize().  These two
+-# functions implement a snapshot-then-remap pattern that every boolean
+-# call site must wrap around the OCC call:
+-#
+-#     snap = snapshot_physical_groups()
+-#     result, result_map = gmsh.model.occ.fragment(obj, tool, ...)
+-#     gmsh.model.occ.synchronize()
+-#     remap_physical_groups(snap, obj + tool, result_map)
+-#
+-# Or use the context manager for simpler call sites:
+-#
+-#     with pg_preserved() as pg:
+-#         result, result_map = gmsh.model.occ.fragment(obj, tool, ...)
+-#         pg.set_result(obj + tool, result_map)
+-# =====================================================================
+-
+-
+-# ─────────────────────────────────────────────────────────────────────
+-# Geometric signature matching
+-# ─────────────────────────────────────────────────────────────────────
+-#
+-# OCC's ``outDimTagsMap`` maps inputs to outputs at the input dim
+-# (volumes -> volumes for a 3D cut).  Sub-entity lineage — which
+-# pre-op face/edge/vertex became which post-op one — is **not**
+-# exposed by the gmsh Python API, so the snapshot/remap pattern alone
+-# cannot track sub-entities through a boolean.  The two failure modes
+-# from this gap were "Cannot remap (sub-topology renumbering)" and
+-# "is now empty" warnings for line/surface PGs after a cut.
+-#
+-# ─── Escape hatch if this approach hits its limits ──────────────────
+-# Gmsh's ``OCC_Internals::booleanOperator`` (gmsh source,
+-# ``src/geo/GModelIO_OCC.cpp``) already calls OCC's
+-# ``BRepAlgoAPI::Modified()/Generated()/IsDeleted()`` on every input
+-# shape — it just iterates top-level inputs only (no
+-# ``TopExp_Explorer`` descent into sub-shapes), and the builder is
+-# stack-local so we can't query it post-hoc.  Two paths to recover
+-# the real OCC sub-shape lineage if/when the geometric heuristic
+-# becomes the bottleneck:
+-#
+-# 1. **Upstream patch (preferred).**  ~120 LOC adding a TopExp
+-#    descent in each boolean ``case`` and a sidecar
+-#    ``OCC_Internals::_lastBooleanLineage`` exposed via
+-#    ``gmsh.model.occ.getLastBooleanLineage()``.  The data is
+-#    already computed; only the binding is missing.  File the issue
+-#    on gitlab.onelab.info/gmsh/gmsh with the patch sketch.
+-#
+-# 2. **pythonocc-core sidecar (fallback if upstream rejects).**
+-#    Run the boolean through ``pythonocc-core`` in parallel,
+-#    harvest ``Modified()/Generated()/IsDeleted()`` per sub-shape,
+-#    map back to gmsh tags via the same geometric signatures.
+-#    Closes the cut-interface gap (``Generated()`` returns those
+-#    explicitly).  Caveat: gmsh internally runs ``SimplifyResult()``
+-#    after every boolean (collinear-edge consolidation, coplanar-
+-#    face merge) which pythonocc won't see — the two BReps can
+-#    diverge on cleanup ops.  Mitigation: replace gmsh's boolean
+-#    call with pythonocc's entirely and re-import the result, OR
+-#    accept the divergence on the small fraction of ops where
+-#    simplification fires.
+-#
+-# Effort estimates: option 1 is ~8-16h if upstream accepts;
+-# option 2 is ~2-3 days including the dependency story.  Don't
+-# implement either pre-emptively — the geometric heuristic below
+-# handles the common case (splits, merges, simple cuts) cleanly.
+-#
+-# These helpers add a geometric fallback: capture a tag-agnostic
+-# signature (bbox + centroid + dim-specific orientation) for every
+-# PG entity pre-op, and after the boolean match each pre-op signature
+-# against current entities at the same dim by bidirectional
+-# centroid-in-bbox containment plus a direction/normal-parallel
+-# check.  Handles splits, simple cuts, fragments, and merges
+-# generically.  See the module docstring for the failure modes that
+-# remain (new entities introduced by the cut interface, fully-
+-# consumed entities, coincident-then-ambiguous geometry).
+-
+-# Angular tolerance for direction/normal parallelism — cos of ~5°.
+-_PARALLEL_COS_TOL = 0.9962
+-
+-
+-def _model_tolerance() -> float:
+-    """Geometric tolerance scaled to the live model's bounding box.
+-
+-    ``1e-7 * model_diag`` matches OCC's default precision setting
+-    and is comfortably above the floating-point noise OCC adds when
+-    rebuilding a BRep across a boolean.  Falls back to ``1e-6`` for
+-    an empty model or a getBoundingBox failure (rare; some Gmsh
+-    builds raise on a fresh model before any entity exists).
+-    """
+-    try:
+-        bb = gmsh.model.getBoundingBox(-1, -1)
+-        diag = max(bb[3] - bb[0], bb[4] - bb[1], bb[5] - bb[2])
+-        if diag > 0:
+-            return max(1e-9, diag * 1e-7)
+-    except Exception:
+-        pass
+-    return 1e-6
+-
+-
+-def _entity_signature(dim: int, tag: int) -> dict | None:
+-    """Compute a tag-agnostic geometric signature for an entity.
+-
+-    Returns ``None`` when the entity is not in the model (caller
+-    must call this on a known-live tag, typically pre-op).
+-
+-    Signature shape::
+-
+-        {
+-            'bbox':      (xmin, ymin, zmin, xmax, ymax, zmax),
+-            'centroid':  (cx, cy, cz),
+-            'direction': (dx, dy, dz) | None,   # dim=1 only
+-            'normal':    (nx, ny, nz) | None,   # dim=2 only
+-            'kind':      str,                   # gmsh.model.getType
+-            'mass':      float | None,          # length/area/volume
+-        }
+-
+-    ``kind`` is the OCC type name (``'Line'``, ``'Circle'``,
+-    ``'Plane'``, ``'Cylinder'``, ``'BSpline curve'``, etc.).
+-    Cheap categorical filter that rejects matches across surface
+-    types (a planar face cannot match a cylindrical one no matter
+-    how their bboxes overlap).
+-
+-    ``mass`` is length for 1D, area for 2D, volume for 3D.  Used
+-    as a *post-match sanity check* (Σ child masses should be
+-    close to the parent mass under a clean split or no-op) rather
+-    than a per-pair rejection — preserves matches when masses
+-    drift slightly under OCC simplification, and surfaces a
+-    warning when they drift badly.
+-    """
+-    try:
+-        bb = gmsh.model.getBoundingBox(dim, tag)
+-    except Exception:
+-        return None
+-    bbox = tuple(float(v) for v in bb)
+-
+-    sig: dict = {
+-        'bbox': bbox,
+-        'direction': None,
+-        'normal': None,
+-        'kind': '',
+-        'mass': None,
+-    }
+-
+-    try:
+-        sig['kind'] = str(gmsh.model.getType(dim, tag))
+-    except Exception:
+-        sig['kind'] = ''
+-
+-    if dim >= 1:
+-        try:
+-            m = gmsh.model.occ.getMass(dim, tag)
+-            if m is not None:
+-                sig['mass'] = float(m)
+-        except Exception:
+-            sig['mass'] = None
+-
+-    if dim == 0:
+-        try:
+-            pos = gmsh.model.getValue(0, tag, [])
+-        except Exception:
+-            return None
+-        sig['centroid'] = (float(pos[0]), float(pos[1]), float(pos[2]))
+-        return sig
+-
+-    # For dim>=1, use OCC's center of mass; fall back to bbox center
+-    # if the entity is degenerate enough that getCenterOfMass throws.
+-    try:
+-        com = gmsh.model.occ.getCenterOfMass(dim, tag)
+-        sig['centroid'] = (float(com[0]), float(com[1]), float(com[2]))
+-    except Exception:
+-        sig['centroid'] = (
+-            0.5 * (bbox[0] + bbox[3]),
+-            0.5 * (bbox[1] + bbox[4]),
+-            0.5 * (bbox[2] + bbox[5]),
+-        )
+-
+-    if dim == 1:
+-        # Endpoint-to-endpoint direction.  Curved edges may have a
+-        # direction at their endpoints that doesn't match the local
+-        # tangent at the midpoint — for the matching rule, what
+-        # matters is that pre-op and post-op halves of the SAME curve
+-        # share the same endpoint chord direction, which they do
+-        # under any well-behaved OCC split.
+-        try:
+-            bnd = gmsh.model.getBoundary(
+-                [(1, tag)], oriented=False, recursive=False,
+-            )
+-            pts = [b for b in bnd if int(b[0]) == 0]
+-            if len(pts) >= 2:
+-                p0 = gmsh.model.getValue(0, int(pts[0][1]), [])
+-                p1 = gmsh.model.getValue(0, int(pts[-1][1]), [])
+-                d = (p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2])
+-                n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) ** 0.5
+-                if n > 1e-12:
+-                    sig['direction'] = (d[0] / n, d[1] / n, d[2] / n)
+-        except Exception:
+-            pass
+-    elif dim == 2:
+-        # Face normal at the parametric midpoint.  ``getNormal`` wants
+-        # a flat list of ``[u0, v0, u1, v1, ...]`` so we pass the
+-        # midpoint of the parameter bounds.  Some surface types
+-        # (trimmed, periodic) may not honour this; on failure the
+-        # signature leaves normal=None and the matching rule falls
+-        # back to bbox + centroid alone.
+-        try:
+-            pb = gmsh.model.getParametrizationBounds(2, tag)
+-            u_mid = 0.5 * (pb[0][0] + pb[1][0])
+-            v_mid = 0.5 * (pb[0][1] + pb[1][1])
+-            nrm = gmsh.model.getNormal(tag, [u_mid, v_mid])
+-            n = (
+-                nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]
+-            ) ** 0.5
+-            if n > 1e-12:
+-                sig['normal'] = (nrm[0] / n, nrm[1] / n, nrm[2] / n)
+-        except Exception:
+-            pass
+-
+-    return sig
+-
+-
+-# The compatibility rule (bidirectional centroid-in-bbox + kind
+-# equality + direction/normal parallelism within ~5°) is implemented
+-# vectorized inside ``remap_physical_groups._geometric_match``.
+-# The matching axes:
+-#
+-# * Splits: child centroid lies inside parent bbox (one direction).
+-# * Merges: parent centroid lies inside child bbox (the other
+-#   direction).  Captures fuse and fragment merge-products.
+-# * ``kind`` (gmsh.model.getType): hard categorical filter — a
+-#   planar face cannot match a cylindrical one regardless of bbox
+-#   overlap.  Empty ``kind`` on either side skips the check (don't
+-#   reject when OCC didn't report a type).
+-# * Direction (1D) or normal (2D): cos(angle) >= ``_PARALLEL_COS_TOL``
+-#   when both sides have it; skipped when either is missing.
+-
+-
+-class _PGPreserver:
+-    """Collects boolean result info and remaps PGs on context exit."""
+-
+-    __slots__ = (
+-        '_snap', '_input_dts', '_result_map', '_result', '_absorbed',
+-        '_skip_names',
+-    )
+-
+-    def __init__(self, snap: list[dict]) -> None:
+-        self._snap = snap
+-        self._input_dts: list[DimTag] | None = None
+-        self._result_map: list[list[DimTag]] | None = None
+-        self._result: list[DimTag] | None = None
+-        self._absorbed = False
+-        self._skip_names: set[str] = set()
+-
+-    def set_result(
+-        self,
+-        input_dimtags: list[DimTag],
+-        result_map: list[list[DimTag]],
+-        *,
+-        result: list[DimTag] | None = None,
+-        absorbed_into_result: bool = False,
+-    ) -> None:
+-        self._input_dts = input_dimtags
+-        self._result_map = result_map
+-        self._result = result
+-        self._absorbed = absorbed_into_result
+-
+-    def skip(self, names: set[str] | list[str]) -> None:
+-        """Mark PG names to bypass during the post-op remap.
+-
+-        The caller takes ownership: snapshot entries with these names
+-        are silently dropped (no warning, no recreate) on context
+-        exit.  Used by Part-side topology-rebuild hooks (e.g. DRM
+-        box line PGs) that re-derive these PGs from a stored
+-        predicate after the boolean has finished — the snapshot data
+-        would be stale and the standard remap can't track sub-entity
+-        renumbering for them anyway.
+-        """
+-        self._skip_names.update(names)
+-
+-
+-@contextmanager
+-def pg_preserved_identity() -> Iterator[None]:
+-    """Snapshot PGs on entry, recreate them on exit with the same tags.
+-
+-    For OCC operations that preserve entity tags but still wipe
+-    physical-group membership on ``synchronize()`` — transforms
+-    (translate, rotate, scale, mirror), ``copy``, and the sweep ops
+-    (extrude, revolve) where the input entities survive unchanged.
+-
+-    Use :func:`pg_preserved` instead for boolean ops, which need
+-    ``result_map``-driven remapping.
+-    """
+-    snap = snapshot_physical_groups()
+-    yield
+-    remap_physical_groups(snap, [], [])
+-
+-
+-@contextmanager
+-def pg_preserved() -> Iterator[_PGPreserver]:
+-    """Context manager that snapshots PGs on entry and remaps on exit.
+-
+-    Usage::
+-
+-        with pg_preserved() as pg:
+-            result, result_map = gmsh.model.occ.fragment(obj, tool, ...)
+-            pg.set_result(obj + tool, result_map, result=result)
+-        # PGs are automatically remapped here
+-    """
+-    snap = snapshot_physical_groups()
+-    ctx = _PGPreserver(snap)
+-    yield ctx
+-    if ctx._input_dts is not None and ctx._result_map is not None:
+-        remap_physical_groups(
+-            ctx._snap, ctx._input_dts, ctx._result_map,
+-            result=ctx._result,
+-            absorbed_into_result=ctx._absorbed,
+-            skip_pg_names=ctx._skip_names,
+-        )
+-
+-
+-def snapshot_physical_groups() -> list[dict]:
+-    """Capture every physical group (both ``_label:*`` and user PGs).
+-
+-    Call this **before** any OCC boolean + synchronize sequence.
+-    Held labels (see :meth:`Labels.add`) are bound first, so the
+-    boolean remaps them like any other.
+-
+-    Each entry carries per-entity geometric signatures
+-    (``entity_signatures``) so the post-op remap can fall back to
+-    geometric containment matching when ``outDimTagsMap`` doesn't
+-    cover an entity (i.e. for all sub-entities of a boolean — OCC
+-    doesn't expose sub-shape lineage to gmsh's Python API).
+-
+-    Returns
+-    -------
+-    list[dict]
+-        One entry per PG: ``{'dim', 'pg_tag', 'name', 'entity_tags',
+-        'entity_signatures'}``.  ``entity_signatures`` is a
+-        ``{tag: signature}`` dict; tags whose signature could not
+-        be computed (zero-extent, unknown surface type) are omitted
+-        — the geometric fallback simply skips them.
+-    """
+-    bind_held_labels()
+-    snapshot: list[dict] = []
+-    for (dim, pg_tag), ent_tags in _physical_groups_entities().items():
+-        name = gmsh.model.getPhysicalName(dim, pg_tag)
+-        sigs: dict[int, dict] = {}
+-        for t in ent_tags:
+-            t_int = int(t)
+-            sig = _entity_signature(dim, t_int)
+-            if sig is not None:
+-                sigs[t_int] = sig
+-        snapshot.append({
+-            'dim':               dim,
+-            'pg_tag':            pg_tag,
+-            'name':              name,
+-            'entity_tags':       ent_tags,
+-            'entity_signatures': sigs,
+-        })
+-    return snapshot
+-
+-
+ def _physical_groups_entities() -> dict[DimTag, list[int]]:
+     """``(dim, pg_tag) -> entity tags`` of every physical group.
+ 
+@@ -475,548 +107,6 @@
+     }
+ 
+ 
+-def remap_physical_groups(
+-    snapshot: list[dict],
+-    input_dimtags: list[DimTag],
+-    result_map: list[list[DimTag]],
+-    *,
+-    result: list[DimTag] | None = None,
+-    absorbed_into_result: bool = False,
+-    skip_pg_names: set[str] | None = None,
+-) -> None:
+-    """Recreate PGs with remapped entity tags after a boolean operation.
+-
+-    Must be called **after** ``occ.synchronize()``.
+-
+-    Parameters
+-    ----------
+-    snapshot
+-        Value returned by :func:`snapshot_physical_groups`.
+-    input_dimtags
+-        The ``obj + tool`` dimtags that were passed to the OCC boolean
+-        call — same ordering as ``result_map``.
+-    result_map
+-        The second return value of the OCC boolean call.  ``result_map[i]``
+-        lists the dimtags that ``input_dimtags[i]`` became.
+-    result
+-        The first return value of the OCC boolean call — the list of
+-        all surviving dimtags.  Required for the absorbed-fallback
+-        when ``absorbed_into_result=True``: OCC's fuse returns
+-        ``result_map=[[], []]`` even though the merged volume exists,
+-        so ``result_map`` alone cannot tell us where to remap to.
+-    absorbed_into_result : bool, default False
+-        When True, entities whose ``result_map`` entry is empty are
+-        remapped to the **result** entities at the same dimension
+-        (the material merged, so the PG should follow).  Use this
+-        for ``fuse`` and ``intersect``.  When False (the default,
+-        appropriate for ``cut``), empty mappings mean the entity was
+-        consumed and a warning is emitted.
+-    skip_pg_names : set[str], optional
+-        PG names whose snapshot entries should be silently dropped
+-        on this pass — the old PG is removed, no recreate, no
+-        warnings.  Used by topology-rebuild hooks (e.g. DRM box
+-        line PGs) that re-derive these PGs from a stored predicate
+-        after the boolean.  The standard remap can't track
+-        sub-entity renumbering for them anyway — OCC doesn't expose
+-        edge-level parent→child lineage.
+-
+-    Notes
+-    -----
+-    * Entities in a PG that were **inputs** to the boolean are remapped
+-      through ``result_map``.
+-    * Entities that were **not** inputs are kept if they still exist in
+-      the model.  If they disappeared (sub-topology casualty of a
+-      higher-dim boolean), a warning is emitted and they are dropped.
+-    * If a PG becomes entirely empty, a warning is emitted and the PG
+-      is not recreated.
+-    """
+-    if not snapshot:
+-        return
+-    skip_set: set[str] = set(skip_pg_names) if skip_pg_names else set()
+-
+-    # -- Build old-dimtag → [new-dimtags] mapping ----------------------
+-    dt_map: dict[DimTag, list[DimTag]] = {}
+-    for old_dt, new_dts in zip(input_dimtags, result_map):
+-        key = (int(old_dt[0]), int(old_dt[1]))
+-        dt_map[key] = [(int(d), int(t)) for d, t in new_dts]
+-
+-    # -- Collect surviving entities per dimension (for absorbed-entity
+-    # fallback).  Prefer ``result`` (the first OCC return value) when
+-    # available because OCC's ``fuse`` leaves ``result_map`` empty
+-    # even when the merged entity exists in ``result``.  Fall back to
+-    # what ``result_map`` exposes for callers that did not pass it.
+-    result_by_dim: dict[int, list[int]] = {}
+-    source = result if result is not None else [
+-        dt for new_dts in result_map for dt in new_dts
+-    ]
+-    for d, t in source:
+-        result_by_dim.setdefault(int(d), []).append(int(t))
+-    for d in result_by_dim:
+-        result_by_dim[d] = sorted(set(result_by_dim[d]))
+-
+-    # -- Current model entities (post-synchronize) ---------------------
+-    current_entities: set[DimTag] = set()
+-    for d in range(4):
+-        for _, t in gmsh.model.getEntities(d):
+-            current_entities.add((d, int(t)))
+-
+-    # -- Geometric-fallback index: vectorized arrays of current-entity
+-    # signatures, built lazily per dim.  Two optimisations layered on
+-    # top of the scalar baseline:
+-    #
+-    # 1. **Transform fast path** — when ``input_dimtags`` is empty
+-    #    (``pg_preserved_identity`` for translate/rotate/copy), the
+-    #    geometric search is a guaranteed no-op (the pre-op signature
+-    #    won't match the post-transform geometry, and the keep-as-is
+-    #    branch handles tag preservation).  Skip signature build
+-    #    entirely.
+-    #
+-    # 2. **bbox pre-filter** — for each current entity, we always need
+-    #    its bbox to know if it's a candidate for any pre-op PG entity
+-    #    at the same dim.  Skip the expensive ``getCenterOfMass`` /
+-    #    ``getMass`` / ``getNormal`` calls for entities whose bbox
+-    #    doesn't overlap any pre-op bbox.  On a 10k-entity model with
+-    #    sparse PG coverage this typically skips >95% of the OCC work.
+-    geom_tol = _model_tolerance()
+-    is_boolean = bool(input_dimtags)
+-
+-    # -- Untouched-survivor partition (coincident-entity fix) ----------
+-    # An entity that was NOT a boolean input and whose tag survived the
+-    # op with an *unchanged* signature (same kind + bbox + centroid
+-    # within tolerance) was never operated on by OCC — e.g. a standalone
+-    # curve that merely coincides geometrically with a genuine
+-    # sub-entity of an input.  Two consequences, both required to keep
+-    # coincident-but-distinct curves from collapsing onto each other:
+-    #
+-    #   (a) the survivor keeps its own tag verbatim instead of being
+-    #       re-discovered geometrically (handled in the main loop), and
+-    #   (b) it is excluded from the geometric-match candidate pool so a
+-    #       genuine sub-entity of an input can't absorb it (handled in
+-    #       ``_ensure_dim_indexed``).
+-    #
+-    # The signature check is what separates "OCC never touched this"
+-    # (keep verbatim) from "OCC split this but kept the parent tag on
+-    # one half" (signature changes -> still needs geometric matching).
+-    untouched_tags: dict[int, set[int]] = {}
+-    if is_boolean:
+-        for entry in snapshot:
+-            d_e = int(entry['dim'])
+-            pre_sigs_e = entry.get('entity_signatures', {})
+-            for et in entry['entity_tags']:
+-                if (d_e, et) in dt_map:
+-                    continue
+-                if (d_e, et) not in current_entities:
+-                    continue
+-                pre_sig = pre_sigs_e.get(et)
+-                if pre_sig is None:
+-                    continue
+-                cur_sig = _entity_signature(d_e, et)
+-                if cur_sig is None:
+-                    continue
+-                if (cur_sig.get('kind') or '') != (pre_sig.get('kind') or ''):
+-                    continue
+-                if not (
+-                    np.allclose(
+-                        cur_sig['bbox'], pre_sig['bbox'],
+-                        atol=geom_tol, rtol=0.0,
+-                    )
+-                    and np.allclose(
+-                        cur_sig['centroid'], pre_sig['centroid'],
+-                        atol=geom_tol, rtol=0.0,
+-                    )
+-                ):
+-                    continue
+-                untouched_tags.setdefault(d_e, set()).add(et)
+-
+-    pre_bboxes_by_dim: dict[int, np.ndarray] = {}
+-    if is_boolean:
+-        for entry in snapshot:
+-            d_e = int(entry['dim'])
+-            sigs = entry.get('entity_signatures', {})
+-            if not sigs:
+-                continue
+-            bboxes = np.array(
+-                [s['bbox'] for s in sigs.values()], dtype=np.float64,
+-            )
+-            if d_e in pre_bboxes_by_dim:
+-                pre_bboxes_by_dim[d_e] = np.vstack(
+-                    [pre_bboxes_by_dim[d_e], bboxes]
+-                )
+-            else:
+-                pre_bboxes_by_dim[d_e] = bboxes
+-
+-    current_idx: dict[int, dict | None] = {}
+-
+-    def _ensure_dim_indexed(d: int) -> None:
+-        if d in current_idx:
+-            return
+-        if not is_boolean or d not in pre_bboxes_by_dim:
+-            current_idx[d] = None
+-            return
+-
+-        pre_bboxes = pre_bboxes_by_dim[d]
+-        pre_mins = pre_bboxes[:, 0:3]
+-        pre_maxs = pre_bboxes[:, 3:6]
+-        # Exclude untouched survivors: an entity OCC never touched is
+-        # not a remap target for any other PG entity (see the
+-        # untouched-survivor partition above).
+-        untouched_for_d = untouched_tags.get(d, frozenset())
+-
+-        tags_list: list[int] = []
+-        bboxes_list: list[tuple[float, ...]] = []
+-        centroids_list: list[tuple[float, float, float]] = []
+-        directions_list: list[tuple[float, float, float]] = []
+-        has_direction_list: list[bool] = []
+-        normals_list: list[tuple[float, float, float]] = []
+-        has_normal_list: list[bool] = []
+-        kinds_list: list[str] = []
+-        masses_list: list[float] = []
+-
+-        for _, t in gmsh.model.getEntities(d):
+-            t_int = int(t)
+-            if t_int in untouched_for_d:
+-                continue
+-            try:
+-                bb = gmsh.model.getBoundingBox(d, t_int)
+-            except Exception:
+-                continue
+-            bbox = (
+-                float(bb[0]), float(bb[1]), float(bb[2]),
+-                float(bb[3]), float(bb[4]), float(bb[5]),
+-            )
+-            # bbox pre-filter: vectorized AABB-overlap against every
+-            # pre-op bbox at this dim.  Skip the full signature
+-            # build for non-candidates.
+-            cb_min = np.array(bbox[0:3]) - geom_tol
+-            cb_max = np.array(bbox[3:6]) + geom_tol
+-            overlap = (
+-                (cb_min <= pre_maxs) & (pre_mins <= cb_max)
+-            ).all(axis=1)
+-            if not overlap.any():
+-                continue
+-
+-            sig = _entity_signature(d, t_int)
+-            if sig is None:
+-                continue
+-
+-            tags_list.append(t_int)
+-            bboxes_list.append(sig['bbox'])
+-            centroids_list.append(sig['centroid'])
+-            dir_v = sig.get('direction')
+-            if dir_v is not None:
+-                directions_list.append(dir_v)
+-                has_direction_list.append(True)
+-            else:
+-                directions_list.append((0.0, 0.0, 0.0))
+-                has_direction_list.append(False)
+-            n_v = sig.get('normal')
+-            if n_v is not None:
+-                normals_list.append(n_v)
+-                has_normal_list.append(True)
+-            else:
+-                normals_list.append((0.0, 0.0, 0.0))
+-                has_normal_list.append(False)
+-            kinds_list.append(sig.get('kind', '') or '')
+-            m = sig.get('mass')
+-            masses_list.append(float(m) if m is not None else float('nan'))
+-
+-        if not tags_list:
+-            current_idx[d] = None
+-            return
+-
+-        current_idx[d] = {
+-            'tags':          np.array(tags_list, dtype=np.int64),
+-            'bboxes':        np.array(bboxes_list, dtype=np.float64),
+-            'centroids':     np.array(centroids_list, dtype=np.float64),
+-            'directions':    np.array(directions_list, dtype=np.float64),
+-            'has_direction': np.array(has_direction_list, dtype=bool),
+-            'normals':       np.array(normals_list, dtype=np.float64),
+-            'has_normal':    np.array(has_normal_list, dtype=bool),
+-            'kinds':         np.array(kinds_list, dtype='<U32'),
+-            'masses':        np.array(masses_list, dtype=np.float64),
+-        }
+-
+-    def _geometric_match(
+-        dim: int, pre_sig: dict | None,
+-    ) -> tuple[list[int], float]:
+-        """Find current entities compatible with ``pre_sig``.
+-
+-        Returns ``(tags, child_mass_sum)``.  The mass sum is computed
+-        inline to avoid a second pass through the array for the
+-        mass-balance check; entries whose mass is ``NaN`` (signature
+-        computation couldn't reach OCC) are excluded via
+-        ``np.nansum``.
+-        """
+-        if pre_sig is None:
+-            return [], 0.0
+-        _ensure_dim_indexed(dim)
+-        idx = current_idx.get(dim)
+-        if idx is None:
+-            return [], 0.0
+-
+-        # ── dim 0: position-distance only ──────────────────────────
+-        if dim == 0:
+-            pre_c = np.array(pre_sig['centroid'], dtype=np.float64)
+-            deltas = idx['centroids'] - pre_c
+-            dist_sq = (deltas * deltas).sum(axis=1)
+-            mask = dist_sq < geom_tol * geom_tol
+-            if not mask.any():
+-                return [], 0.0
+-            return idx['tags'][mask].tolist(), 0.0
+-
+-        # ── Bidirectional centroid-in-bbox ────────────────────────
+-        pre_bbox = np.asarray(pre_sig['bbox'], dtype=np.float64)
+-        pre_min, pre_max = pre_bbox[0:3], pre_bbox[3:6]
+-        pre_c = np.array(pre_sig['centroid'], dtype=np.float64)
+-
+-        centroids = idx['centroids']
+-        bboxes = idx['bboxes']
+-
+-        child_in_pre = (
+-            (centroids >= pre_min - geom_tol).all(axis=1)
+-            & (centroids <= pre_max + geom_tol).all(axis=1)
+-        )
+-        pre_in_child = (
+-            (pre_c >= bboxes[:, 0:3] - geom_tol).all(axis=1)
+-            & (pre_c <= bboxes[:, 3:6] + geom_tol).all(axis=1)
+-        )
+-        mask = child_in_pre | pre_in_child
+-
+-        # ── Kind filter ───────────────────────────────────────────
+-        pre_kind = (pre_sig.get('kind') or '')
+-        if pre_kind:
+-            kinds = idx['kinds']
+-            mask &= (kinds == '') | (kinds == pre_kind)
+-
+-        # ── Direction (1D) or normal (2D) parallelism ─────────────
+-        if dim == 1:
+-            pre_dir = pre_sig.get('direction')
+-            if pre_dir is not None:
+-                pre_dir_arr = np.asarray(pre_dir, dtype=np.float64)
+-                dots = np.abs(idx['directions'] @ pre_dir_arr)
+-                mask &= (
+-                    ~idx['has_direction'] | (dots >= _PARALLEL_COS_TOL)
+-                )
+-        elif dim == 2:
+-            pre_n = pre_sig.get('normal')
+-            if pre_n is not None:
+-                pre_n_arr = np.asarray(pre_n, dtype=np.float64)
+-                dots = np.abs(idx['normals'] @ pre_n_arr)
+-                mask &= (
+-                    ~idx['has_normal'] | (dots >= _PARALLEL_COS_TOL)
+-                )
+-
+-        if not mask.any():
+-            return [], 0.0
+-
+-        matched_tags = idx['tags'][mask].tolist()
+-        matched_masses = idx['masses'][mask]
+-        child_mass_sum = float(np.nansum(matched_masses))
+-        return matched_tags, child_mass_sum
+-
+-    # Mass-balance tolerance: 5% slack absorbs OCC's BRep rebuilding
+-    # noise on every-day cuts while still flagging the egregious
+-    # "matched twice the area we should have" case that means the
+-    # match picked up a spurious sibling.
+-    _MASS_BALANCE_TOL = 0.05
+-
+-    def _check_mass_balance(
+-        dim: int, pre_sig: dict | None, matches: list[int],
+-        child_mass_sum: float, pg_name: str, pre_tag: int,
+-    ) -> None:
+-        """Warn when matched-children total mass disagrees with parent.
+-
+-        Validation only — never rejects a match.  Geometric matching
+-        can pick up a spurious sibling whose bbox happens to overlap
+-        the parent; the mass sum then exceeds the parent by a wide
+-        margin.  Conversely, a hole left by a cut (some children
+-        consumed) shows as a deficit — informational, since the
+-        ``was consumed`` warning already covers the wholly-deleted
+-        case but mass adds a quantitative signal for partial loss.
+-        """
+-        if pre_sig is None or not matches:
+-            return
+-        parent_mass = pre_sig.get('mass')
+-        if parent_mass is None or parent_mass <= 0.0:
+-            return
+-        if child_mass_sum <= 0.0:
+-            return
+-        ratio = child_mass_sum / parent_mass
+-        # Tolerate splits (ratio < 1 + tol) and merges where the
+-        # matched entity is the union of several parents (ratio
+-        # well above 1 is then expected from THIS parent's view).
+-        # Flag only an over-match by ≥ (1 + 2·tol) on a single
+-        # parent — that's the "false sibling" signal.
+-        if ratio > 1.0 + 2.0 * _MASS_BALANCE_TOL:
+-            warnings.warn(
+-                f"Physical group '{pg_name}' (dim={dim}): geometric "
+-                f"match for entity {pre_tag} produced children with "
+-                f"{ratio:.2f}× the parent mass — possible false "
+-                f"sibling match.  Inspect the PG before relying on "
+-                f"it.",
+-                stacklevel=3,
+-            )
+-        elif ratio < 1.0 - _MASS_BALANCE_TOL and len(matches) == 1:
+-            # Single match with significant mass deficit usually
+-            # means the entity was partly consumed — informational.
+-            warnings.warn(
+-                f"Physical group '{pg_name}' (dim={dim}): geometric "
+-                f"match for entity {pre_tag} recovered only "
+-                f"{ratio:.2f}× the parent mass — part of the entity "
+-                f"was consumed by the boolean.",
+-                stacklevel=3,
+-            )
+-
+-    # -- Remap every PG, then replace only the ones that changed --------
+-    # synchronize() keeps a PG on the entities that survived it, so a
+-    # PG whose remapped entities equal what it holds now is already
+-    # right and is left alone.  The rest are removed in one call (gmsh
+-    # skips a missing group there) and recreated.
+-    current_pgs = _physical_groups_entities()
+-    stale: list[DimTag] = []
+-    recreate: list[tuple[int, list[int], str]] = []
+-    for entry in snapshot:
+-        dim = entry['dim']
+-        old_pg_tag = entry['pg_tag']
+-        name = entry['name']
+-        old_tags = entry['entity_tags']
+-
+-        # Caller owns this PG name — they recreated it from a stored
+-        # predicate before this loop ran (e.g. DRM-box line PGs).
+-        # Skip BEFORE touching ``removePhysicalGroups``: synchronize()
+-        # wipes PG membership, and Gmsh may reuse the snapshot's
+-        # ``old_pg_tag`` for the caller's freshly-created PG —
+-        # blindly removing ``(dim, old_pg_tag)`` would destroy the
+-        # caller's work.
+-        if name in skip_set:
+-            continue
+-
+-        # Remap each entity tag.
+-        #
+-        # For entities at the input dim (volumes for a 3D cut), the
+-        # OCC ``result_map`` gives us a precise parent→child list and
+-        # we use it directly.  For sub-entities (faces / edges /
+-        # vertices) gmsh has no equivalent map, so we fall back to a
+-        # geometric search by signature — *always*, even when the
+-        # old tag happens to still exist in ``current_entities``.
+-        # The reason for "always": OCC's cut can split a sub-entity
+-        # while keeping the parent's tag on one of the halves; if we
+-        # short-circuited on "old tag still alive" we'd capture that
+-        # half but miss its newly-tagged sibling.  The geometric
+-        # search picks up both pieces — the centroid of each surviving
+-        # half lies inside the pre-op bbox, and direction/normal
+-        # agreement disambiguates against unrelated parallel edges.
+-        pre_sigs = entry.get('entity_signatures', {})
+-        new_tags: list[int] = []
+-        for et in old_tags:
+-            old_dt = (dim, et)
+-            if old_dt in dt_map:
+-                # Entity was a boolean input — remap via result_map.
+-                mapped = [t for d, t in dt_map[old_dt] if d == dim]
+-                if mapped:
+-                    new_tags.extend(mapped)
+-                    continue
+-                if absorbed_into_result:
+-                    fallback = result_by_dim.get(dim, [])
+-                    if fallback:
+-                        new_tags.extend(fallback)
+-                        continue
+-                # Empty mapping at the input dim: ``outDimTagsMap``
+-                # is authoritative here (e.g. a cut's tool is
+-                # consumed, OCC returns ``[]``).  Don't run the
+-                # geometric fallback — for input-dim entities it
+-                # tends to find spurious "merge products" (the cut
+-                # survivor has a centroid inside the tool's bbox),
+-                # producing false-sibling matches at multiples of
+-                # the parent mass.  Trust the API; emit the
+-                # ``was consumed`` warning.
+-                warnings.warn(
+-                    f"Physical group '{name}' (dim={dim}): entity "
+-                    f"{et} was consumed by the boolean operation.",
+-                    stacklevel=3,
+-                )
+-                continue
+-
+-            # Not a boolean input — sub-entity path.
+-            #
+-            # Fast path: when there was no boolean at all
+-            # (``input_dimtags`` empty -> ``pg_preserved_identity``
+-            # for translate/rotate/copy), tags preserve through the
+-            # operation and the geometric search would just waste
+-            # cycles computing post-transform signatures that can't
+-            # match the pre-op ones.  Skip straight to keep-as-is.
+-            if not is_boolean:
+-                if old_dt in current_entities:
+-                    new_tags.append(et)
+-                else:
+-                    warnings.warn(
+-                        f"Physical group '{name}' (dim={dim}): entity "
+-                        f"{et} was lost (entity no longer in the model "
+-                        f"after a non-boolean operation).",
+-                        stacklevel=3,
+-                    )
+-                continue
+-
+-            # Untouched survivor: tag is stable and geometrically
+-            # unchanged — OCC never operated on it (e.g. a standalone
+-            # curve coincident with a genuine sub-entity of an input).
+-            # Keep it verbatim; geometric matching here would re-absorb
+-            # the coincident sibling and collapse the two PGs together.
+-            if et in untouched_tags.get(dim, frozenset()):
+-                new_tags.append(et)
+-                continue
+-
+-            # Boolean sub-entity path.  Always go through geometric
+-            # matching even when the old tag is alive: OCC can split
+-            # a sub-entity while keeping the parent's tag on one of
+-            # the halves; the keep-as-is shortcut would capture that
+-            # half but miss the newly-tagged sibling.
+-            pre_sig = pre_sigs.get(et)
+-            geo_matches, child_mass_sum = _geometric_match(dim, pre_sig)
+-            if geo_matches:
+-                new_tags.extend(geo_matches)
+-                _check_mass_balance(
+-                    dim, pre_sig, geo_matches, child_mass_sum, name, et,
+-                )
+-            elif old_dt in current_entities:
+-                # Signature couldn't be computed pre-op but the tag
+-                # still resolves — keep it.
+-                new_tags.append(et)
+-            else:
+-                warnings.warn(
+-                    f"Physical group '{name}' (dim={dim}): entity {et} "
+-                    f"was lost (no geometric descendant in the post-op "
+-                    f"model).",
+-                    stacklevel=3,
+-                )
+-
+-        new_tags = sorted(set(new_tags))
+-        held = current_pgs.get((dim, old_pg_tag))
+-        if (
+-            new_tags and held is not None
+-            and sorted(held) == new_tags
+-            and gmsh.model.getPhysicalName(dim, old_pg_tag) == name
+-        ):
+-            continue
+-        # Removed even when synchronize() already dropped it: that
+-        # clears the name gmsh still holds for the tag.
+-        stale.append((dim, old_pg_tag))
+-        if new_tags:
+-            recreate.append((dim, new_tags, name))
+-        elif old_tags:
+-            warnings.warn(
+-                f"Physical group '{name}' (dim={dim}) is now empty — "
+-                f"no geometric descendants survived the boolean.",
+-                stacklevel=3,
+-            )
+-
+-    if stale:
+-        gmsh.model.removePhysicalGroups(stale)
+-    for dim, new_tags, name in recreate:
+-        new_pg = gmsh.model.addPhysicalGroup(dim, new_tags)
+-        gmsh.model.setPhysicalName(dim, new_pg, name)
+-
+-
+ # =====================================================================
+ # Label PG cleanup after entity removal
+ # =====================================================================
+--- a/src/apeGmsh/core/_geometry_topology.py
++++ b/src/apeGmsh/core/_geometry_topology.py
+@@ -198,10 +198,8 @@
+     """
+     gmsh.model.occ.synchronize()
+     if not dry_run:
+-        with parts_told(
+-                model._parent,
+-                [e for e in gmsh.model.getEntities() if e[0] <= max_dim],
+-                "the removal of shapes that bound no solid", "remove"):
++        with parts_told(model._parent,
++                        "the removal of shapes that bound no solid"):
+             return _sweep(model, max_dim, dry_run)
+     return _sweep(model, max_dim, dry_run)
+ 
+@@ -345,8 +343,7 @@
+             out.add((d, t))
+     gone = sorted(out, reverse=True)
+     if gone:
+-        with parts_told(model._parent, gone,
+-                        "the removal of the cutting surface", "remove"):
++        with parts_told(model._parent, "the removal of the cutting surface"):
+             gmsh.model.occ.remove(gone)
+             gmsh.model.occ.synchronize()
+     _reap_stale(model, gone)
+--- a/src/apeGmsh/core/_instance_edit.py
++++ b/src/apeGmsh/core/_instance_edit.py
+@@ -67,7 +67,7 @@
+         by = f"edit.{verb}() of part {self._inst.label!r}"
+         if op == "move":
+             return moved(self._registry._parent, dimtags, by)
+-        return parts_told(self._registry._parent, dimtags, by, op)
++        return parts_told(self._registry._parent, by)
+ 
+     def _refresh_bbox(self) -> None:
+         """Recompute the cached bounding box after a transform."""
+--- a/src/apeGmsh/core/_model_boolean.py
++++ b/src/apeGmsh/core/_model_boolean.py
+@@ -6,9 +6,7 @@
+ 
+ from ._geometry_topology import sweep_dangling
+ from ._helpers import Tag, resolve_to_dimtags
+-from .Labels import pg_preserved
+-from ._parts_fragmentation import parts_told
+-from ._shape_map import Became, fragment
++from ._shape_map import combine, fragment
+ from apeGmsh._types import DimTag, EntityRefs
+ 
+ if TYPE_CHECKING:
+@@ -108,45 +106,6 @@
+             rebuild_fn(self._model._parent, inst)
+         return names
+ 
+-    def _cut_or_fuse(self, fn_name, obj_dt, tool_dt, remove_object,
+-                     remove_tool, sync, absorbed, rebuild_targets,
+-                     skip_pg_names):
+-        parent = self._model._parent
+-        with pg_preserved() as pg:
+-            with parts_told(parent, obj_dt + tool_dt,
+-                            f"g.model.boolean.{fn_name}()", fn_name) as told:
+-                result, result_map = getattr(gmsh.model.occ, fn_name)(
+-                    obj_dt, tool_dt,
+-                    removeObject=remove_object,
+-                    removeTool=remove_tool,
+-                )
+-                if sync:
+-                    gmsh.model.occ.synchronize()
+-                told.result = result
+-                # Nothing of a tool is in what a cut leaves.  Gmsh can say
+-                # that it is, when a piece of an object now has its tag.
+-                told.result_map = result_map if fn_name != 'cut' else (
+-                    result_map[:len(obj_dt)]
+-                    + [[] if remove_tool else [dt] for dt in tool_dt])
+-            pg.set_result(
+-                obj_dt + tool_dt, result_map,
+-                result=result,
+-                absorbed_into_result=absorbed,
+-            )
+-            if skip_pg_names:
+-                pg.skip(skip_pg_names)
+-
+-            # Rebuild topology-derived PGs (e.g. DRM box line PGs)
+-            # *inside* the pg_preserved block so the rebuilt PGs are
+-            # created after the standard remap removed the stale
+-            # snapshot entries and before the user observes any
+-            # state.  Runs after ``parts_told`` because the
+-            # rebuild reads ``inst.entities[3]`` to scope its
+-            # boundary query.
+-            for inst, rebuild_fn in rebuild_targets:
+-                rebuild_fn(parent, inst)
+-        return result, result_map
+-
+     # ------------------------------------------------------------------
+     # Boolean operations
+     # ------------------------------------------------------------------
+@@ -230,20 +189,17 @@
+         # ``chain_phase_guard`` idiom above and sidesteps any core
+         # intra-package import-order concern.
+         from ._model_queries import _temporary_tolerance
++        flags = dict(remove_object=remove_object, remove_tool=remove_tool,
++                     sync=sync, skip=lambda: self._rebuild(
++                         rebuild_targets, skip_pg_names))
++        by = f"g.model.boolean.{fn_name}()"
+         with _temporary_tolerance(
+             tolerance, keys=("Geometry.ToleranceBoolean",),
+         ):
+-            if fn_name == 'fragment':
+-                result, result_map, became = fragment(
+-                    parent, obj_dt, tool_dt, "g.model.boolean.fragment()",
+-                    remove_object=remove_object, remove_tool=remove_tool,
+-                    sync=sync, skip=lambda: self._rebuild(
+-                        rebuild_targets, skip_pg_names))
+-            else:
+-                became = Became()
+-                result, result_map = self._cut_or_fuse(
+-                    fn_name, obj_dt, tool_dt, remove_object, remove_tool,
+-                    sync, absorbed, rebuild_targets, skip_pg_names)
++            result, result_map, became = (
++                fragment(parent, obj_dt, tool_dt, by, **flags)
++                if fn_name == 'fragment' else
++                combine(parent, fn_name, obj_dt, tool_dt, by, **flags))
+ 
+         # Clean up registry: remove consumed objects/tools.  For a
+         # non-absorbing op the input's own ``result_map`` entry is the
+--- a/src/apeGmsh/core/_model_geometry.py
++++ b/src/apeGmsh/core/_model_geometry.py
+@@ -10,7 +10,7 @@
+     only_a_tool, others, own_entities, sweep_cut,
+     sweep_dangling)
+ from ._helpers import DimTag, EntityRef, Tag
+-from ._shape_map import Became, closure, fragment
++from ._shape_map import Became, closure, fragment, replaced
+ from ._parts_fragmentation import parts_told
+ 
+ if TYPE_CHECKING:
+@@ -519,34 +519,34 @@
+             gmsh.model.removePhysicalGroups(
+                 [(1, pg_tag) for (pg_tag, _n, _o) in old_pgs])
+ 
+-        with parts_told(self._model._parent, [(1, line_tag)],
+-                        "g.model.geometry.replace_line()") as told:
+-            # Delete the line itself (recursive=False keeps the endpoints).
+-            gmsh.model.occ.remove([(1, line_tag)], recursive=False)
+-            gmsh.model.occ.synchronize()
++        # Delete the line itself (recursive=False keeps the endpoints).
++        gmsh.model.occ.remove([(1, line_tag)], recursive=False)
++        gmsh.model.occ.synchronize()
+ 
+-            # Drop the old line from model metadata.
+-            self._model._metadata.pop((1, line_tag), None)
++        # Drop the old line from model metadata.
++        self._model._metadata.pop((1, line_tag), None)
+ 
+-            # 5. Build the new polyline. Pass ``label=None`` so no label
+-            # PGs are auto-created — we re-create the captured PGs
+-            # (including the ``_label:…`` one if present) below in a
+-            # single pass. ``sync=True`` is important: the new line tags
+-            # must be committed into Gmsh's model state before we add
+-            # physical groups referencing them, otherwise Gmsh accepts
+-            # the PG at the model level but warns about "Unknown entity"
+-            # on the next OCC synchronise.
+-            new_tags = self.add_imperfect_line(
+-                start_tag, end_tag,
+-                magnitude=magnitude,
+-                direction=direction,
+-                shape=shape,
+-                n_segments=n_segments,
+-                modes=modes,
+-                label=None,
+-                sync=True,
+-            )
+-            told.result_map = [[(1, int(t)) for t in new_tags]]
++        # 5. Build the new polyline. Pass ``label=None`` so no label
++        # PGs are auto-created — we re-create the captured PGs
++        # (including the ``_label:…`` one if present) below in a
++        # single pass. ``sync=True`` is important: the new line tags
++        # must be committed into Gmsh's model state before we add
++        # physical groups referencing them, otherwise Gmsh accepts
++        # the PG at the model level but warns about "Unknown entity"
++        # on the next OCC synchronise.
++        new_tags = self.add_imperfect_line(
++            start_tag, end_tag,
++            magnitude=magnitude,
++            direction=direction,
++            shape=shape,
++            n_segments=n_segments,
++            modes=modes,
++            label=None,
++            sync=True,
++        )
++        replaced(self._model._parent, (1, line_tag),
++                 [(1, int(t)) for t in new_tags],
++                 "g.model.geometry.replace_line()")
+ 
+         # 6. Re-create every captured PG with (other_ents ∪ new_tags)
+         # and the original name. We pass ``name=`` to ``addPhysicalGroup``
+@@ -706,8 +706,7 @@
+         if cleanup:
+             profile = [(2, int(profile_face))]
+             path = [(1, int(t)) for t in path_curves]
+-            with parts_told(self._model._parent, profile + path,
+-                            "g.model.geometry.sweep()", "remove"):
++            with parts_told(self._model._parent, "g.model.geometry.sweep()"):
+                 try:
+                     gmsh.model.occ.remove(profile, recursive=True)
+                 except Exception:
+--- a/src/apeGmsh/core/_model_queries.py
++++ b/src/apeGmsh/core/_model_queries.py
+@@ -138,8 +138,7 @@
+         refs = ([tags] if isinstance(tags, _INT) or _is_dimtag_tuple(tags)
+                 else list(tags))
+         dim_tags = self._model._as_dimtags(refs, dim)
+-        with parts_told(self._model._parent, dim_tags,
+-                        "g.model.queries.remove()", "remove"):
++        with parts_told(self._model._parent, "g.model.queries.remove()"):
+             gmsh.model.occ.remove(dim_tags, recursive=recursive)
+             if sync:
+                 gmsh.model.occ.synchronize()
+--- a/src/apeGmsh/core/_parts_fragmentation.py
++++ b/src/apeGmsh/core/_parts_fragmentation.py
+@@ -1,17 +1,13 @@
+ """Fragmentation mixin for PartsRegistry — fragment_all, fragment_pair, fuse_group."""
+ from __future__ import annotations
+ 
+-import itertools
+ import warnings
+ from contextlib import contextmanager
+-from dataclasses import dataclass, field
+-from typing import TYPE_CHECKING, Any, Iterable, Iterator, Sequence
++from typing import TYPE_CHECKING, Any, Iterator
+ 
+ import gmsh
+-import numpy as np
+ 
+-from ._shape_map import _Entities, _Form, _Shape, fragment
+-from .Labels import pg_preserved
++from ._shape_map import _Entities, _Shape, closure, combine, fragment
+ from apeGmsh._types import DimTag
+ 
+ if TYPE_CHECKING:
+@@ -38,56 +34,24 @@
+ # What a part is made of
+ # ---------------------------------------------------------------------------
+ 
+-@dataclass(eq=False)
+-class _Told:
+-    """What an operation did: see :func:`parts_told`."""
+-    result_map: Sequence[Sequence[DimTag]] | None = None
+-    result: Sequence[DimTag] = ()
+-    #: what became of entities that bound an input or lie in one, if known
+-    sides: dict[DimTag, list[DimTag]] = field(default_factory=dict)
+-
+-
+ @contextmanager
+-def parts_told(session: Any, inputs: Iterable[DimTag], by: str,
+-               op: str = "fragment") -> Iterator[_Told]:
+-    """Tell ``g.parts`` what an operation on *inputs* does to its parts.
+-
+-    Every operation that replaces, deletes or moves entities runs in one of
+-    these.  *by* names it in the messages.  *op* is
+-
+-    * ``"fragment"``, ``"cut"``, ``"intersect"``, ``"fuse"``: put the map that
+-      Gmsh returns in ``told.result_map``, and for a fuse its entities in
+-      ``told.result``;
+-    * ``"remove"``: a removed shape becomes what is left of its boundary;
+-    * ``"move"``: the entities keep their tags.
+-
+-    Nothing is told if the operation raises, or puts no map.
+-    """
+-    told = _Told()
++def parts_told(session: Any, by: str) -> Iterator[None]:
++    """Tell ``g.parts`` which of its shapes an operation *by* removes.  Such a
++    shape becomes what is left of its boundary."""
+     parts = getattr(session, "parts", None)
+     if parts is None or not parts._instances:
+-        yield told
++        yield
+         return
+-    given = [(int(d), int(t)) for d, t in inputs]
+-    if op in ("fuse", "remove"):    # these read the model below
+-        gmsh.model.occ.synchronize()
+-    near = parts._before(given, op)
++    gmsh.model.occ.synchronize()
++    parts._mark_lost()
+     sides: dict[DimTag, list[DimTag]] = {}
+-    before: set[DimTag] = set()
+-    if op == "remove":
+-        _read_sides([s.entity for s in near], sides)
+-        before = set(gmsh.model.occ.getEntities())
+-    yield told
+-    if op == "remove":
+-        there = set(gmsh.model.occ.getEntities())
+-        given = sorted(before - there)
+-        told.result_map = [_left_of(e, sides, there) for e in given]
+-    elif op == "move":
+-        told.result_map = [[e] for e in given]
+-    if told.result_map is not None:
+-        parts._remap_from_result(
+-            [*given, *told.sides], [*told.result_map, *told.sides.values()],
+-            result=told.result, by=by, op=op)
++    _read_sides([s.entity for i in parts._instances.values()
++                 for s in i._shapes if not (s.lost or s.replaced_by)], sides)
++    before = set(gmsh.model.occ.getEntities())
++    yield
++    there = set(gmsh.model.occ.getEntities())
++    parts._without(
++        {e: _left_of(e, sides, there) for e in before - there}, by)
+ 
+ 
+ def _read_sides(entities: list[DimTag],
+@@ -108,16 +72,6 @@
+         for e in ([side] if side in there else _left_of(side, sides, there))))
+ 
+ 
+-def _point_in(entity: DimTag, form: _Form) -> list[float] | None:
+-    """A point in *entity*: its centre, or for a bent one another of its box."""
+-    grid = itertools.product((.13, .31, .47, .59, .73, .89), repeat=3)
+-    low, size = form.box[:3], form.box[3:] - form.box[:3]
+-    for p in itertools.chain([form.centre], (low + size * g for g in grid)):
+-        if gmsh.model.isInside(*entity, p.tolist()):
+-            return [float(x) for x in p]
+-    return None
+-
+-
+ def _top_shapes(entities: list[DimTag]) -> list[DimTag]:
+     """Those of *entities* that bound no other of them."""
+     from ._model_boolean import _boundary_closure
+@@ -187,163 +141,40 @@
+             if not (became.old.keys() | became.between) & set(held):
+                 continue
+             new, _, _ = became.of(held)
++            tops = [e for e in new if e in {s.entity for s in inst._shapes}]
++            if became.sides_unknown and tops:
++                # one with those of another shape: the sides as they are now
++                outer = gmsh.model.getBoundary(tops, oriented=False)
++                new = [*tops, *closure(outer)]
+             for d in inst.entities:
+                 inst.entities[d] = sorted(
+                     {t for k, t in new if k == d and model.form((k, t))})
+ 
+-    def _before(self, inputs: list[DimTag], op: str) -> list[_Shape]:
+-        """The shapes that an operation on *inputs* can change.
+-
+-        One that is not as recorded was changed by something else before: it is
+-        lost, whatever now has its tag.
+-        """
+-        if op == "remove":
+-            from ._model_boolean import _boundary_closure
+-            reach = _boundary_closure(inputs)
+-        else:
+-            reach = set(inputs)
+-        top = 0 if op == "remove" else max((d for d, _ in inputs), default=0)
+-        near = [s for inst in self._instances.values() for s in inst._shapes
+-                if not (s.lost or s.replaced_by)
+-                and (s.entity in reach or s.entity[0] < top)]
++    def _without(self, gone: dict[DimTag, list[DimTag]], by: str) -> None:
++        """Take what is gone from every part, and give it what is left."""
+         model = _Entities()
+-        for s in near:
+-            s.lost = not model.has(s)
+-        if op == "fuse":
+-            for s in near:
+-                if s.entity in reach and s.form is not None and not s.lost:
+-                    s.point = _point_in(s.entity, s.form)
+-        return [s for s in near if not s.lost]
+-
+-    def _remap_from_result(
+-        self,
+-        input_ents: list[DimTag],
+-        result_map: Sequence[Sequence[DimTag]],
+-        *,
+-        result: Sequence[DimTag] = (),
+-        by: str = "a boolean",
+-        op: str = "fragment",
+-    ) -> None:
+-        """Give every part what an operation made of its entities.
+-
+-        ``result_map[i]`` is what became of ``input_ents[i]``.  It counts in
+-        the same dimension only, so that a surface does not become part of a
+-        solid; except after a removal, where the sides of a solid take its
+-        place.  This rewrites ``Instance.entities`` and the shapes that the
+-        part is made of (``PartsRegistry._made_of``).
+-
+-        An entity that bounds an input is not in the map.  A part that is such
+-        an entity, as the face of a solid, does not know what became of it.
+-        """
+-        if not input_ents or not result_map:    # Gmsh had nothing to do
+-            return
+-        model = _Entities()
+-        table: dict[DimTag, list[DimTag]] = {
+-            (int(d), int(t)): [
+-                (int(nd), int(nt)) for nd, nt in new
+-                if op == "remove" or int(nd) == int(d)]
+-            for (d, t), new in zip(input_ents, result_map)}
+-        every = [s for inst in self._instances.values() for s in inst._shapes]
+-        for s in every:
+-            if s.entity in table and not s.lost and s.form is not None:
+-                self._correct(s, table, result, model, op)
+-        if op == "fuse":
+-            for e, new in table.items():
+-                if not new:     # not a shape of a part, or lost
+-                    new += dict.fromkeys(r for r in result if r[0] == e[0])
+-        top = max(d for d, _ in table)
+-        for inst in self._instances.values():
+-            self._remap_entities(inst.entities, table, op)
++        for inst in self._instances.values() if gone else ():
++            held = [(d, t) for d, ts in inst.entities.items() for t in ts]
++            inst.entities.clear()
++            for d, t in dict.fromkeys(
++                    n for e in held for n in gone.get(e, [e])):
++                inst.entities.setdefault(d, []).append(t)
+             shapes: dict[Any, _Shape] = {}
+             for s in inst._shapes:
+-                became = [s]
+-                if s.lost or s.replaced_by:
+-                    pass
+-                elif s.entity in table:
+-                    # an operation can keep its inputs
+-                    kept = [s.entity] if model.has(s) else []
+-                    became = [_Shape(e, model.form(e),
+-                                     left=s.left or op == "remove")
+-                              for e in kept + table[s.entity]]
+-                elif (op != "remove" and s.entity[0] < top
+-                        and not model.has(s)):
+-                    if op == "move" and model.form(s.entity) is not None:
+-                        # with the solid that it bounds
+-                        s.form = model.form(s.entity)
+-                    else:
+-                        s.replaced_by = by
+-                for new_shape in became:
+-                    known = new_shape.lost or new_shape.replaced_by
+-                    first = shapes.setdefault(
+-                        (new_shape.entity, bool(known)), new_shape)
++                known = not (s.lost or s.replaced_by)
++                for n in ([_Shape(e, model.form(e), left=True)
++                           for e in gone[s.entity]]
++                          if known and s.entity in gone else [s]):
+                     # drawn too: a slab on a solid that was removed
+-                    first.left = first.left and new_shape.left
+-            if op == "remove":
+-                # what is left of a solid can bound another one of the part
+-                now = [s for s in shapes.values()
+-                       if not (s.lost or s.replaced_by)]
+-                low = ({s.entity for s in now}
+-                       - set(_top_shapes([s.entity for s in now])))
+-                shapes = {k: s for k, s in shapes.items()
+-                          if s not in now or s.entity not in low}
++                    first = shapes.setdefault((n.entity, known), n)
++                    first.left = first.left and n.left
++            # what is left of a solid can bound another one of the part
++            now = [e for e, known in shapes if known]
++            low = set(now) - set(_top_shapes(now))
+             if inst._shapes and not shapes:
+                 inst._emptied_by = by
+-            inst._shapes = list(shapes.values())
+-
+-    @staticmethod
+-    def _correct(shape: _Shape, table: dict[DimTag, list[DimTag]],
+-                 result: Sequence[DimTag], model: _Entities, op: str) -> None:
+-        """Correct the entry of *shape* in the map that Gmsh gave.
+-
+-        The map of a fragment is right.  The others can name the tag of an
+-        input that is gone, because another result has it now, and that of a
+-        fuse can be empty.
+-        """
+-        e, form = shape.entity, shape.form
+-        now = model.form(e)
+-        if form is None or op not in ("cut", "intersect", "fuse"):
+-            return
+-        if op != "fuse":
+-            if e in table[e] and now is not None and not form.holds(now):
+-                table[e].remove(e)
+-        elif model.has(shape):
+-            table[e] = [e]
+-        else:
+-            every = [(r, f) for r in dict.fromkeys(
+-                (int(d), int(t)) for d, t in result)
+-                if r[0] == e[0] and (f := model.form(r))]
+-            into = [r for r, f in every if f.holds(form)]
+-            if len(into) > 1 and shape.point is not None:
+-                gmsh.model.occ.synchronize()
+-                into = [r for r in into if gmsh.model.isInside(*r, shape.point)]
+-            # surfaces and curves that are fused can stay apart
+-            pieces = [(r, f) for r, f in every
+-                      if r in table[e] and form.holds(f)]
+-            if abs(sum(f.size for _, f in pieces) - form.size
+-                   ) <= 1e-4 * form.size:
+-                into = [r for r, _ in pieces]
+-            else:
+-                shape.lost = len(into) != 1
+-            table[e] = into
+-
+-    @staticmethod
+-    def _remap_entities(entities: dict[int, list[int]],
+-                        table: dict[DimTag, list[DimTag]], op: str) -> None:
+-        out: dict[int, list[int]] = {}
+-        for d in sorted(entities, reverse=True):
+-            out.setdefault(d, [])
+-            for t in entities[d]:
+-                for nd, nt in table.get((d, t), [(d, t)]):
+-                    # what a removal leaves can be in the list already
+-                    if nd == d or nt not in out.setdefault(nd, []):
+-                        out[nd].append(nt)
+-        if op == "remove":
+-            out = {d: list(dict.fromkeys(ts)) for d, ts in out.items() if ts}
+-        # A part that remove() left nothing of keeps its list, as a name that
+-        # the verbs know.  They raise then: see _refuse_emptied().
+-        if out or op != "remove":
+-            entities.clear()
+-            entities.update(out)
++            inst._shapes = [s for (e, known), s in shapes.items()
++                            if not (known and e in low)]
+ 
+     def _refuse_emptied(self, *instances: "Instance") -> None:
+         """Raise for a part that an operation left nothing of, or made one
+@@ -664,17 +495,10 @@
+             )
+ 
+         # ── OCC fuse ────────────────────────────────────────────────
+-        input_ents = obj + tool_dt
+-
+-        with pg_preserved() as pg, parts_told(
+-                self._parent, input_ents, "g.parts.fuse_group()",
+-                "fuse") as told:
+-            result, result_map = gmsh.model.occ.fuse(
+-                obj, tool_dt, removeObject=True, removeTool=True,
+-            )
+-            gmsh.model.occ.synchronize()
+-            pg.set_result(input_ents, result_map, absorbed_into_result=True)
+-            told.result_map, told.result = result_map, result
++        result, _, _ = combine(
++            self._parent, "fuse", obj, tool_dt, "g.parts.fuse_group()")
++        self._reap_consumed_metadata([*obj, *tool_dt])
++        dims = {d for inst in instances for d, ts in inst.entities.items() if ts}
+ 
+         # ── Drop old instances from registry ────────────────────────
+         for lbl in labels:
+@@ -682,8 +506,9 @@
+ 
+         # ── Build new instance ──────────────────────────────────────
+         new_entities: dict[int, list[int]] = {}
+-        for d, t in result:
+-            new_entities.setdefault(d, []).append(t)
++        for d, t in sorted(closure(result), reverse=True):
++            if d in dims:
++                new_entities.setdefault(d, []).append(t)
+ 
+         new_props = (
+             dict(properties) if properties is not None
+--- a/src/apeGmsh/core/_shape_map.py
++++ b/src/apeGmsh/core/_shape_map.py
+@@ -5,12 +5,17 @@
+ 
+ * :func:`fragment` passes what bounds the inputs, lower shapes first.  The map
+   is then exact in every dimension, and the model is the same.
++* :func:`combine` (cut, intersect, fuse) cannot: OCC refuses inputs of mixed
++  dimensions there.  It copies the shapes before, and afterwards has OCC
++  fragment the copies with the result: what a new shape and an old one have in
++  common is what the two maps have in common.
+ * :func:`moved` walks what bounds a shape before and after, in the same order.
+ 
+-With nothing named and no parts both only make the call.
++With nothing named and no parts all three only make the call.
+ """
+ from __future__ import annotations
+ 
++import itertools
+ import warnings
+ from collections.abc import Callable, Iterable, Iterator, Sequence
+ from contextlib import contextmanager
+@@ -110,6 +115,8 @@
+     its pieces are of theirs."""
+     old: dict[DimTag, set[DimTag]] = field(default_factory=dict)
+     new: dict[DimTag, set[DimTag]] = field(default_factory=dict)
++    #: the sides are not in the maps
++    sides_unknown: bool = False
+     #: a side between a shape that changed and one that did not: what it is
+     #: on the first and on the second.  ``old`` does not have it.
+     between: dict[DimTag, tuple[set[DimTag], set[DimTag]]] = field(
+@@ -157,6 +164,52 @@
+         return list(out), gone, merged
+ 
+ 
++def _point_in(entity: DimTag, form: _Form) -> list[float] | None:
++    """A point in *entity*: its centre, or for a bent one another of its box."""
++    grid = itertools.product((.13, .31, .47, .59, .73, .89), repeat=3)
++    low, size = form.box[:3], form.box[3:] - form.box[:3]
++    for p in itertools.chain([form.centre], (low + size * g for g in grid)):
++        if gmsh.model.isInside(*entity, p.tolist()):
++            return [float(x) for x in p]
++    return None
++
++
++def _correct(shape: _Shape, table: dict[DimTag, list[DimTag]],
++             result: Sequence[DimTag], model: _Entities, op: str) -> None:
++    """Correct the entry of *shape* in the map that Gmsh gave.
++
++    The map of a fragment is right.  The others can name the tag of an
++    input that is gone, because another result has it now, and that of a
++    fuse can be empty.
++    """
++    e, form = shape.entity, shape.form
++    now = model.form(e)
++    if form is None or op not in ("cut", "intersect", "fuse"):
++        return
++    if op != "fuse":
++        if e in table[e] and now is not None and not form.holds(now):
++            table[e].remove(e)
++    elif model.has(shape):
++        table[e] = [e]
++    else:
++        every = [(r, f) for r in dict.fromkeys(
++            (int(d), int(t)) for d, t in result)
++            if r[0] == e[0] and (f := model.form(r))]
++        into = [r for r, f in every if f.holds(form)]
++        if len(into) > 1 and shape.point is not None:
++            gmsh.model.occ.synchronize()
++            into = [r for r in into if gmsh.model.isInside(*r, shape.point)]
++        # surfaces and curves that are fused can stay apart
++        pieces = [(r, f) for r, f in every
++                  if r in table[e] and form.holds(f)]
++        if abs(sum(f.size for _, f in pieces) - form.size
++               ) <= 1e-4 * form.size:
++            into = [r for r, _ in pieces]
++        else:
++            shape.lost = len(into) != 1
++        table[e] = into
++
++
+ def closure(shapes: Iterable[DimTag]) -> set[DimTag]:
+     """*shapes*, what bounds them and what lies in them."""
+     out = {(int(d), int(t)) for d, t in shapes}
+@@ -439,6 +492,112 @@
+     return out
+ 
+ 
++def combine(
++    session: Any, op: str, objects: Sequence[DimTag], tools: Sequence[DimTag],
++    by: str, *, remove_object: bool = True, remove_tool: bool = True,
++    sync: bool = True, skip: Callable = tuple,
++) -> tuple[list[DimTag], list[list[DimTag]], Became]:
++    """``occ.cut``, ``occ.intersect`` or ``occ.fuse``, as :func:`fragment`."""
++    occ = gmsh.model.occ
++    given = [(int(d), int(t)) for d, t in (*objects, *tools)]
++    names = _Names(session)
++    if not names:
++        result, images = getattr(occ, op)(
++            objects, tools, removeObject=remove_object, removeTool=remove_tool)
++        if sync:
++            occ.synchronize()
++        return result, images, Became()
++
++    occ.synchronize()
++    reach = closure(given)
++    for e in names.shapes & {
++            *(given[:len(objects)] if remove_object else ()),
++            *(given[len(objects):] if remove_tool else ())}:
++        whole = _above([e]) - set(given)
++        if whole:       # its name would have to be at two places
++            raise ValueError(
++                f"{by}: {e} lies in or on {max(whole)}, which would keep it "
++                f"as it was.  Do this before the two are joined "
++                f"(g.parts.fragment_all(), g.model.boolean.fragment()).")
++    beside = closure(_above(reach))
++    # Not the inputs: a copy of a solid would give other numbers to the new ones
++    ask = (names.shapes & reach) - set(given)
++    of_tools = closure(given[len(objects):]) & ask if op == "cut" else set()
++    if of_tools:
++        ask |= closure(given[:len(objects)]) - set(given)
++    # The pole of a cone is a curve without length, and has no copy.
++    poles = {e: _Form.of(*e).centre for e in ask
++             if e[0] == 1 and occ.getMass(*e) < 1e-9}
++    ask = sorted(ask.difference(poles))
++    shapes = [_Shape(e, form := _Form.of(*e), point=(
++        _point_in(e, form) if op == "fuse" else None)) for e in given]
++    copies = {}
++    for d in range(4):      # of several dimensions it gives the highest only
++        same = [e for e in ask if e[0] == d]
++        copies.update(zip(same, occ.copy(same) if same else (), strict=True))
++    result, images = getattr(occ, op)(
++        objects, tools, removeObject=remove_object, removeTool=remove_tool)
++    if beyond := _above(given):     # they still have the input as it was
++        _read_again(beyond.union(given))
++    occ.synchronize()
++    live = set(gmsh.model.occ.getEntities())
++    became = Became(dict.fromkeys(reach, set()), sides_unknown=True)
++    made = closure(result) if result else set()
++    keep = closure([*(() if remove_object else given[:len(objects)]),
++                    *(() if remove_tool else given[len(objects):])])
++    for d in range(3):
++        olds = [e for e in ask if e[0] == d]
++        news = sorted(e for e in made if e[0] == d)
++        if olds and news:
++            _, common = occ.fragment([copies[e] for e in olds], news,
++                                     removeObject=False, removeTool=False)
++            common = [{(int(k), int(t)) for k, t in m if k == d}
++                      for m in common]
++            became.old.update(zip(olds, common))
++            became.new.update(zip(news, common[len(olds):]))
++    for e, at in poles.items():
++        became.old[e] = {n for n in made if n[0] == 1 and occ.getMass(*n)
++                         < 1e-9 and np.allclose(_Form.of(*n).centre, at)}
++        became.new.update((n, {n}) for n in became.old[e])
++    # A tool gives a cut new sides, and not those that were there before.
++    ours = [became.old[e] for e in ask if e not in of_tools]
++    for e in of_tools:
++        became.old[e] = became.old[e].difference(*ours)
++    scratch = sorted(set(occ.getEntities()) - (live - closure(copies.values())))
++    occ.remove(scratch[::-1])
++    occ.synchronize()
++    table = {e: list(dict.fromkeys(
++        (int(d), int(t)) for d, t in m if d == e[0] and (d, t) in live))
++        for e, m in zip(given, images)}
++    if op == "cut" and remove_tool:     # nothing of a tool is in the result
++        table.update((e, []) for e in given[len(objects):])
++    model = _Entities()
++    for s in shapes:
++        _correct(s, table, result, model, op)
++    for e, new in table.items():
++        became.old[e] = set(new)
++        became.new.update((n, {n}) for n in new)
++    for e in keep & {*ask, *given}:     # an operation can keep its inputs
++        own = became.new.setdefault(e, {e})
++        # the names of a kept tool stay on it, not on the wall that it left
++        became.old[e] = own if e in of_tools else became.old[e] | own
++    # What is there and not in the result: a bar that lay in a solid, which OCC
++    # leaves beside its pieces, or a side of a shape that was not in the call.
++    rest = (reach & live) - made - keep - set(given)
++    pieces = set().union(*(became.new.get(n, ()) for n in made))
++    occ.remove(sorted(e for e in rest - beside if became.old[e] & pieces),
++               recursive=True)
++    occ.synchronize()
++    for e in (rest - beside).intersection(occ.getEntities()):
++        became.old[e] = became.new[e] = {e}
++    became.between = {e: (set(became.of([e])[0]), {e}) for e in rest & beside}
++    for e in became.between:
++        del became.old[e]
++    mapped = [table[e] for e in given]
++    _tell(session, names, became, by, skip)
++    return result, mapped, became
++
++
+ def _in_order(shape: DimTag) -> list[tuple[DimTag, int]]:
+     """What bounds *shape* and lies in it, as Gmsh lists it, and how many
+     sides each has."""
+@@ -509,6 +668,14 @@
+     names.follow(Became(), "the operation")
+ 
+ 
++def replaced(session: Any, old: DimTag, new: Sequence[DimTag],
++             by: str) -> None:
++    """Tell the parts that *new* was drawn in the place of *old*."""
++    parts = getattr(session, "parts", None)
++    if parts is not None and parts._instances:
++        parts._follow(Became({old: set(new)}, {n: {n} for n in new}), by)
++
++
+ def _tell(session: Any, names: _Names, became: Became, by: str,
+           skip: Callable = tuple) -> None:
+     if names.parts is not None:
