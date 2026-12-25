@@ -225,6 +225,16 @@ def test_set_transfinite_takes_the_surface(g):
     assert not any(quads.values())
 
 
+def test_relocate_nodes_takes_the_surface(g, monkeypatch):
+    two_boxes(g)
+    asked = []
+    monkeypatch.setattr(gmsh.model.mesh, "relocateNodes",
+                        lambda dim, tag: asked.append((dim, tag)))
+    g.mesh.editing.relocate_nodes(dim=2, tag=1)
+    g.mesh.editing.relocate_nodes(tag=1)
+    assert asked == [(2, 1), (3, 1)]
+
+
 def test_heal_shapes_takes_the_surface(g, monkeypatch):
     two_boxes(g)
     asked = []
