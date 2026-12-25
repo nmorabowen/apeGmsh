@@ -100,6 +100,14 @@ from ._buckets import (
 )
 from ._ladruno_element_io import SpatialDimUnknown
 from ._ladruno_hyperslab import read_hyperslab
+from ._ladruno_modes import (
+    MODAL_ELEMENT_GROUP,
+    ElementResults,
+    ModeElementResultsMissing,
+    mode_element_results,
+    result_groups,
+    stage_element_results,
+)
 from ._ladruno_open import (
     LadrunoStages,
     LadrunoStageSkippedWarning,
@@ -610,15 +618,14 @@ def _per_material_strain_token(component: str) -> Optional[str]:
 
 
 def _strain_bucket_ids(
-    stage: "h5py.Group", component: str, catalog_token: str,
+    on_elements: Any, component: str, catalog_token: str,
 ) -> "list[ndarray]":
     """The ``ID`` rows of every bucket under a strain token of
-    ``stage``'s ``RESULTS/ON_ELEMENTS``: the group aliases the MPCO
+    ``on_elements``, the element results read: the group aliases the MPCO
     reader scans for ``component`` (``strains``, ``material.strain``),
     or a token the catalog reads as ``catalog_token``."""
     import h5py
 
-    on_elements = _child(stage, "RESULTS/ON_ELEMENTS")
     if on_elements is None:
         return []
     routing = gauss_routing_for_canonical(component)
@@ -652,6 +659,18 @@ class LadrunoLineStationSourcesMixed(UserWarning):
     elements, the station count they read the component at, and the
     components the section bucket does carry with its station count.
     """
+
+
+#: The element levels a mode stage answers, when the file holds them
+#: (:mod:`._ladruno_modes`).
+_MODE_ELEMENT_LEVELS = (
+    ResultLevel.ELEMENTS, ResultLevel.LINE_STATIONS, ResultLevel.GAUSS,
+)
+
+
+def _mode_number(entry: ModeEntry) -> int:
+    """The ``<i>`` of the entry's ``MODE_<i>``."""
+    return int(entry.mode_key[len("MODE_"):])
 
 
 class LadrunoReader:
@@ -693,6 +712,12 @@ class LadrunoReader:
             # Mode stages are not MODEL_STAGE groups, so they stay out of
             # ``_stage_to_grp`` (which lists the host stages, ``stage_<i>``).
             self._mode_refs: dict[str, tuple[str, ModeEntry]] = {}
+            # (host MODEL_STAGE group, STEP_<k>) -> the element results of
+            # that modal set and each mode's row, or None: it has none.
+            self._mode_elements: dict[
+                tuple[str, str],
+                Optional[tuple[ElementResults, dict[int, int]]],
+            ] = {}
             self._fem_cache: "Optional[FEMData] | _Sentinel" = _SENTINEL
             self._tag_map: "Optional[ElementTagTranslator]" = None
             self._rotation_mask = RotationMask(self._path.name)
@@ -863,6 +888,7 @@ class LadrunoReader:
             self._stage_cache = None
             self._stage_to_grp = {}
             self._mode_refs = {}
+            self._mode_elements = {}
             self._fem_cache = _SENTINEL
         except BaseException:
             self.close()
@@ -921,7 +947,7 @@ class LadrunoReader:
         the ``MODEL/ELEMENTS`` listing (column 0 of each class group's
         ``CONNECTIVITY``; a recorder ``-R`` region writes only its
         elements there), ``MODEL/LOCAL_AXES``, and each
-        ``RESULTS/ON_ELEMENTS`` bucket ``ID``."""
+        ``RESULTS/ON_ELEMENTS`` bucket ``ID``, the modes' included."""
         import h5py
 
         if self._stage_cache is None:
@@ -940,8 +966,7 @@ class LadrunoReader:
                 if isinstance(sub, h5py.Group) and "ID" in sub:
                     parts.append(np.asarray(
                         sub["ID"][...], dtype=np.int64).ravel())
-            on_elements = _child(stage, "RESULTS/ON_ELEMENTS")
-            for token in on_elements.values() if on_elements is not None else ():
+            for token in result_groups(_child(stage, "RESULTS/ON_ELEMENTS")):
                 for bucket in token.values() if isinstance(token, h5py.Group) else ():
                     if isinstance(bucket, h5py.Group) and "ID" in bucket:
                         parts.append(np.asarray(
@@ -1149,15 +1174,85 @@ class LadrunoReader:
         self._stage_cache = out
         return list(out)
 
+    def _on_mode_refusal(self, stage_id: str, what: str) -> str:
+        """Why ``what`` cannot be read from mode stage ``stage_id``."""
+        holds = ("the mode shape at nodes only"
+                 if self._mode_element_results(stage_id) is None else
+                 "the mode shape at nodes and its element, line-station and "
+                 "gauss results")
+        return (
+            f"{self._path}: stage {stage_id!r} is a mode stage; it holds "
+            f"{holds}, so {what} cannot be read "
+            "from it. Read the stage that recorded the analysis steps."
+        )
+
     def _refuse_on_mode(self, stage_id: str, what: str) -> None:
-        """Fail loud on a non-nodal read of a mode stage."""
+        """Fail loud on a read no mode stage answers."""
         if self._stage_cache is None:
             self.stages()
         if stage_id in self._mode_refs:
+            raise ValueError(self._on_mode_refusal(stage_id, what))
+
+    def _mode_element_results(
+        self, stage_id: str,
+    ) -> "Optional[tuple[ElementResults, dict[int, int]]]":
+        """The element results of ``stage_id``'s modal set and each mode's
+        row in them (:func:`mode_element_results`), or ``None``."""
+        host, entry = self._mode_refs[stage_id]
+        key = (host, entry.step_key)
+        if key not in self._mode_elements:
+            self._mode_elements[key] = mode_element_results(
+                _child(self._h5[host], "RESULTS/ON_ELEMENTS"), entry.step_key,
+                {_mode_number(e): e.eigenvalue
+                 for h, e in self._mode_refs.values()
+                 if (h, e.step_key) == key},
+                source=self._path.name,
+            )
+        return self._mode_elements[key]
+
+    def _element_source(
+        self, stage_id: str, t_idx: ndarray, *, family: str, component: str,
+    ) -> "tuple[Any, ndarray]":
+        """The element results a read of ``stage_id`` walks, and the ``DATA``
+        rows of its steps ``t_idx``: the steps themselves on a stage, the
+        mode's one row on a mode stage. Refuses by name when there are none.
+        """
+        if stage_id not in self._mode_refs:
+            return self._require_element_results(
+                self._on_elements(stage_id),
+                family=family, component=component, stage_id=stage_id,
+            ), t_idx
+        found = self._mode_element_results(stage_id)
+        if found is None:
+            # ``family`` without its gloss: "gauss (stress / strain)".
+            raise ModeElementResultsMissing(self._on_mode_refusal(
+                stage_id, f"{family.split(' (')[0]} component {component!r}"))
+        results, row_of = found
+        host, entry = self._mode_refs[stage_id]
+        number = _mode_number(entry)
+        if number not in row_of:
             raise ValueError(
-                f"{self._path}: stage {stage_id!r} is a mode stage; it holds "
-                f"the mode shape at nodes only, so {what} cannot be read "
-                "from it. Read the stage that recorded the analysis steps."
+                f"{self._path}: {family} component {component!r} cannot be "
+                f"read from stage {stage_id!r}: MODE in {host}/RESULTS/"
+                f"ON_ELEMENTS/{MODAL_ELEMENT_GROUP}/DATA/{entry.step_key} "
+                f"lists {sorted(row_of)}, so the file holds no element "
+                f"results of {entry.mode_key}."
+            )
+        return results, np.full(np.shape(t_idx), row_of[number], dtype=np.int64)
+
+    def _refuse_unrecorded_on_mode(
+        self, stage_id: str, component: str, level: ResultLevel,
+    ) -> None:
+        """Refuse a read that found nothing because no element result of the
+        modes is ``component``: a combination over empty slabs is empty, with
+        no word. An ``element_ids`` that selects no row reads empty."""
+        if stage_id not in self._mode_refs:
+            return
+        listed = self.available_components(stage_id, level)
+        if component not in listed:
+            raise ModeElementResultsMissing(
+                f"{self._path}: mode stage {stage_id!r} records no "
+                f"{component!r} at the {level.value} level; it records {listed}."
             )
 
     def _refuse_on_particles(self, stage_id: str, what: str) -> None:
@@ -1275,14 +1370,15 @@ class LadrunoReader:
     def _find_time_dataset(group: "h5py.Group"):
         """Depth-first search for a ``TIME`` dataset under ``group``.
 
-        A modes result (``MODES_OF_VIBRATION(U|R)``) holds no ``TIME`` and is
-        not entered: its snapshots are read only by the modes-snapshot crash
-        rule, which skips one that does not open.
+        A modes result (``MODES_OF_VIBRATION(U|R)``, and the modes' element
+        results) holds no ``TIME`` of the stage and is not entered: its
+        snapshots are read only by the modes-snapshot crash rule, which skips
+        one that does not open.
         """
         import h5py
 
         for key in group:
-            if is_modal_result_name(key):
+            if is_modal_result_name(key) or key == MODAL_ELEMENT_GROUP:
                 continue
             item = group[key]
             if key == "TIME" and isinstance(item, h5py.Dataset):
@@ -1471,18 +1567,23 @@ class LadrunoReader:
             if stage_id not in self.aem_stage_ids():
                 return []
             return self.aem_stage(stage_id).interface_components()
-        if stage_id in self._mode_refs:
-            on_nodes = _child(grp, "RESULTS/ON_NODES")
-            if level is not ResultLevel.NODES or on_nodes is None:
-                return []
-            return modal_components(on_nodes)
         if level is ResultLevel.NODES:
             on_nodes = _child(grp, "RESULTS/ON_NODES")
             if on_nodes is None:
                 return []
+            if stage_id in self._mode_refs:
+                return modal_components(on_nodes)
             return self._node_components_of(on_nodes)
 
-        on_elements = _child(grp, "RESULTS/ON_ELEMENTS")
+        on_elements = self._on_elements(stage_id)
+        if stage_id in self._mode_refs:
+            if level not in _MODE_ELEMENT_LEVELS:
+                return []
+            found = self._mode_element_results(stage_id)
+            if (found is None
+                    or _mode_number(self._mode_refs[stage_id][1]) not in found[1]):
+                return []
+            on_elements = found[0]
         if on_elements is None:
             return []
         if level is ResultLevel.GAUSS:
@@ -1950,9 +2051,10 @@ class LadrunoReader:
 
     # -- element-level reads (L2b-2) -----------------------------------
 
-    def _on_elements(self, stage_id: str) -> "Optional[h5py.Group]":
+    def _on_elements(self, stage_id: str) -> Any:
+        """The stage's own ``RESULTS/ON_ELEMENTS``, without its modes'."""
         grp = self._resolve_stage_group(stage_id)
-        return _child(grp, "RESULTS/ON_ELEMENTS")
+        return stage_element_results(_child(grp, "RESULTS/ON_ELEMENTS"))
 
     def _require_element_results(
         self, on_elements: "Optional[h5py.Group]", *,
@@ -1973,13 +2075,11 @@ class LadrunoReader:
         self, stage_id: str, component: str, *,
         element_ids: "Optional[ndarray]" = None, time_slice: TimeSlice = None,
     ) -> ElementSlab:
-        self._refuse_on_mode(stage_id, f"element component {component!r}")
         self._refuse_on_particles(stage_id, f"element component {component!r}")
         time = self.time_vector(stage_id)
         t_idx = resolve_time_slice(time_slice, time)
-        on_e = self._require_element_results(
-            self._on_elements(stage_id),
-            family="element", component=component, stage_id=stage_id,
+        on_e, rows = self._element_source(
+            stage_id, t_idx, family="element", component=component,
         )
         bucket_ids, index_to_fem = self._element_read_translation(element_ids)
         # A ``nodal_resisting_*`` name decodes ``globalForce`` per node by
@@ -2010,9 +2110,11 @@ class LadrunoReader:
                 ndm = 3
         result = _eio.read_element_slab(
             on_e, component,
-            t_idx=t_idx, element_ids=bucket_ids, ndm=ndm,
+            t_idx=rows, element_ids=bucket_ids, ndm=ndm,
         )
         if result is None:
+            self._refuse_unrecorded_on_mode(
+                stage_id, component, ResultLevel.ELEMENTS)
             return _empty_element_slab(component, time, time_slice)
         values, eids = result
         return ElementSlab(
@@ -2024,22 +2126,22 @@ class LadrunoReader:
         self, stage_id: str, component: str, *,
         element_ids: "Optional[ndarray]" = None, time_slice: TimeSlice = None,
     ) -> LineStationSlab:
-        self._refuse_on_mode(stage_id, f"line-station component {component!r}")
         self._refuse_on_particles(stage_id, f"line-station component {component!r}")
         time = self.time_vector(stage_id)
         t_idx = resolve_time_slice(time_slice, time)
         grp = self._resolve_stage_group(stage_id)
-        on_e = self._require_element_results(
-            _child(grp, "RESULTS/ON_ELEMENTS"),
-            family="line-station", component=component, stage_id=stage_id,
+        on_e, rows = self._element_source(
+            stage_id, t_idx, family="line-station", component=component,
         )
         bucket_ids, index_to_fem = self._element_read_translation(element_ids)
         result = _eio.read_line_station_slab(
             on_e, component,
-            t_idx=t_idx, element_ids=bucket_ids,
+            t_idx=rows, element_ids=bucket_ids,
             model_elements=_child(grp, "MODEL/ELEMENTS"),
         )
         if result is None:
+            self._refuse_unrecorded_on_mode(
+                stage_id, component, ResultLevel.LINE_STATIONS)
             return _empty_line_station_slab(component, time, t_idx)
         values, element_index, station_coord = result
         if np.size(t_idx):
@@ -2172,13 +2274,13 @@ class LadrunoReader:
         self, stage_id: str, component: str, *,
         element_ids: "Optional[ndarray]" = None, time_slice: TimeSlice = None,
     ) -> GaussSlab:
-        self._refuse_on_mode(stage_id, f"gauss component {component!r}")
         self._refuse_on_particles(stage_id, f"gauss component {component!r}")
         time = self.time_vector(stage_id)
         t_idx = resolve_time_slice(time_slice, time)
         grp = self._resolve_stage_group(stage_id)
-        on_elements = _child(grp, "RESULTS/ON_ELEMENTS")
-        if ((on_elements is None or not len(on_elements))
+        on_elements = self._on_elements(stage_id)
+        if (stage_id not in self._mode_refs
+                and (on_elements is None or not len(on_elements))
                 and _per_material_strain_token(component) is not None):
             # A part with no element results can still list a Tri31
             # element the read covers. The partitioned reader drops such a
@@ -2187,25 +2289,26 @@ class LadrunoReader:
             bucket_ids, index_to_fem = self._element_read_translation(
                 element_ids)
             self._refuse_unrecorded_strain(
-                grp, component, np.empty(0, dtype=np.int64),
+                grp, on_elements, component, np.empty(0, dtype=np.int64),
                 element_ids=bucket_ids, index_to_fem=index_to_fem,
             )
-        on_e = self._require_element_results(
-            on_elements,
-            family="gauss (stress / strain)", component=component,
-            stage_id=stage_id,
+        on_e, rows = self._element_source(
+            stage_id, t_idx, family="gauss (stress / strain)",
+            component=component,
         )
         bucket_ids, index_to_fem = self._element_read_translation(element_ids)
         result = _eio.read_gauss_slab(
             on_e, _child(grp, "MODEL/ELEMENTS"), component,
-            t_idx=t_idx, element_ids=bucket_ids,
+            t_idx=rows, element_ids=bucket_ids,
         )
         self._refuse_unrecorded_strain(
-            grp, component,
+            grp, on_e, component,
             np.empty(0, dtype=np.int64) if result is None else result[1],
             element_ids=bucket_ids, index_to_fem=index_to_fem,
         )
         if result is None:
+            self._refuse_unrecorded_on_mode(
+                stage_id, component, ResultLevel.GAUSS)
             return _empty_gauss_slab(component, time, t_idx)
         values, element_index, natural_coords = result
         return GaussSlab(
@@ -2218,6 +2321,7 @@ class LadrunoReader:
     def _refuse_unrecorded_strain(
         self,
         stage: "h5py.Group",
+        on_elements: Any,
         component: str,
         returned: ndarray,
         *,
@@ -2235,11 +2339,11 @@ class LadrunoReader:
         strain row carries ``component``, narrowed to ``element_ids``
         (OpenSees tags; ``None`` asks for every element). An element is
         recorded when the read returns a column for it (``returned``) or
-        its ID is in any strain-token bucket of the stage (``strains``,
-        ``material.strain``), as on the MPCO side: a bucket that holds
-        the element but not ``component`` answers like a stress read of
-        a missing column, so it is not refused. A stage that lists no
-        elements has none in scope.
+        its ID is in any strain-token bucket of ``on_elements``, the
+        element results read (``strains``, ``material.strain``), as on the
+        MPCO side: a bucket that holds the element but not ``component``
+        answers like a stress read of a missing column, so it is not
+        refused. A stage that lists no elements has none in scope.
         """
         import h5py
 
@@ -2297,7 +2401,7 @@ class LadrunoReader:
             return
         recorded = np.concatenate(
             [np.asarray(returned, dtype=np.int64).ravel()]
-            + _strain_bucket_ids(stage, component, catalog_token),
+            + _strain_bucket_ids(on_elements, component, catalog_token),
         )
         missing = {
             cls: np.setdiff1d(np.concatenate(parts), recorded)
@@ -2336,7 +2440,7 @@ class LadrunoReader:
         t_idx = resolve_time_slice(time_slice, time)
         grp = self._resolve_stage_group(stage_id)
         on_e = self._require_element_results(
-            _child(grp, "RESULTS/ON_ELEMENTS"),
+            self._on_elements(stage_id),
             family="fiber", component=component, stage_id=stage_id,
         )
         bucket_ids, index_to_fem = self._element_read_translation(element_ids)
@@ -2377,7 +2481,7 @@ class LadrunoReader:
         time = self.time_vector(stage_id)
         t_idx = resolve_time_slice(time_slice, time)
         grp = self._resolve_stage_group(stage_id)
-        on_e = _child(grp, "RESULTS/ON_ELEMENTS")
+        on_e = self._on_elements(stage_id)
         if on_e is None:
             return _empty_layer_slab(component, time, t_idx)
         bucket_ids, index_to_fem = self._element_read_translation(element_ids)

@@ -283,6 +283,12 @@ sorted(results.modes, key=lambda m: m.mode_index)   # stable index order
 results.eigen_modes          # list[EigenMode] lightweight snapshots
 ```
 
+A mode stage of a `.ladruno` also reads `elements.get`, `elements.line_stations.get`
+and `elements.gauss.get` when the solver wrote the modes' element results, and
+`ValueError` names what is missing when it did not. The forces are those of the shape
+as written, so a combination over modes takes one factor per mode for displacements
+and forces alike.
+
 Component names expand DOF-aware (`"displacement"` → `displacement_x/y/z`
 clipped to `ndm`; `"stress"` → 6 in 3D / 3 in 2D); unknown names raise
 `ValueError`.

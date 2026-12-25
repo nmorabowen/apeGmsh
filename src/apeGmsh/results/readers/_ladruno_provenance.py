@@ -698,6 +698,8 @@ def _stage_element_tags(
     """Element ids one stage records: ``(MODEL/ELEMENTS, bucket ID s)``."""
     import h5py
 
+    from ._ladruno_modes import result_groups
+
     out: list[np.ndarray] = []
     rows: list[np.ndarray] = []
     if "MODEL" in stage and "ELEMENTS" in stage["MODEL"]:
@@ -707,7 +709,7 @@ def _stage_element_tags(
                 if conn.ndim == 2 and conn.shape[0]:
                     out.append(np.asarray(conn[:, 0], dtype=np.int64))
     if "RESULTS" in stage and "ON_ELEMENTS" in stage["RESULTS"]:
-        for token in stage["RESULTS/ON_ELEMENTS"].values():
+        for token in result_groups(stage["RESULTS/ON_ELEMENTS"]):
             if not isinstance(token, h5py.Group):
                 continue
             for bucket in token.values():

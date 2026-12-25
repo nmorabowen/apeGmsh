@@ -2247,7 +2247,7 @@ def read_line_station_slab(
             elif token in _LINE_STATION_TOKEN_RANK:
                 rank = _LINE_STATION_TOKEN_RANK[token]
                 res = _read_element_stations(
-                    bucket, blocks, component, token,
+                    on_elements, bucket, blocks, component, token,
                     t_idx=t_idx, element_ids=element_ids,
                 )
             else:
@@ -2310,8 +2310,8 @@ def read_line_station_slab(
 
 
 def _read_element_stations(
-    bucket: "h5py.Group", blocks: list[_Block], component: str, token: str,
-    *, t_idx: ndarray, element_ids: "Optional[ndarray]",
+    on_elements: "h5py.Group", bucket: "h5py.Group", blocks: list[_Block],
+    component: str, token: str, *, t_idx: ndarray, element_ids: "Optional[ndarray]",
 ) -> "Optional[tuple[ndarray, ndarray, ndarray]]":
     """Element-level (``localForce``/``basicForce``) line stations.
 
@@ -2338,7 +2338,7 @@ def _read_element_stations(
     except ValueError as exc:
         hit = _select_rows(bucket, element_ids)
         if hit is not None:
-            served = _section_served_ids(bucket.parent.parent, component)
+            served = _section_served_ids(on_elements, component)
             bare = hit[1][~np.isin(hit[1], served)]
             if bare.size:
                 raise ValueError(
