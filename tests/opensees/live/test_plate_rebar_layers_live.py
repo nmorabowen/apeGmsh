@@ -45,8 +45,13 @@ import pytest
 
 from apeGmsh.opensees import apeSees
 from apeGmsh.opensees.section.plate import ShellLayer
+from apeGmsh.sections._mc import backend_available
 
-openseespy = pytest.importorskip("openseespy.opensees")
+if not backend_available():
+    pytest.skip(
+        "no OpenSees backend (openseespy or the Ladruno fork)",
+        allow_module_level=True,
+    )
 
 from apeGmsh.opensees.emitter.live import LiveOpsEmitter  # noqa: E402
 

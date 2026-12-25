@@ -16,17 +16,23 @@ import numpy as np
 import pytest
 
 from apeGmsh.opensees import apeSees
+from apeGmsh.sections._mc import backend_available
 
-# Module-level gate: skip every test if openseespy is not installed.
-openseespy = pytest.importorskip("openseespy.opensees")
+# Module-level gate: skip every test if no OpenSees backend is installed.
+if not backend_available():
+    pytest.skip(
+        "no OpenSees backend (openseespy or the Ladruno fork)",
+        allow_module_level=True,
+    )
 
+from apeGmsh.opensees.emitter.live import get_ops  # noqa: E402
 from tests.opensees.fixtures.fem_stub import (  # noqa: E402
     make_two_node_beam,
 )
 
 
 requires_feast = pytest.mark.skipif(
-    getattr(openseespy, "modalResponseHistory", None) is None,
+    getattr(get_ops(), "modalResponseHistory", None) is None,
     reason=(
         "bound openseespy build predates the Ladruno modal family "
         "(ADR-43 FEAST ships before ADR-44) — rebuild the fork"
