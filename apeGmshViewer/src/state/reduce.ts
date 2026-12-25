@@ -246,7 +246,10 @@ function withPhase(s: State, preserveLineNotice = false): State {
   const resultStep = at?.kind === "results" && s.resultStep && s.resultStep.stage === at.stage && s.resultStep.step === at.step ? s.resultStep : null;
   // A combination's read belongs to the combination shown, and to nothing after it.
   const combination = at?.kind === "combination" ? s.combination : null;
-  return withLineDiagramPick(withContourPick({ ...s, phase: { axis, at }, resultStep, combination }), preserveLineNotice);
+  // The reference stays pinned while its stage is still on the axis under the same id and still has its step.
+  const r = s.reference;
+  const reference = r && axis.some((k) => k.kind === "results" && k.stage === r.stage) && s.results?.stages[r.stage]?.id === r.stageId && r.step < stepsOf(s, r.stage) ? r : null;
+  return withLineDiagramPick(withContourPick({ ...s, phase: { axis, at }, resultStep, combination, reference }), preserveLineNotice);
 }
 
 /** The stage a contour pick is checked against: the results stage shown. */
@@ -755,6 +758,15 @@ function reduceEvent(s: State, e: Event): State {
       checkStep(s, at.stage, e.step, "setResultStep");
       if (at.step === e.step) return s;
       return withPhase({ ...s, phase: { ...s.phase, at: { kind: "results", stage: at.stage, step: e.step } } });
+    }
+    case "setReference": {
+      if (e.at === null) return s.reference === null ? s : { ...s, reference: null };
+      if (!s.phase.axis.some((k) => k.kind === "results" && k.stage === e.at!.stage)) throw new Error(`setReference: results stage ${JSON.stringify(e.at.stage)} is not on the phase axis`);
+      checkStep(s, e.at.stage, e.at.step, "setReference");
+      const stageId = s.results!.stages[e.at.stage]!.id;
+      const r = s.reference;
+      if (r && r.stage === e.at.stage && r.step === e.at.step && r.stageId === stageId) return s;
+      return { ...s, reference: { stage: e.at.stage, stageId, step: e.at.step } };
     }
     case "resultsLoaded": {
       const prev = s.artifacts.results;

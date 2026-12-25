@@ -14,6 +14,7 @@
 // holds the colour range controls.
 
 import {
+  referenceLabelOf,
   activeAemStage,
   contourFieldsOf,
   contourView,
@@ -95,7 +96,9 @@ export function contourLines(
   const unitSuffix = u.unit ? ` [${u.unit}]` : "";
   // VU7b-2: a User Combination's scale names the combination, and says when it can be no deformed shape.
   // VU10: a difference's scale names the window variant and the compare variant it subtracts.
-  const what = v.state === "combination" ? `${v.name} · ` : v.state === "difference" ? `${v.window} − ${v.compare} · ` : "";
+  // A results step's scale says it is the change from a pinned reference.
+  const ref = v.state === "ready" || v.state === "element" ? referenceLabelOf(s) : null;
+  const what = v.state === "combination" ? `${v.name} · ` : v.state === "difference" ? `${v.window} − ${v.compare} · ` : ref !== null ? "Δ " : "";
   const at = tickFractions(rampParts(v.cmap).levels);
   return {
     title: `${what}${v.field} · ${v.component.label}${unitSuffix}`,
@@ -103,7 +106,7 @@ export function contourLines(
     max: c.max === null ? "" : constant ? "(constant)" : fmtValue(c.max * u.factor),
     // The scale is the only colour bar, so it also says when there is no range to show.
     ticks: c.min === null || c.max === null ? ["no finite value"] : constant ? [fmtValue(c.min * u.factor), "(constant)"] : at.map((f) => fmtValue((c.min! + (c.max! - c.min!) * f) * u.factor)),
-    range: c.label,
+    range: ref !== null ? `${c.label} · change from ${ref}` : c.label,
     units: u.note,
     state:
       v.state === "user"
@@ -817,6 +820,8 @@ export function deformLines(s: State): {
   const notes: { text: string; refused: boolean }[] = [];
   if (!a.ok) notes.push({ text: `${s.deform.on ? "Not drawn" : "Unavailable"}: ${a.reason}.`, refused: a.state === "refused" });
   else if (a.draw.note) notes.push({ text: a.draw.note, refused: false });
+  const ref = a.ok ? referenceLabelOf(s) : null;
+  if (ref !== null) notes.push({ text: `The change from ${ref} (the pinned reference), scaled.`, refused: false });
   return {
     available: a.ok,
     why: a.ok ? null : a.reason,

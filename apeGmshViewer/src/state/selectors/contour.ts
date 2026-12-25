@@ -1,7 +1,7 @@
 // Split from state/selectors.ts (VR4-f): a pure move; the barrel re-exports every name.
 import { type BlobRef, type Decl, type DeclPath, type ElementJoinVerdict, type ResultsInfo, type ResultsStage, type State } from "../types.ts";
 import { type CrackField, crackFieldOf as stageCrackField } from "../cracks.ts";
-import { type ElementComponent, type ElementField, type ElementTopology, type FieldComponent, type NodalField, climOf, componentName, componentOf, contourKeysOf, elementComponentOf, elementContourFields, elementTopology, fieldsOf, gaussFields, isNodeTopology, rampParts, topologyLabel, withLevels } from "../contour.ts";
+import { type ElementComponent, type ElementField, type ElementTopology, type FieldComponent, type NodalField, climOf, componentName, rangeShownOf, componentOf, contourKeysOf, elementComponentOf, elementContourFields, elementTopology, fieldsOf, gaussFields, isNodeTopology, rampParts, topologyLabel, withLevels } from "../contour.ts";
 import { type PlaneStatement, type TensorField, planeStatementOf, planeWarning, tensorFields } from "../tensor.ts";
 import { type ShellCrackField, shellCrackFieldOf as stageShellCrackField } from "../shellCracks.ts";
 import { activationNow, resultsPairing } from "../activation.ts";
@@ -180,7 +180,7 @@ function elementDrawn(s: State, h: ElementHead): ContourView {
     stageName: label,
     keys,
     joinKey,
-    clim: climOf(c, measured ? c.stepRange : null, c.scan, keys.scan),
+    clim: climOf(rangeShownOf(s), measured ? c.stepRange : null, c.scan, keys.scan),
     cmap: c.cmap,
     stepMeasured: measured,
     stepFailed: failed,
@@ -236,7 +236,7 @@ function contourViewOf(s: State, head: boolean): ContourView | ElementHead | Nod
   if (n.state !== "nodalHead") return n;
   const { keys, hit } = n;
   const { measured, failed } = stepRangeOf(s.contour, keys.step);
-  const clim = climOf(s.contour, measured ? s.contour.stepRange : null, s.contour.scan, keys.scan);
+  const clim = climOf(rangeShownOf(s), measured ? s.contour.stepRange : null, s.contour.scan, keys.scan);
   return {
     state: "ready",
     field: n.field,

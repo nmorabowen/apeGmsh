@@ -6,6 +6,7 @@ import { tensorFields } from "./tensor.ts";
 import { crackFieldOf } from "./cracks.ts";
 import { vectorFieldOf } from "./vectors.ts";
 import { CMAP_NAMES, cmapLabel, rangeKindOf } from "./contour.ts";
+import { referenceLabelOf } from "./reference.ts";
 import { WINDOW_KINDS, type Event, type State } from "./types.ts";
 import { type SpotlightItem, drillDownItem, contourRangeEntry, commandItem, activeResultsStage } from "./spotlightItems.ts";
 
@@ -486,6 +487,23 @@ export function buildRootCommands(s: State): { item: SpotlightItem; keywords: st
       ),
       keywords: "set deform reference ghost undeformed toggle",
     });
+    const at = s.phase.at;
+    const ref = referenceLabelOf(s);
+    if (ref !== null || at?.kind === "results") {
+      const pin: Event = ref !== null || at?.kind !== "results" ? { type: "setReference", at: null } : { type: "setReference", at: { stage: at.stage, step: at.step } };
+      out.push({
+        item: commandItem(
+          "cmd:toggle-reference",
+          "deform",
+          ref !== null ? `Unpin the Reference Step (${ref})` : "Pin This Step as the Reference",
+          ref !== null ? "Show the deformed shape and the contours as stored again" : "Show the deformed shape and the contours as the change from the step shown",
+          [pin],
+          ref !== null,
+          [pin],
+        ),
+        keywords: "pin reference step relative change from previous stage baseline incremental delta displacement strain",
+      });
+    }
     out.push({
       item: commandItem(
         "cmd:toggle-line-diagram",

@@ -218,7 +218,7 @@ export const LAYER_SPECS = {
   lineDiagram: spec({
     label: "line diagram",
     card: "setLineDiagram",
-    reads: ["lineDiagram", "mesh", "phase.at", ...PAIRING, "decls", "definitions", "sequence", "selection.decls", "deform", "resultStep", "hover", "contour.reads", "contour.source", "ndm", "variants.difference", "variants.shown", "visibility.colourBy", "visibility.hidden"],
+    reads: ["lineDiagram", "mesh", "phase.at", ...PAIRING, "decls", "definitions", "sequence", "selection.decls", "deform", "resultStep", "hover", "contour.reads", "contour.source", "ndm", "variants.difference", "variants.shown", "visibility.colourBy", "visibility.hidden", "reference"],
     uses: ["held.lineDiagram", "drawn", "positions", "theme"],
     viewport: [],
     cursor: [STEP, "resultStep", "lineDiagram.stepRange", "lineDiagram.drawnBeams", "lineDiagram.chains", "lineDiagram.notice", "deform.scale", "deform.measured", "held.lineDiagram", "positions"],
@@ -360,7 +360,7 @@ export const LAYER_SPECS = {
     card: null,
     // The contour the caps colour by (`contourView`): every column it can show (a user result, a combination, a
     // variants difference or compare user result) is read on its own branch.
-    reads: ["mesh", "phase.at", "contour", "deform", "resultStep", "visibility.colourBy", "visibility.hidden", "visibility.opacity", "ndm", "variants", "user", "userResult", "combination", ...PAIRING, ...MODEL, "selection.decls", "selection.nodes", "artifacts.results.stale", "artifacts.results.reading"],
+    reads: ["mesh", "phase.at", "contour", "deform", "resultStep", "visibility.colourBy", "visibility.hidden", "reference", "visibility.opacity", "ndm", "variants", "user", "userResult", "combination", ...PAIRING, ...MODEL, "selection.decls", "selection.nodes", "artifacts.results.stale", "artifacts.results.reading"],
     uses: ["planes", "drawn", "points", "positions", "held.step", "held.combination", "held.userResult", "held.difference", "theme"],
     viewport: ["dragging"],
     cursor: [STEP, "resultStep", "deform.scale", "deform.measured", "points", "positions", "held.step"],
