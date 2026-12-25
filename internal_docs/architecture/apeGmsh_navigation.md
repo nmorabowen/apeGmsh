@@ -504,6 +504,7 @@ tables.
   - `._resolve_gravity_consistent(self, resolver, defn, node_map, all_nodes)`
   - `._resolve_gravity_element(self, resolver, defn, node_map, all_nodes)`
   - `._resolve_body_tributary(self, resolver, defn, node_map, all_nodes)`
+  - `._resolve_body_consistent(self, resolver, defn, node_map, all_nodes)`
   - `._resolve_body_element(self, resolver, defn, node_map, all_nodes)`
   - `._resolve_face_load(self, resolver, defn, node_map, all_nodes)`
   - `.by_pattern(self, name)`
