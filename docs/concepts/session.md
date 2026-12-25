@@ -84,9 +84,8 @@ With two sessions open at once, each call made from a session (`g1.model...`,
   the shape is already drawn, the message says so. What only reads
   (`queries.bounding_box`, `labels.entities`), `g.mesh.field`, `g.parts.add` and
   `part.edit` are not stopped, and work on the model of the other session.
-  `g.mesh.options` is not stopped either: its options are those of Gmsh, and
-  hold for every open session. When that session has ended, the variable works
-  again.
+  When that session has ended, the variable works again. `g.mesh.options` is
+  never stopped: its options are those of Gmsh, and hold for every open session.
 - Give each session its own name. Gmsh finds a model by its name, so while two
   open sessions have the same name, a call on the older one stops with
   `SessionModelError`. If the older one ends first, nothing of it is written, a
