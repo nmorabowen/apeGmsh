@@ -147,7 +147,7 @@ class _Queries:
             if sync:
                 gmsh.model.occ.synchronize()
         # Gmsh leaves a shape that bounds another one.  A pair, and a number
-        # with dim=3, still lose the label and the registry row then (#3557).
+        # with dim=3, lose the label and the registry row all the same.
         numbers = {(dim, ref) for ref in refs if isinstance(ref, _INT)}
         stays = (numbers.intersection(gmsh.model.occ.getEntities(dim))
                  if numbers and dim in (0, 1, 2) else ())

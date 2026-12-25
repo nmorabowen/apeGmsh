@@ -286,15 +286,19 @@ def test_a_solid_is_cut_by_a_surface_that_has_its_number(g):
         pytest.approx([.25, .75])
 
 
-@pytest.mark.parametrize("box", [1, "soil", (2, 1)], ids=repr)
-def test_an_absorbing_shell_is_joined_to_the_soil(g, box):
+@pytest.mark.parametrize("box, solid", [
+    (1, 1), ("soil", 1), ((2, 1), 1), ("soil", 8),
+], ids=repr)
+def test_an_absorbing_shell_is_joined_to_the_soil(g, box, solid):
     """The skin was not, without an error, if a solid had the number of the
-    soil and the soil was given by name or pair."""
-    geo = g.model.geometry
-    soil = geo.add_rectangle(0, 0, 0, 10, 10, label="soil")
-    assert geo.add_box(100, 0, 0, 1, 1, 1) == soil == 1
+    soil, or of a surface of the skin, and the soil was given by name or
+    pair."""
+    soil = g.model.geometry.add_rectangle(0, 0, 0, 10, 10, label="soil")
+    assert soil == 1
+    occ.addBox(100, 0, 0, 1, 1, 1, tag=solid)   # its faces are 2 to 7
+    occ.synchronize()
     g.parts.add_absorbing_shell_2d(box=box, element_size=5.)
-    assert solids() == {1: (1, (100.5, .5, .5))}
+    assert solids() == {solid: (1, (100.5, .5, .5))}
     g.mesh.generation.generate(2)
     xyz = np.round(gmsh.model.mesh.getNodes()[1].reshape(-1, 3), 6)
     ground = xyz[xyz[:, 0] < 50]
@@ -543,21 +547,20 @@ def test_shapes_of_two_kernels(g):
 
 
 @pytest.mark.parametrize("refs", [
-    [1, "held", 70], [1, ["held"], 70], [1, "held", "other", 70],
-    [1, ["held", "other"], 70], [1, ["held", 70]], [1, [70, "held", "other"]],
+    [99, "held", 70], [99, ["held"], 70], [99, "held", "other", 70],
+    [99, ["held", "other"], 70], [99, ["held", 70]],
+    [99, [70, "held", "other"]],
 ], ids=repr)
 def test_a_name_that_synchronises_the_model(g, refs):
     """A label of a shape made with ``sync=False`` does it, when it is asked
-    for: only then surface 70 is in the model."""
-    occ.addBox(10, 0, 0, 1, 1, 1, tag=1)    # its lines are 1 to 12
-    occ.synchronize()
+    for: only then surface 70 is in the model.  Every dimension is read for
+    number 99 before, which no shape has."""
     g.model.geometry.add_rectangle(0, 0, 5, 2, 1, label="other")
     occ.addRectangle(0, 0, 7, 2, 1, tag=70)
     g.labels.add(2, [70], "held")
     assert (2, 70) not in gmsh.model.getEntities(2)
-    # dim=1, so that the number is looked for from solids down
     found = resolve_to_dimtags(refs, default_dim=1, session=g)
-    assert found[0] == (1, 1)
+    assert found[0] == (1, 99)
     assert (2, 70) in gmsh.model.getEntities(2)
     assert found.count((2, 70)) == 2
 
