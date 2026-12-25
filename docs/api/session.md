@@ -6,9 +6,9 @@ all composites (`model`, `mesh`, `parts`, `constraints`, `loads`,
 import it explicitly via `from apeGmsh.opensees import apeSees`.
 
 A `Part`, or a second session, can be opened while a session is open. When it
-ends, its Gmsh model is removed and the model that was current before is
-current again; a `SessionModelWarning` says so when that model no longer
-exists or Gmsh cannot reach it. If that model was the one of a session that
+ends, its Gmsh model is removed, with the Gmsh views that show data on its mesh,
+and the model that was current before is current again; a `SessionModelWarning`
+says so when that model no longer exists or Gmsh cannot reach it. If that model was the one of a session that
 has ended too, an open session is current. See [The session](../concepts/session.md#holding-it-open).
 
 ## Native persistence
