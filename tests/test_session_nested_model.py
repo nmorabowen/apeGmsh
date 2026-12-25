@@ -463,7 +463,7 @@ def test_raw_gmsh_removes_the_model_between_two_sessions_with_one_name(clear):
     assert not gmsh.isInitialized()
 
 
-@pytest.mark.filterwarnings("ignore::apeGmsh._session.SessionModelWarning")
+@pytest.mark.filterwarnings("ignore:.* cannot be (used|made current)")
 def test_sessions_whose_models_were_cleared_never_share_one():
     """After ``gmsh.clear()`` both would draw into Gmsh's empty model, or into
     the next one that the user makes."""
@@ -501,7 +501,7 @@ def test_two_parts_with_one_name_and_the_older_ends_first(names, tmp_path):
     assert np.ptp(fem.nodes.coords, axis=0)[0] == pytest.approx(33)
 
 
-@pytest.mark.filterwarnings("error::apeGmsh._session.SessionModelWarning")
+@pytest.mark.filterwarnings("error:.* cannot be (used|made current)")
 @pytest.mark.parametrize("raw", [None, "a", "b"])
 def test_three_sessions_with_any_names_and_any_order_of_ends(raw):
     """After each end the ended model is gone, the open session begun last is
