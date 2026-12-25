@@ -79,14 +79,31 @@ With two sessions open at once, each call made from a session (`g1.model...`,
 `g2.mesh...`) works on the model of that session. Two rules apply:
 
 - Write the call from the session. A composite kept in a variable
-  (`geo = g1.model.geometry`) does not select the model of `g1`.
+  (`geo = g1.model.geometry`) does not select the model of `g1`. While another
+  session is current, most changes through it stop with `SessionModelError`; if
+  the shape is already drawn, the message says so. What only reads
+  (`queries.bounding_box`, `labels.entities`), `g.mesh.field`, `g.parts.add` and
+  `part.edit` are not stopped, and work on the model of the other session. When
+  that session has ended, the variable works again.
 - Give each session its own name. Gmsh finds a model by its name, so while two
   open sessions have the same name, a call on the older one stops with
   `SessionModelError`.
 
-After `end()` the composites still exist as Python objects, but the Gmsh state
-they referenced is gone — calling anything on them raises. A closed session is
-closed.
+After `end()` the composites still exist as Python objects, but the Gmsh model
+they worked on is gone. While another session is open, `model`, `labels`,
+`physical`, `sections` and the others that work on Gmsh raise
+`SessionModelError` with the name of the session that has ended, and nothing is
+drawn in the open one. Through a composite kept in a variable a shape can be
+drawn before the check; the message then says so. You can still read `part.file_path`,
+`g.parts.instances`, the loads and constraints that you declared, and the FEM
+data that `g.mesh.queries.get_fem_data()` gave before, and you can make copies
+with `part.edit.copy()`. Do not change anything through `g.parts` or
+`g.mesh.field` of a session that has ended: that is not stopped in time, and
+changes the open model.
+
+`FEMData.from_msh(path)` reads the file into a model of its own, so you can call
+it while a session is open. To load a mesh into the session, use
+`g.loader.from_msh(path)`.
 
 ## Synchronization
 
