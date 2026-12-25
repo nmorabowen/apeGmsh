@@ -79,8 +79,10 @@ Design notes
 * Each Part owns its own Gmsh session.  ``begin()`` initialises
   Gmsh and creates only the composites in ``_COMPOSITES`` (model,
   labels, physical, inspect, plot, edit).
-  ``end()`` finalises Gmsh — and, when ``auto_persist=True``,
-  writes the geometry to an OS tempfile first.
+  ``end()`` closes that session — and, when ``auto_persist=True``,
+  writes the geometry to an OS tempfile first.  A Part can be made
+  while an ``apeGmsh`` session is open: the model of that session is
+  current again after ``end()``.
 * The Part remembers which file it was last saved to, so the
   Assembly can locate it automatically.
 * Parts carry **metadata** in ``properties`` (thickness, material
@@ -217,6 +219,9 @@ class Part(_SessionBase):
         """
         try:
             if self._active:
+                # Before the STEP is written: the model of another open
+                # session can be current.
+                self._use_own_model()
                 # Labels held on sync=False entities (one synchronise)
                 # must exist before the STEP and its anchors are written.
                 self.labels._bind_held()
@@ -366,6 +371,7 @@ class Part(_SessionBase):
         """
         if not self._active:
             raise RuntimeError("Part session is not active — call begin() first.")
+        self._use_own_model()
 
         # Explicit save by the user: hand off ownership.  The
         # internal auto-persist path sets ``_internal_autopersist``

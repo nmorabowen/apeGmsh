@@ -73,7 +73,9 @@ around: reach for it when one column design repeats twenty times. A section
 is a *one-off parametric member* that exists only in the assembly session:
 reach for it when this girder, with these plate dimensions, appears once.
 Parts survive session restarts; sections are rebuilt by the script that
-declared them — which, for parametric work, is precisely what you want.
+declared them — which, for parametric work, is precisely what you want. The
+functions of `apeGmsh.sections` (`sections.W_solid(...)`) return a Part; you can
+call them before you open the session or while it is open.
 
 ## Sections you declare: `ops.section`
 

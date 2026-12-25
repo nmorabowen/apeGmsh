@@ -6,7 +6,9 @@ box or a plate, the next `W_solid` was a wrong solid, with no message: 3 pieces 
 extruded.
 
 - **Run a model again if it has more than one section from `g.sections`, or a section and other shapes made before it.**
-  Sections made in their own `Part` (`apeGmsh.sections.W_solid`) and added with `g.parts.add` were right.
+  Sections made in their own `Part` (`apeGmsh.sections.W_solid`) and added with `g.parts.add` were right only if they were
+  made before the session was opened. Made inside an open session, they took the place of the model of the session: what
+  was drawn before was missing, and the section was there twice. Since #3555 both ways give the same model.
 - A section now has the same shape and labels as in an empty model, and the other shapes keep theirs. This holds for all
   solids, `W_shell` and the `*_face` sections, also where the section is drawn on top of another shape. The cuts of a
   section no longer go through the other solids, and moving a section no longer moves pieces of another one.

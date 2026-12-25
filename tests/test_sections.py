@@ -42,8 +42,8 @@ class TestWSolid:
         try:
             with apeGmsh(model_name="t") as g:
                 g.parts.add(col)
-                g.mesh.structured.set_transfinite_automatic()
                 g.mesh.sizing.set_global_size(80)
+                g.mesh.structured.set_transfinite_automatic()
                 g.mesh.generation.generate(3)
                 fem = g.mesh.queries.get_fem_data(dim=3)
                 assert fem.elements.connectivity.shape[1] == 8  # hexes

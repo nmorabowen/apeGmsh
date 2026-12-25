@@ -134,8 +134,13 @@ def test_part_carries_a_label_made_with_sync_false(nosync_part, g):
 # Review fixes (PR #2494): session ownership, make_conformal, bind sites
 # ---------------------------------------------------------------------
 
-def test_held_label_does_not_leak_into_another_session():
-    """A label held in s1 neither binds into s2's model nor is lost."""
+def _names_in_the_current_model() -> set[str]:
+    return {gmsh.model.getPhysicalName(d, t) for d, t in gmsh.model.getPhysicalGroups()}
+
+
+def test_held_label_does_not_leak_into_another_session(tmp_path):
+    """A label held in s1 is not in s2's model, .msh or FEM data, and is
+    bound in its own model afterwards."""
     from apeGmsh import apeGmsh
 
     s1 = apeGmsh(model_name="leak_s1", verbose=False)
@@ -150,15 +155,12 @@ def test_held_label_does_not_leak_into_another_session():
             fem = s2.mesh.queries.get_fem_data(dim=3)
             with pytest.raises(KeyError, match="LEAK"):
                 fem.elements.select(label="LEAK")
-        # s2's end() leaves its model current: s1's sync cannot bind into
-        # it and says so; with s1's model current again, it binds.
-        with pytest.warns(UserWarning, match="LEAK"):
-            s1.model.sync()
-        assert "_label:LEAK" not in {
-            gmsh.model.getPhysicalName(d, t) for d, t in gmsh.model.getPhysicalGroups()
-        }
-        gmsh.model.setCurrent("leak_s1")
+            out = tmp_path / "s2.msh"
+            gmsh.write(str(out))
+            assert "LEAK" not in out.read_text(errors="ignore")
+        # s2's end() gave gmsh back to s1's model: the label binds there.
         s1.model.sync()
+        assert _names_in_the_current_model() == {"_label:LEAK"}
         assert s1.labels.entities("LEAK", dim=2) == [tag]
     finally:
         s1.end()
@@ -178,61 +180,78 @@ def test_unnamed_session_binds_its_held_label(tmp_path):
 
 
 def test_same_name_nested_session_neither_leaks_nor_binds_blind():
-    """Two models named 'dup': s2 never carries s1's label, and s1 does
-    not bind into s2's model, whose name it shares."""
+    """Two models named 'dup': s2 never carries s1's label, and s1 binds it
+    in its own model."""
     from apeGmsh import apeGmsh
 
     s1 = apeGmsh(model_name="dup", verbose=False)
     s1.begin()
     try:
-        s1.model.geometry.add_rectangle(0, 0, 0, 1, 1, label="SAME", sync=False)
+        tag = s1.model.geometry.add_rectangle(0, 0, 0, 1, 1, label="SAME", sync=False)
         with apeGmsh(model_name="dup", verbose=False) as s2:
             s2.model.geometry.add_box(0, 0, 0, 1, 1, 1)
             s2.mesh.sizing.set_global_size(0.5)
             s2.mesh.generation.generate(dim=3)
             assert "SAME" not in s2.labels.get_all()
-        with pytest.warns(UserWarning, match="SAME"):
-            s1.model.sync()
-        assert "_label:SAME" not in {
-            gmsh.model.getPhysicalName(d, t) for d, t in gmsh.model.getPhysicalGroups()
-        }
+            assert "_label:SAME" not in _names_in_the_current_model()
+        s1.model.sync()
+        assert gmsh.model.getEntities(3) == []      # s1's model, not s2's
+        assert s1.labels.entities("SAME", dim=2) == [tag]
     finally:
-        with pytest.warns(UserWarning, match="SAME"):
-            s1.end()
+        s1.end()
 
 
 def test_holding_in_another_sessions_model_is_refused():
-    """s1 holds a label, then asks for another while s2's model is
-    current: the entity is in s2's model, so the label is refused."""
+    """s1 holds a label, then is asked for another on an entity of a model
+    that is not its own: the label is refused.  Another session's model is
+    reached with ``s1.labels`` kept in a variable, a raw one with
+    ``gmsh.model.add``."""
     from apeGmsh import apeGmsh
 
     s1 = apeGmsh(model_name="refuse_s1", verbose=False)
     s1.begin()
     try:
         s1.model.geometry.add_rectangle(0, 0, 0, 1, 1, label="A", sync=False)
+        labels = s1.labels
         with apeGmsh(model_name="refuse_s2", verbose=False):
-            with pytest.raises(RuntimeError, match="another session"):
-                s1.labels.add(2, [gmsh.model.occ.addRectangle(0, 0, 0, 1, 1)], name="B")
-            # the refused hold leaves no mark on s2's model
+            tag = gmsh.model.occ.addRectangle(0, 0, 0, 1, 1)
+            with pytest.raises(RuntimeError, match="'refuse_s1'.*'refuse_s2'"):
+                labels.add(2, [tag], name="B")
             assert "apeGmsh.heldLabels" not in gmsh.model.getAttributeNames()
+        gmsh.model.add("refuse_raw")
+        tag = gmsh.model.occ.addRectangle(0, 0, 0, 1, 1)
+        with pytest.raises(RuntimeError, match="another session"):
+            s1.labels.add(2, [tag], name="B")
+        # the refused hold leaves no mark on that model
+        assert "apeGmsh.heldLabels" not in gmsh.model.getAttributeNames()
+        gmsh.model.remove()
         gmsh.model.setCurrent("refuse_s1")
+        assert s1.labels.get_all() == ["A"]
     finally:
         s1.end()
 
 
-def test_label_still_held_when_its_model_is_not_current_warns_at_end():
-    """end() cannot bind into a foreign model, so it says the label is lost."""
+@pytest.mark.parametrize("another_is_open", [False, True])
+def test_label_still_held_when_its_model_is_gone_warns_at_end(another_is_open):
+    """end() cannot bind into a model that raw gmsh removed, so it says the
+    label is lost."""
     from apeGmsh import apeGmsh
 
-    s1 = apeGmsh(model_name="lost_s1", verbose=False)
+    s1 = apeGmsh(model_name="lost_s1", verbose=False, _artifacts=False)
     s1.begin()
+    s1.model.geometry.add_rectangle(0, 0, 0, 1, 1, label="LOST", sync=False)
+    gmsh.model.remove()
+    s2 = apeGmsh(model_name="lost_s2", verbose=False, _artifacts=False)
+    if another_is_open:
+        s2.begin()
+        s2.model.geometry.add_box(0, 0, 0, 1, 1, 1)
     try:
-        s1.model.geometry.add_rectangle(0, 0, 0, 1, 1, label="LOST", sync=False)
-        with apeGmsh(model_name="lost_s2", verbose=False) as s2:
-            s2.model.geometry.add_box(0, 0, 0, 1, 1, 1)
-    finally:
         with pytest.warns(UserWarning, match="LOST"):
             s1.end()
+        if another_is_open:
+            assert "_label:LOST" not in _names_in_the_current_model()
+    finally:
+        s2.end()
 
 
 @pytest.mark.parametrize("sync", [True, False])
@@ -245,25 +264,30 @@ def test_make_conformal_fragments_entities_made_with_sync_false(g, sync):
     assert len(g.labels.entities("A", dim=2)) == 2
 
 
-def test_end_binds_held_labels(g):
+def test_end_binds_held_labels(g, monkeypatch):
     """A session's end() creates its held labels (here a session that
-    writes no artifact, so nothing else on the end() path binds them)."""
+    writes no artifact, so nothing else on the end() path binds them).
+    They are read just before end() removes the model."""
     from apeGmsh import apeGmsh
 
     inner = apeGmsh(model_name="end_binds", verbose=False, _artifacts=False)
     inner.begin()
     tag = inner.model.geometry.add_rectangle(0, 0, 0, 1, 1, label="E", sync=False)
-    inner.end()
-    # g keeps the gmsh runtime alive; the inner model is still current.
-    try:
+    named = {}
+    drop = inner._drop_model
+
+    def read_then_drop():
         assert gmsh.model.getCurrent() == "end_binds"
-        named = {
+        named.update({
             gmsh.model.getPhysicalName(d, t): list(gmsh.model.getEntitiesForPhysicalGroup(d, t))
             for d, t in gmsh.model.getPhysicalGroups(2)
-        }
-    finally:
-        gmsh.model.setCurrent("test")
+        })
+        drop()
+
+    monkeypatch.setattr(inner, "_drop_model", read_then_drop)
+    inner.end()
     assert named == {"_label:E": [tag]}
+    assert gmsh.model.getCurrent() == "test"
 
 
 def test_get_fem_data_binds_held_labels_without_generate(g):
@@ -320,15 +344,13 @@ def test_a_non_holding_sessions_msh_carries_no_held_mark(tmp_path):
     a = apeGmsh(model_name="mark_a", verbose=False)
     a.begin()
     try:
-        a.model.geometry.add_rectangle(0, 0, 0, 1, 1, label="X", sync=False)
+        tag = a.model.geometry.add_rectangle(0, 0, 0, 1, 1, label="X", sync=False)
         with apeGmsh(model_name="mark_b", verbose=False, _artifacts=False) as b:
             b.model.geometry.add_box(0, 0, 0, 1, 1, 1)
-            with pytest.warns(UserWarning, match="X"):
-                a.model.sync()          # probes b's model, which is current
-            b.model.sync()
+            b.model.sync()              # a holds a label: b's model is probed
             out = tmp_path / "b.msh"
             gmsh.write(str(out))
         assert "$apeGmsh.heldLabels" not in out.read_text(errors="ignore")
-        gmsh.model.setCurrent("mark_a")
+        assert a.labels.entities("X", dim=2) == [tag]
     finally:
         a.end()

@@ -68,15 +68,73 @@ notebook the symptom is a correct cell erroring because a previous cell
 crashed. The rule of thumb: use `with` unless you have a concrete reason not
 to, and when you do go explicit, wrap the body in `try / finally`.
 
-Sessions also nest safely. The Gmsh runtime is reference-counted inside
-apeGmsh, so opening a `Part` (which owns its own session — more below) while a
-main session is running won't tear the outer session down when the inner one
-closes. You don't have to think about this; it's the reason you don't have to
-think about it.
+You can make a `Part` (which owns its own session, see below), or a section of
+`apeGmsh.sections`, while a main session is open. Each session has its own Gmsh
+model. When the inner session closes, its model is removed and the main session
+goes on with what was drawn before. Gmsh itself stops when the last session
+closes. If you had a model of your own in raw Gmsh before the first session,
+Gmsh keeps running and that model is current again.
 
-After `end()` the composites still exist as Python objects, but the Gmsh state
-they referenced is gone — calling anything on them raises. A closed session is
-closed.
+With two sessions open at once, each call made from a session (`g1.model...`,
+`g2.mesh...`) works on the model of that session. They can end in any order, and
+they can have the same name: Gmsh finds a model by its name, so the model of the
+second session `m` is called `m (2)` in Gmsh. `g.name` and the file names keep
+the name that you gave; the messages add the name in Gmsh where it differs. Gmsh
+also writes its own name inside two of its formats: the title of a `.vtk` file,
+and the name of the mesh in a `.med` file.
+
+Two sessions with the same name also have the same automatic `<model_name>.h5`:
+the one that ends last replaces the file of the other, with no message. Give
+them different names, or a `save_to=` each, to keep both.
+
+Two rules apply:
+
+- Write the call from the session. A composite kept in a variable
+  (`geo = g1.model.geometry`) does not select the model of `g1`. While another
+  session is current, most changes through it stop with `SessionModelError`; if
+  the shape is already drawn, the message says so. What only reads
+  (`queries.bounding_box`, `labels.entities`), `g.mesh.field`, `g.parts.add` and
+  `part.edit` are not stopped, and work on the model of the other session.
+  When that session has ended, the variable works again. `g.mesh.options` is
+  never stopped: its options are those of Gmsh, and hold for every open session.
+- With raw Gmsh, do not add a model with the name of a session that is open, and
+  do not remove the model of one. A model that you make current with
+  `gmsh.model.add` or `gmsh.model.setCurrent` stays current, and the calls of the
+  sessions work on it. But one with the name of a session's model hides that
+  model, and with two sessions open a call on a session whose model is hidden or
+  removed stops with `SessionModelError`. What apeGmsh cannot tell: after you
+  removed a model with raw Gmsh, a raw model with the name of a session's model
+  can be taken for the model of the session, which removes it when it ends, or
+  the other way round.
+
+After `end()` the composites still exist as Python objects, but the Gmsh model
+they worked on is gone. While another session is open, `model`, `labels`,
+`physical`, `sections` and the others that work on Gmsh raise
+`SessionModelError` with the name of the session that has ended, and nothing is
+drawn in the open one. Through a composite kept in a variable a shape can be
+drawn before the check; the message then says so. You can still read `part.file_path`,
+`g.parts.instances`, the loads and constraints that you declared, and the FEM
+data that `g.mesh.queries.get_fem_data()` gave before, and you can make copies
+with `part.edit.copy()`. Do not change anything through `g.parts`,
+`g.mesh.field` or `g.mesh.options` of a session that has ended: that is not
+stopped in time, and changes the open model or how it is meshed.
+
+The Gmsh views that show data on the mesh of a session go with its model: those
+of `g.view.add_node_scalar`, `add_node_vector`, `add_element_scalar` and
+`add_element_vector`, and results that came with a `.msh` file. Use them (a size
+field, `gmsh.view.probe`, `gmsh.view.write`, the Gmsh window) before the session
+ends; afterwards Gmsh says that the view does not exist. Views of
+`g.view.add_list_scalar` and `add_list_tensor` have their own coordinates and
+stay while another session is open, so a size field for the next mesh can come
+from one of those. A view that does not come from `g.view` counts as one of the
+model that is current when a session is next begun, selected or ended. So after
+you loaded results into one session, go to another with a call from it
+(`g2.model...`), not with `gmsh.model.setCurrent`: apeGmsh would take the view
+for one of the wrong session, and Gmsh can crash on a view that stays behind.
+
+`FEMData.from_msh(path)` reads the file into a model of its own, so you can call
+it while a session is open; results in the file are not kept as views. To load a mesh into the session, use
+`g.loader.from_msh(path)`.
 
 ## Synchronization
 

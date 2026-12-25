@@ -13,6 +13,7 @@ from apeGmsh._types import Tag
 
 
 from apeGmsh._logging import _HasLogging
+from apeGmsh._session import _VIEW_MODELS
 
 
 def _check_list_geometry(
@@ -78,6 +79,18 @@ class View(_HasLogging):
 
     _log_prefix = "View"
 
+    def _add_model_data(
+        self, name: str, step: int, kind: str, tags: list[int],
+        data: list[list[float]], time: float, n_components: int,
+    ) -> Tag:
+        """A new view on the mesh of this session; it is removed with it."""
+        model = self._parent._gmsh_model.name
+        v = gmsh.view.add(name)
+        _VIEW_MODELS[v] = model
+        gmsh.view.addModelData(
+            v, step, model, kind, tags, data, time, n_components)
+        return v
+
     # ------------------------------------------------------------------
     # ElementData
     # ------------------------------------------------------------------
@@ -109,11 +122,7 @@ class View(_HasLogging):
         tags = [int(t) for t in elem_tags]
         data = [[float(v)] for v in values]
 
-        v = gmsh.view.add(name)
-        gmsh.view.addModelData(
-            v, step, self._parent.name, "ElementData",
-            tags, data, time, 1,
-        )
+        v = self._add_model_data(name, step, "ElementData", tags, data, time, 1)
         gmsh.view.option.setNumber(v, "IntervalsType", 3)  # continuous map
 
         self._views[v] = name
@@ -143,11 +152,7 @@ class View(_HasLogging):
         data = [[float(vectors[i, 0]), float(vectors[i, 1]), float(vectors[i, 2])]
                 for i in range(len(tags))]
 
-        v = gmsh.view.add(name)
-        gmsh.view.addModelData(
-            v, step, self._parent.name, "ElementData",
-            tags, data, time, 3,
-        )
+        v = self._add_model_data(name, step, "ElementData", tags, data, time, 3)
         self._views[v] = name
         self._log(f"add_element_vector({name!r}) -> view {v}")
         return v
@@ -178,11 +183,7 @@ class View(_HasLogging):
         tags = [int(t) for t in node_tags]
         data = [[float(v)] for v in values]
 
-        v = gmsh.view.add(name)
-        gmsh.view.addModelData(
-            v, step, self._parent.name, "NodeData",
-            tags, data, time, 1,
-        )
+        v = self._add_model_data(name, step, "NodeData", tags, data, time, 1)
         gmsh.view.option.setNumber(v, "IntervalsType", 3)
 
         self._views[v] = name
@@ -219,11 +220,7 @@ class View(_HasLogging):
         data = [[float(vecs[i, 0]), float(vecs[i, 1]), float(vecs[i, 2])]
                 for i in range(len(tags))]
 
-        v = gmsh.view.add(name)
-        gmsh.view.addModelData(
-            v, step, self._parent.name, "NodeData",
-            tags, data, time, 3,
-        )
+        v = self._add_model_data(name, step, "NodeData", tags, data, time, 3)
         gmsh.view.option.setNumber(v, "VectorType", vector_type)
 
         self._views[v] = name
