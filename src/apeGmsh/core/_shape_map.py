@@ -7,7 +7,9 @@ inputs, all that bounds them.  Then the map has every shape, nothing has to be
 looked for by its size or place, and the parts and the names take what the map
 says.
 
-If the model has no group, no label and no part, the call is the plain one.
+If the model has no group, no label and no part, the call is the plain one,
+unless a shape in it lies in or bounds one that is not in the call.  These two
+stay joined, or the call refuses, with or without names.
 
 Words used here: a *side* of a shape is a face, an edge or a point that bounds
 it.  A *guest* lies in a face or a solid (its *host*) and does not bound it, as
@@ -314,25 +316,13 @@ def fragment(
     occ = gmsh.model.occ
     given = [(int(d), int(t)) for d, t in (*objects, *tools)]
     names = _Names(session)
-    if not (names or slicing):
-        result, images = occ.fragment(
-            objects, tools, removeObject=remove_object, removeTool=remove_tool)
-        if sync:
-            occ.synchronize()
-        return result, images, Became()
-
     occ.synchronize()
-    hosts = guests() if names else {}
+    hosts = guests()
     removed = {*(given[:len(objects)] if remove_object else ()),
                *(given[len(objects):] if remove_tool else ())}
     reach = closure(given)
-    low = reach - set(given)
-    # The sides are passed only if it matters what becomes of one, because the
-    # tags of the result can depend on them.
-    with_sides = bool(low & names.shapes) or any(
-        u in reach for e in given for u in _bounded_by(e))
-    if not with_sides:
-        low = {e for e in low if slicing and not _bounded_by(e)}
+    # Whether the call has a shape and a side of it, as make_conformal() does.
+    with_sides = any(u in reach for e in given for u in _bounded_by(e))
 
     # What goes: the inputs that are removed, and all in or around them that is
     # of no other shape.
@@ -345,12 +335,30 @@ def fragment(
     # What has a side or a guest that goes, and is not in the call itself.  It
     # is joined to the pieces after the cut.
     around = (_above(reach_of_removed, hosts) - goes
-              if names and _above(goes, hosts) else set())
+              if _above(goes, hosts) else set())
+    if not (names or around - set(given)):      # no name, nothing to join
+        around = set()
+        if not slicing:
+            result, images = occ.fragment(
+                objects, tools, removeObject=remove_object,
+                removeTool=remove_tool)
+            if with_sides:
+                _synchronize(given, images or [[e] for e in given], (), hosts)
+            elif sync:
+                occ.synchronize()
+            return result, images, Became()
     if around and not slicing:
         _refuse_to_divide(
             around - set(given),
             [e for e in given if not _above([e], hosts) - goes],
             reach_of_removed, hosts, by)
+
+    low = reach - set(given)
+    # The sides are passed only if it matters what becomes of one, because the
+    # tags of the result can depend on them.
+    with_sides = with_sides or bool(low & names.shapes)
+    if not with_sides:
+        low = {e for e in low if slicing and not _bounded_by(e)}
 
     joints = {}
     for e in low & (reach_of_removed - goes):
@@ -373,7 +381,7 @@ def fragment(
         _, images = occ.fragment(stay, [], removeObject=False)
     inputs = [*first, *stay]
     images = images or [[e] for e in inputs]    # OCC does nothing with one
-    if names:
+    if names or around:
         _synchronize(inputs, images, first, hosts)
     else:
         occ.synchronize()
