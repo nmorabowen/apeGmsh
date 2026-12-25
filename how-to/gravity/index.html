@@ -3671,11 +3671,12 @@ it, and nothing emits without your pattern.</p>
   for the identical volume). That stacks two copies of self-weight and
   doubles the dead load — a silent, order-of-magnitude error in the
   reactions. Declare it in exactly one place.</li>
-<li><strong>Target volumes only.</strong> Gravity must resolve to 3-D entities. Targeting
-  a surface or curve is a <strong>no-op</strong> — the volume iterator silently skips
-  non-3D dim-tags. (Self-weight of a shell belongs on the shell section's
-  thickness × density, not on a load.) If a gravity def produces zero
-  records, you almost certainly targeted the wrong-dimension label.</li>
+<li><strong>On a surface it is per unit area.</strong> Gravity takes volumes or surfaces.
+  On a surface <code>density</code> is the mass per unit <strong>area</strong>: give a shell
+  <code>density</code> × thickness. If the shell section already carries its
+  self-weight, do not add this load as well. A target that holds volumes
+  and surfaces loads the volumes only. A target without either, such as a
+  curve, raises a <code>ValueError</code>.</li>
 <li><strong><code>g</code> is unit-sensitive.</strong> <code>(0, 0, -9.81)</code> is for SI-metre models. For
   a kg-mm-s model use <code>(0, 0, -9810)</code>. A unit mismatch in <code>g</code> or <code>density</code>
   (kg/m³ vs g/cm³) shows up as an order-of-magnitude error in <code>ΣF</code>.</li>

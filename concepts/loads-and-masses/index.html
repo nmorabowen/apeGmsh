@@ -3694,7 +3694,7 @@
 <h1 id="loads-masses">Loads &amp; masses<a class="headerlink" href="#loads-masses" title="Permanent link">&para;</a></h1>
 <p>This page explains how the loads, prescribed displacements, and masses you
 declare against <em>names</em> become the per-node numbers a solver actually
-consumes — the declare-then-resolve pipeline, why everything resolves to
+consumes — the declare-then-resolve pipeline, why loads resolve by default to
 nodal records, the split between geometry-side <em>cases</em> and bridge-side
 <em>patterns</em>, and where mass differs from weight.</p>
 <h2 id="declare-then-resolve">Declare, then resolve<a class="headerlink" href="#declare-then-resolve" title="Permanent link">&para;</a></h2>
@@ -3785,15 +3785,18 @@ elements, or passes <code>basis="bernstein"</code>, which gives the same numbers
 you forget the basis, the bridge warns at <code>build()</code>
 (<code>WarnLoadBasisMismatch</code>) when an imported case's loads land on an element
 family whose basis disagrees. See ADR 0091.</p>
-<p>There are, deliberately, no element loads. You will not find an <code>eleLoad</code>
-anywhere in this pipeline — every <code>g.loads</code> verb resolves to nodal force
-records, and the OpenSees bridge consumes nothing else (ADR 0051). Nodal
-records are the portable currency: every solver understands "apply this
-force to this node", they survive the <code>model.h5</code> round-trip, and they
-compose across modules. The honest cost is that nodal lumping of a beam's
-span load drops the fixed-end moments the native <code>beamUniform</code> would
-carry — a known, logged trade, not an oversight. If that moment
-distribution matters to your answer, refine the beam into more elements.</p>
+<p>Nodal records are the default: every solver understands "apply this force
+to this node". The cost is that nodal lumping of a beam's span load drops
+the fixed-end moments that OpenSees' own <code>beamUniform</code> carries. If that
+moment distribution matters to your answer, refine the beam into more
+elements, or pass <code>target_form="element"</code>, which gives each beam element a
+<code>beamUniform</code> of its own.</p>
+<p>In that form a line load can also cover part of the line
+(<code>span=(0.25, 0.75)</code>) or vary along it (<code>magnitude=(q_start, q_end)</code>). Both
+are measured along the line, from its first point to its last one, so the
+load does not change with the mesh. When lines of the target touch, say what
+the load is measured along: <code>along="each"</code> line, or the <code>"chain"</code> that they
+form. See <a href="../../api/loads/#part-of-a-line-and-ramps">the load API</a>.</p>
 <h2 id="cases-on-the-geometry-patterns-on-the-bridge">Cases on the geometry, patterns on the bridge<a class="headerlink" href="#cases-on-the-geometry-patterns-on-the-bridge" title="Permanent link">&para;</a></h2>
 <p>Load declarations group into named <strong>cases</strong>:</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="k">with</span> <span class="n">g</span><span class="o">.</span><span class="n">loads</span><span class="o">.</span><span class="n">case</span><span class="p">(</span><span class="s2">"dead"</span><span class="p">):</span>
