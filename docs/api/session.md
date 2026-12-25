@@ -5,6 +5,11 @@ all composites (`model`, `mesh`, `parts`, `constraints`, `loads`,
 `masses`, …). The OpenSees bridge is **not** a session composite —
 import it explicitly via `from apeGmsh.opensees import apeSees`.
 
+A `Part`, or a second session, can be opened while a session is open. When it
+ends, its Gmsh model is removed and the model that was current before is
+current again; a `SessionModelWarning` says so when that model no longer
+exists. See [The session](../concepts/session.md#holding-it-open).
+
 ## Native persistence
 
 The session can persist the **neutral zone** (the solver-agnostic

@@ -68,11 +68,21 @@ notebook the symptom is a correct cell erroring because a previous cell
 crashed. The rule of thumb: use `with` unless you have a concrete reason not
 to, and when you do go explicit, wrap the body in `try / finally`.
 
-Sessions also nest safely. The Gmsh runtime is reference-counted inside
-apeGmsh, so opening a `Part` (which owns its own session — more below) while a
-main session is running won't tear the outer session down when the inner one
-closes. You don't have to think about this; it's the reason you don't have to
-think about it.
+You can make a `Part` (which owns its own session, see below), or a section of
+`apeGmsh.sections`, while a main session is open. Each session has its own Gmsh
+model. When the inner session closes, its model is removed and the main session
+goes on with what was drawn before. Gmsh itself stops when the last session
+closes. If you had a model of your own in raw Gmsh before the first session,
+Gmsh keeps running and that model is current again.
+
+With two sessions open at once, each call made from a session (`g1.model...`,
+`g2.mesh...`) works on the model of that session. Two rules apply:
+
+- Write the call from the session. A composite kept in a variable
+  (`geo = g1.model.geometry`) does not select the model of `g1`.
+- Give each session its own name. Gmsh finds a model by its name, so while two
+  open sessions have the same name, a call on the older one stops with
+  `SessionModelError`.
 
 After `end()` the composites still exist as Python objects, but the Gmsh state
 they referenced is gone — calling anything on them raises. A closed session is
