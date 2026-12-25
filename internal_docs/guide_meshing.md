@@ -209,7 +209,8 @@ many small STEP pieces that should be treated as one component).
 The `cleanup_free=True` sweep above runs after `fragment` and looks at the whole
 model. `slice` / `cut_by_plane` / `cut_by_surface` do not run it: they remove
 only the rest of their cutting surface, and every shape that is not a target
-stays. The plane of `slice` and `add_axis_cutting_plane` covers the whole model,
+stays; one that lies in a target or is a side of it is split with it and keeps
+its label, group and part. The plane of `slice` and `add_axis_cutting_plane` covers the whole model,
 wherever it stands, and a `slice` whose plane meets none of its targets warns
 with `WarnGeomSliceMissed`.
 

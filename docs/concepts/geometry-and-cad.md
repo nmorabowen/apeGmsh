@@ -107,7 +107,9 @@ An opening is an ordinary OCC volume (or a dim-2 face) used as the *tool* of
 keep both pieces. `g.model.geometry.slice` does it in one call; its plane covers
 the whole model, wherever it stands, and it warns if the plane meets none of its
 targets. A split changes only the bodies you give it; every other
-solid, plate and line of the model stays as it is. A plate that shares a face or
+solid, plate and line of the model stays as it is. A line or a plate that lies
+in the body, such as a bar in a beam after `fragment_all()`, is split with it and
+keeps its names. A plate that shares a face or
 an edge with the body is not split with it, and the two meshes no longer match
 there: call `g.parts.fragment_all()` after the last split.
 

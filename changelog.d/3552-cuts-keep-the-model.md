@@ -8,10 +8,21 @@ left 4 m². The same happened after `fragment_pair()` and with shapes drawn with
   model again if not.** Shapes with a label or a physical group were not deleted.
 - A plate that is joined to the solid is not split with it, before and now, and their meshes do not match at the cut.
   Call `fragment_all()` after the last cut.
+- What lies in the target is split with it: a line in a slab, a bar or a plate in a solid. A bar in a solid stayed in the
+  model beside its two halves, and a second `fragment_all()` stopped with "Unknown OpenCASCADE entity".
+- **Do you have a group, a label or a part on something bent that you cut, such as an arc in a slab or the side of a
+  cylinder? Check loads and supports on it.** The name could lose pieces or go to another edge: the group of an arc of
+  3.14 m named a straight edge of the slab. It now has all the pieces and nothing else. This is also so for a part that
+  is a side of the solid, as a slab on a pedestal. `g.model.boolean` and `fragment_all()` do not change here.
+- A cut gives the same tags as before, with two exceptions: something lies in the solid that you cut, or two targets touch
+  without a joint and their faces and edges have names. Do you use tags after such a cut? Check them.
+- `fragment_all()` and `fragment_pair()` no longer leave records of edges and points that are gone, with which
+  `generate()` stopped with `GeometryValidationError`.
 - A cut now removes only the cutting surface, if it does not stay, and what is left of it. A labelled cutting surface
   goes completely too; the pieces of it outside the solid stayed before. A part, label or group on an edge of it stays.
 - `find_orphans()`, `remove_orphans()` and `boolean.fragment(cleanup_free=True)` still look at the whole model. The
   shapes of a part are not orphans any more, except the sides that `g.model.queries.remove()` leaves of a deleted shape.
+  If `gmsh.model.occ` changed the part, all that lies in the box it had counts as its shape.
 - `load_step()`, `load_iges()` and `load_brep()` with `dedupe=` stopped with `AttributeError`. They now give the
   geometry of an import followed by `g.model.queries.remove_duplicates()`.
 

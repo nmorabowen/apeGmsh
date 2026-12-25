@@ -2723,7 +2723,9 @@ class _Geometry:
         Internally creates a temporary cutting plane, fragments the
         target entities, removes the cutting plane (and any trimmed
         geometry it left behind), and returns the fragments.  Every
-        entity that is not a target stays as it is.  If the plane is
+        entity that is not a target stays as it is; one that lies in a
+        target or bounds it is cut with it and keeps its label, group
+        and part.  If the plane is
         coincident with an existing face, :class:`WarnGeomCoincidentFace`
         fires first as an advisory; the plane is removed regardless.
         If the plane meets none of the targets, it cuts nothing and
