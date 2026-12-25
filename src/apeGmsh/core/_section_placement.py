@@ -370,7 +370,13 @@ def apply_placement(
     gmsh.model.occ.affineTransform(dimtags, _matrix_to_gmsh(M))
     gmsh.model.occ.synchronize()
 
-    _restore_physical_groups(snap, M, affected_set)
+    if affected_set is None:
+        moved = gmsh.model.getEntities()
+    else:
+        # Not the whole model: another section can stand where this one is.
+        from ._model_boolean import _boundary_closure
+        moved = sorted(_boundary_closure(dimtags))
+    _restore_physical_groups(snap, M, affected_set, moved)
 
 
 # ---------------------------------------------------------------------
@@ -529,21 +535,23 @@ def _snapshot_physical_groups(
 def _restore_physical_groups(
     snap: list[dict],
     M: _Mat4,
-    affected_set: set[tuple[int, int]] | None = None,
+    affected_set: set[tuple[int, int]] | None,
+    moved: Sequence[tuple[int, int]],
 ) -> None:
     """Recreate snapshot PGs by matching transformed COMs.
 
     For each snapshotted entity COM, applies ``M`` only to entities
-    that were ``affected``, then finds the live entity at that dim
-    whose current COM is closest.  Entities that were not affected
-    keep their tag and original COM as-is.
+    that were ``affected``, then finds the entity of *moved* (the live
+    entities after the transform) at that dim whose COM is closest.
+    Entities that were not affected keep their tag and original COM
+    as-is.
     """
     if not snap:
         return
 
     # Cache live (tag, com) per dim so we don't re-walk for every PG.
     live_by_dim: dict[int, list[tuple[int, tuple[float, float, float]]]] = {}
-    for d, t in gmsh.model.getEntities():
+    for d, t in moved:
         try:
             cx, cy, cz = gmsh.model.occ.getCenterOfMass(int(d), int(t))
         except Exception:

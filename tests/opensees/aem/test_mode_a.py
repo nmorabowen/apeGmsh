@@ -9,6 +9,7 @@ import math
 import re
 import types
 import warnings
+from dataclasses import replace
 from pathlib import Path
 
 import h5py
@@ -23,7 +24,9 @@ from apeGmsh.opensees._internal.aem_file import AEMFile
 from apeGmsh.opensees._internal.aem_gate import AEMUnweldedWarning
 from apeGmsh.opensees._internal.build.errors import BridgeError
 from apeGmsh.opensees._internal.replay_types import ReplaySlotTypeWarning
-from apeGmsh.opensees.aem import ALL_AEM, Blocks, Concrete, Elastic, Steel
+from apeGmsh.opensees.aem import (
+    ALL_AEM, AEMShearStrengthWarning, Blocks, Concrete, Elastic, Steel,
+)
 from apeGmsh.opensees.emitter import live
 
 from ._walls import (
@@ -43,24 +46,24 @@ def _rows(deck: list[str], verb: str) -> list[list[str]]:
 # -- the deck -----------------------------------------------------------------
 
 def test_two_blocks_write_the_documented_element_line(tmp_path: Path) -> None:
-    # Two 0.5 x 0.5 blocks, one on the other. Mesh nodes 1..6, so blocks 7 and 8.
-    ops, _ = wall(wall_mesh(1, 2, 0.5, 1.0))
+    # Two 0.25 x 0.25 blocks, one on the other. Mesh nodes 1..6, so blocks 7 and 8.
+    ops, _ = wall(wall_mesh(1, 2, 0.25, 0.5))
     deck = _deck(ops, tmp_path)
-    assert _rows(deck, "node") == [["node", "7", "0.25", "0.25"], ["node", "8", "0.25", "0.75"]]
+    assert _rows(deck, "node") == [["node", "7", "0.125", "0.125"], ["node", "8", "0.125", "0.375"]]
     (element,) = _rows(deck, "element")
     assert element[1] == "LadrunoAEMInterface2D"
     assert element[3:5] == ["7", "8"]
     p0, p1 = np.array(element[5:9], float).reshape(2, 2)
-    assert sorted([p0[0], p1[0]]) == [0.0, 0.5] and p0[1] == p1[1] == 0.5
+    assert sorted([p0[0], p1[0]]) == [0.0, 0.25] and p0[1] == p1[1] == 0.25
     # The element takes (dy, -dx) of its face as the normal from i to j.
     assert -(p1 - p0)[0] > 0
     assert element[9:11] == ["0.2", "10"]
     assert " ".join(element[11:]) == (
         "-E 30000000000.0 -G 12500000000.0 -concrete 2500000.0 30000000.0 0.002 0.006 "
         "3000000.0 0.7 0.25 0.1 0.002 -gf 100.0 -wSep 0.002 -minStiff 0.0001")
-    mass = RHO * T * 0.25
+    mass = RHO * T * 0.0625
     for row in _rows(deck, "mass"):
-        assert np.allclose(np.array(row[2:], float), [mass, mass, mass * 0.5 / 12.0], rtol=1e-12)
+        assert np.allclose(np.array(row[2:], float), [mass, mass, mass * 0.125 / 12.0], rtol=1e-12)
     assert len(_rows(deck, "mass")) == 2
     assert _rows(deck, "fix") == [["fix", "7", "1", "1", "1"]]
 
@@ -69,6 +72,56 @@ def test_an_elastic_face_has_no_concrete_options(tmp_path: Path) -> None:
     ops, _ = wall(wall_mesh(1, 2, 0.5, 1.0), material=ELASTIC)
     assert _rows(_deck(ops, tmp_path), "element")[0][11:] == [
         "-E", "30000000000.0", "-G", "12500000000.0"]
+
+
+@pytest.mark.parametrize("route", ["tcl", "py"])
+def test_principal_and_gf2_reach_the_deck_and_the_model_file(tmp_path: Path, route: str) -> None:
+    """Three columns of blocks of different sizes. The faces between two blocks
+    of the web take the options, and the others keep the line they had."""
+    x, y = np.array([0.0, 0.2, 0.3, 0.45]), np.array([0.0, 0.1, 0.35])
+    at = np.arange(1, 13).reshape(4, 3)
+    fem = FEMData.from_arrays(
+        [(a, b) for a in x for b in y],
+        {"quad4": [(at[a, b], at[a + 1, b], at[a + 1, b + 1], at[a, b + 1])
+                   for a in range(3) for b in range(2)]},
+        groups={"Web": [1, 2, 3, 4], "Edge": [5, 6]})
+
+    def write(web: Concrete, folder: Path) -> tuple[list[list[str]], h5py.File]:
+        ops = apeSees(fem, units="N_m_s", _artifacts=False)
+        ops.model(ndm=2, ndf=3)
+        ops.aem.blocks([AEMRegion("Web", "web", RHO, T), AEMRegion("Edge", "edge", RHO, T)],
+                       materials={"web": web, "edge": CONCRETE},
+                       joints={("web", "edge"): "edge"})
+        folder.mkdir()
+        getattr(ops, route)(str(folder / f"case.{route}"))
+        text = (folder / f"case.{route}").read_text(encoding="utf-8")
+        return ([re.findall(r"[^\s,'()]+", line) for line in text.splitlines()
+                 if "LadrunoAEMInterface2D" in line], h5py.File(folder / "case.aem.h5"))
+
+    # Without them the file has no new data either.
+    before, plain = write(CONCRETE, tmp_path / "without")
+    with plain:
+        assert "GF_II" not in plain["INTERFACES"] and set(plain["INTERFACES/FLAGS"][:]) == {6}
+    after, model = write(replace(CONCRETE, principal=True, GfII=250.0), tmp_path / "with")
+    with model:
+        flags, energy = model["INTERFACES/FLAGS"][:], model["INTERFACES/GF_II"][:]
+        ids, middle = model["BLOCKS/ID"][:].tolist(), model["BLOCKS/CENTROID"][:]
+        assert model["INTERFACES/ID"][:].tolist() == [int(r[2]) for r in after]
+    size = [np.diff(edge)[np.searchsorted(edge, m) - 1] for edge, m in zip((x, y), middle.T)]
+    volume = dict(zip(ids, size[0] * size[1] * T))
+    assert len(set(np.round(list(volume.values()), 9))) == 6
+    web = 0
+    for old, new, flag, gf2 in zip(before, after, flags, energy):
+        assert new[:len(old)] == old
+        i, j = int(new[3]), int(new[4])
+        if max(middle[ids.index(i), 0], middle[ids.index(j), 0]) > 0.3:
+            assert (len(new), flag, gf2) == (len(old), 6, 0.0)
+            continue
+        web += 1
+        assert new[len(old):-2] == ["-gfII", "250.0", "-principal"]
+        assert [float(v) for v in new[-2:]] == pytest.approx([volume[i], volume[j]], rel=1e-12)
+        assert (flag, gf2) == (6 + 8 + 16, 250.0)
+    assert (web, len(after)) == (4, 7)
 
 
 def test_a_bar_is_written_on_each_face_it_crosses(tmp_path: Path) -> None:
@@ -168,7 +221,7 @@ def test_a_partly_bonded_face_is_loaded_where_it_is_free(
     spans: tuple[tuple[float, float], ...], free: tuple[tuple[float, float], ...],
     turn: float, origin: tuple[float, float],
 ) -> None:
-    _, blocks = wall(seam_mesh(*spans, turn=turn, origin=origin))
+    _, blocks = wall(seam_mesh(*spans, turn=turn, origin=origin), material=ELASTIC)
     c, s = math.cos(turn), math.sin(turn)
     # The traction pushes against the face, and turns with it.
     ((tag, force),) = blocks.face_loads("Seam", (1.0e5 * s, -1.0e5 * c))
@@ -182,7 +235,7 @@ def test_a_partly_bonded_face_is_loaded_where_it_is_free(
 @pytest.mark.parametrize("spans", [((0.0, 1.0),), ((0.0, 0.5), (0.5, 1.0))])
 def test_a_bonded_seam_is_not_a_free_face(spans: tuple[tuple[float, float], ...]) -> None:
     fem = seam_mesh(*spans)
-    _, blocks = wall(fem)
+    _, blocks = wall(fem, material=ELASTIC)
     with pytest.raises(ValueError, match="no block has a free face on 'Seam'"):
         blocks.face_loads("Seam", (0.0, -1.0e5))
     with pytest.raises(ValueError, match="no block has a free face on 'Seam'"):
@@ -475,8 +528,83 @@ def test_a_refused_call_leaves_nothing_behind() -> None:
     assert not ops._primitives
 
 
+# -- cracking that snaps back -----------------------------------------------------
+
+def _onset(s: float, t: float, G: float, Gf: float, GfII: float, ft: float = 2.5e6) -> float:
+    """The limit where a face cracks under the tension ``s`` and the shear ``t``."""
+    return 2.0 * (Gf * s**2 + GfII * t**2) / (
+        ft * math.hypot(s, t) * (s**2 / E + t**2 / G))
+
+
+@pytest.mark.parametrize("grid", [False, True])
+@pytest.mark.parametrize("GfII", [None, 150.0, 1000.0])
+@pytest.mark.parametrize("tau0, mu, principal", [
+    (3.0e6, 0.7, False), (1.0e6, 0.7, False), (6.0e6, 0.7, False),
+    (3.0e6, 0.7, True), (1.75e6, 0.7, True), (6.0e6, 0.7, True), (6.0e6, 0.0, True)])
+def test_the_longest_spring_is_the_least_over_the_crack_line(
+    tau0: float, mu: float, principal: bool, GfII: float | None, grid: bool,
+) -> None:
+    ft = 2.5e6
+    m = replace(CONCRETE, tau0=tau0, mu=mu, principal=principal, GfII=GfII)
+    use = (2.0 * G if grid else G, 100.0, 100.0 if GfII is None else GfII)
+    share = np.linspace(0.0, 1.0, 501)
+    line = ([(ft * a, tau0 - mu * ft * a) for a in share]
+            + [(ft, (tau0 - mu * ft) * a) for a in share]) if principal else [
+                (ft * a, tau0 * (1.0 - a)) for a in share]
+    assert m.longest_spring(grid=grid) == pytest.approx(min(_onset(*p, *use) for p in line), rel=1e-5)
+    # Never more than pure tension or pure shear allow.
+    ends = 2.0 * E * 100.0 / ft**2, 2.0 * use[0] * use[2] / (ft * tau0)
+    assert m.longest_spring(grid=grid) <= min(ends) * (1.0 + 1e-12)
+
+
+def test_without_shear_the_longest_spring_is_that_of_tension() -> None:
+    for change in ({"G": 0.0}, {"tau0": 0.0}):
+        assert replace(CONCRETE, **change).longest_spring(grid=True) == 2.0 * E * 100.0 / 2.5e6**2
+
+
+def test_snap_back_is_judged_face_by_face() -> None:
+    """At 0.35 m the faces of a grid pass, and those of a single row do not."""
+    assert CONCRETE.longest_spring(grid=False) == pytest.approx(1.0 / 3.0)
+    assert CONCRETE.longest_spring(grid=True) == pytest.approx(2.0 / 3.0)
+    wall(wall_mesh(2, 2, 0.7, 0.7))
+    with pytest.raises(ValueError, match=r"AEM.SNAP_BACK: 'concrete' has springs 0\.35 long.*"
+                                         r"0\.333 .*raise GfII, or lower tau0"):
+        wall(frame_mesh(0.35))
+    wall(frame_mesh(0.35), material=replace(CONCRETE, GfII=120.0))
+    with pytest.raises(ValueError, match=r"from 0\.96 \(2 E Gf / ft\^2\).*raise Gf$"):
+        wall(wall_mesh(2, 2, 2.0, 2.0), material=replace(CONCRETE, GfII=1000.0))
+
+
+# -- the concrete ---------------------------------------------------------------
+
+def test_a_high_tau0_warns_once_per_material() -> None:
+    high = replace(CONCRETE, tau0=6.0e6)
+    with pytest.warns(AEMShearStrengthWarning, match=r"'concrete' has tau0 = 2\.4 ft.*tau0 near "
+                                                     r"ft, or principal=True") as caught:
+        wall(wall_mesh(3, 3, 0.3, 0.3), material=high)
+    assert len(caught) == 1 and caught[0].filename.endswith("_walls.py")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", AEMShearStrengthWarning)
+        for quiet in (CONCRETE, ELASTIC, replace(high, principal=True),
+                      replace(CONCRETE, tau0=1.5 * CONCRETE.ft)):
+            wall(wall_mesh(3, 3, 0.3, 0.3), material=quiet)
+
+
+@pytest.mark.parametrize("change, match", [
+    ({"tau0": 0.0}, "needs G > 0 and tau0 > 0"), ({"G": 0.0}, "needs G > 0 and tau0 > 0"),
+    ({"tau0": 1.74e6}, r"tau0 >= mu \* ft = 1\.75e\+06, got 1\.74e\+06: raise tau0 or lower mu"),
+])
+def test_principal_refuses_what_the_fork_refuses(change: dict[str, float], match: str) -> None:
+    replace(CONCRETE, **change)
+    with pytest.raises(ValueError, match=match):
+        replace(CONCRETE, principal=True, **change)
+    # 0.55 * 3.0e6 rounds up past 1.65e6, and the fork forgives that.
+    replace(CONCRETE, principal=True, mu=0.55, ft=3.0e6, tau0=1.65e6)
+
+
 @pytest.mark.parametrize("bad", [{"ft": 0.0}, {"Gf": -1.0}, {"E": float("nan")}, {"mu": -0.1},
-                                 {"eps_cu": 0.001}, {"E": 1.4e10}, {"w_sep": "2"}])
+                                 {"eps_cu": 0.001}, {"E": 1.4e10}, {"w_sep": "2"},
+                                 {"GfII": 0.0}, {"GfII": float("inf")}, {"principal": 1}])
 def test_concrete_refuses_bad_values(bad: dict[str, object]) -> None:
     good = {"E": E, "G": G, "ft": 2.5e6, "fc": 30e6, "Gf": 100.0, "w_sep": 2e-3, "tau0": 3e6,
             "mu": 0.7}

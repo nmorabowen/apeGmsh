@@ -7,6 +7,7 @@ import gmsh
 
 from ._helpers import Tag, DimTag, resolve_to_dimtags
 from .Labels import pg_preserved_identity
+from ._parts_fragmentation import parts_told
 from apeGmsh._types import EntityRefs
 
 if TYPE_CHECKING:
@@ -23,8 +24,8 @@ class _Transforms:
         """Resolve any flexible-ref form to ``[(dim, tag), ...]``.
 
         Accepts int / str (label or PG name) / ``(dim, tag)`` / list of
-        any mix; bare ints fall back to *dim* when the live model has
-        no entry for that tag.
+        any mix; bare ints are of dimension *dim* if the model has such
+        a shape (see :func:`resolve_dim`).
         """
         # Phase 3B.2d / ADR 0038 — every public transform method
         # routes through ``_resolve_dt`` to translate its tag
@@ -55,7 +56,11 @@ class _Transforms:
         Translate entities by (dx, dy, dz).
 
         ``tags`` accepts int / label / PG name / ``(dim, tag)`` / list
-        of any mix.  *dim* is the fallback for bare ints.
+        of any mix.  *dim* is the dimension of plain tag numbers:
+        ``translate(1, ..., dim=2)`` moves surface 1, also when there is a
+        solid 1.  A number that no shape of dimension *dim* has is looked
+        for from solids down to points.  To move the face of a solid takes
+        it out of the solid, which keeps its own.
 
         Example
         -------
@@ -65,9 +70,12 @@ class _Transforms:
             g.model.transforms.translate("col.body", 0, 0, 5)
         """
         with pg_preserved_identity():
-            gmsh.model.occ.translate(self._resolve_dt(tags, dim), dx, dy, dz)
-            if sync:
-                gmsh.model.occ.synchronize()
+            dts = self._resolve_dt(tags, dim)
+            with parts_told(self._model._parent, dts,
+                            "g.model.transforms.translate()", "move"):
+                gmsh.model.occ.translate(dts, dx, dy, dz)
+                if sync:
+                    gmsh.model.occ.synchronize()
         self._model._log(f"translate by ({dx}, {dy}, {dz})")
         return self
 
@@ -85,21 +93,25 @@ class _Transforms:
         Rotate entities around an axis through (cx, cy, cz) with direction
         (ax, ay, az) by ``angle`` radians.
 
-        ``tags`` accepts any flexible-ref form (see :meth:`translate`).
+        ``tags`` accepts any flexible-ref form, and *dim* is the dimension
+        of plain tag numbers (see :meth:`translate`).
 
         Example
         -------
         ``g.model.transforms.rotate(box, math.pi / 4, az=1)``
         """
         with pg_preserved_identity():
-            gmsh.model.occ.rotate(
-                self._resolve_dt(tags, dim),
-                cx, cy, cz,
-                ax, ay, az,
-                angle,
-            )
-            if sync:
-                gmsh.model.occ.synchronize()
+            dts = self._resolve_dt(tags, dim)
+            with parts_told(self._model._parent, dts,
+                            "g.model.transforms.rotate()", "move"):
+                gmsh.model.occ.rotate(
+                    dts,
+                    cx, cy, cz,
+                    ax, ay, az,
+                    angle,
+                )
+                if sync:
+                    gmsh.model.occ.synchronize()
         self._model._log(
             f"rotate {math.degrees(angle):.2f}\u00b0 about axis=({ax},{ay},{az}) "
             f"through ({cx},{cy},{cz})"
@@ -118,20 +130,24 @@ class _Transforms:
         """
         Scale (dilate) entities by (sx, sy, sz) from centre (cx, cy, cz).
 
-        ``tags`` accepts any flexible-ref form (see :meth:`translate`).
+        ``tags`` accepts any flexible-ref form, and *dim* is the dimension
+        of plain tag numbers (see :meth:`translate`).
 
         Example
         -------
         ``g.model.transforms.scale(box, 2, 2, 2)``   # uniform double
         """
         with pg_preserved_identity():
-            gmsh.model.occ.dilate(
-                self._resolve_dt(tags, dim),
-                cx, cy, cz,
-                sx, sy, sz,
-            )
-            if sync:
-                gmsh.model.occ.synchronize()
+            dts = self._resolve_dt(tags, dim)
+            with parts_told(self._model._parent, dts,
+                            "g.model.transforms.scale()", "move"):
+                gmsh.model.occ.dilate(
+                    dts,
+                    cx, cy, cz,
+                    sx, sy, sz,
+                )
+                if sync:
+                    gmsh.model.occ.synchronize()
         self._model._log(f"scale ({sx},{sy},{sz}) about ({cx},{cy},{cz})")
         return self
 
@@ -146,16 +162,20 @@ class _Transforms:
         """
         Mirror entities through the plane ax + by + cz + d = 0.
 
-        ``tags`` accepts any flexible-ref form (see :meth:`translate`).
+        ``tags`` accepts any flexible-ref form, and *dim* is the dimension
+        of plain tag numbers (see :meth:`translate`).
 
         Example
         -------
         ``g.model.transforms.mirror(box, 1, 0, 0, 0)``   # reflect through YZ plane
         """
         with pg_preserved_identity():
-            gmsh.model.occ.mirror(self._resolve_dt(tags, dim), a, b, c, d)
-            if sync:
-                gmsh.model.occ.synchronize()
+            dts = self._resolve_dt(tags, dim)
+            with parts_told(self._model._parent, dts,
+                            "g.model.transforms.mirror()", "move"):
+                gmsh.model.occ.mirror(dts, a, b, c, d)
+                if sync:
+                    gmsh.model.occ.synchronize()
         self._model._log(f"mirror through plane {a}x + {b}y + {c}z + {d} = 0")
         return self
 
@@ -169,7 +189,8 @@ class _Transforms:
         """
         Duplicate entities.  Returns the tags of the new copies.
 
-        ``tags`` accepts any flexible-ref form (see :meth:`translate`).
+        ``tags`` accepts any flexible-ref form, and *dim* is the dimension
+        of plain tag numbers (see :meth:`translate`).
 
         Example
         -------
@@ -208,7 +229,8 @@ class _Transforms:
         ----------
         tags : entities to extrude.
         dx, dy, dz : extrusion vector.
-        dim : default dimension for bare integer tags (default 2).
+        dim : the dimension of plain tag numbers (default 2, a surface;
+            see :meth:`translate`).
         num_elements : structured layer counts, e.g. ``[10]`` for
             10 layers.  Empty list (default) = unstructured.
         heights : relative heights per layer, e.g. ``[0.3, 0.7]``.
@@ -273,7 +295,8 @@ class _Transforms:
         angle : sweep angle in radians (2\u03c0 for full revolution).
         x, y, z : point on the rotation axis.
         ax, ay, az : direction vector of the rotation axis.
-        dim : default dimension for bare integer tags (default 2).
+        dim : the dimension of plain tag numbers (default 2, a surface;
+            see :meth:`translate`).
         num_elements, heights, recombine : same as :meth:`extrude`.
         sync : synchronise OCC kernel (default True).
 
@@ -342,8 +365,8 @@ class _Transforms:
         path : tag of an OCC wire to sweep along (use
             :meth:`~Model.add_wire` to build it).  A curve_loop can be
             used for closed paths.
-        dim : default dimension for bare integer tags in *profiles*
-            (default 2).
+        dim : the dimension of plain tag numbers in *profiles*
+            (default 2, a surface; see :meth:`translate`).
         trihedron : how the profile frame is transported along the
             path.  One of ``"DiscreteTrihedron"`` (default),
             ``"CorrectedFrenet"``, ``"Fixed"``, ``"Frenet"``,

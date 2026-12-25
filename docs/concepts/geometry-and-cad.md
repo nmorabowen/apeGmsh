@@ -22,6 +22,21 @@ label is how the rest of the script refers to the entity. A box authored with
 physical group, target it in loads and constraints, and the name survives every
 edit that would have renumbered the tag.
 
+If you do use tags, remember that a tag is unique only within its dimension:
+line 1, surface 1 and volume 1 are three different shapes. A plain number means
+the shape of dimension `dim=`, and `(dim, tag)` says the same without `dim=`:
+
+```python
+g.model.queries.boundary(1, dim=2)      # the curves of surface 1
+g.model.queries.boundary((2, 1))        # the same
+g.model.queries.boundary(1)             # the faces of volume 1: dim=3 is the default
+```
+
+`extrude`, `revolve` and `sweep` take surfaces by default, and
+`g.mesh.sizing.set_size` takes points. If no shape of that dimension has the
+number, apeGmsh looks for it from volumes down to points, so
+`g.model.boolean.fragment([1], [2])` works on two plates as well.
+
 The primitives cover points, lines, arcs, splines, rectangles, boxes, and the
 rest of the usual vocabulary. What they don't cover is *shape complexity* —
 tapered members, curved centerlines, revolved rings. That's what transforms
@@ -104,7 +119,16 @@ same as everywhere else — bake a name in before you move on.
 An opening is an ordinary OCC volume (or a dim-2 face) used as the *tool* of
 `g.model.boolean.cut` — A minus B. That is a different operation from
 `g.model.geometry.cut_by_surface` / `cut_by_plane`, which *split* a body and
-keep both pieces. There is no Void solid type: mark a tool with `as_void=True`
+keep both pieces. `g.model.geometry.slice` does it in one call; its plane covers
+the whole model, wherever it stands, and it warns if the plane meets none of its
+targets. A split changes only the bodies you give it; every other
+solid, plate and line of the model stays as it is. A line or a plate that lies
+in the body, such as a bar in a beam after `fragment_all()`, is split with it and
+keeps its names. A plate that shares a face or
+an edge with the body is not split with it, and the two meshes no longer match
+there: call `g.parts.fragment_all()` after the last split.
+
+There is no Void solid type: mark a tool with `as_void=True`
 (or author it with `add_void_sweep` / `add_void_loft`) and subtract it before
 you mesh. Leftover void tools fail loud at `generate()`.
 
@@ -201,8 +225,9 @@ from the loaded geometry's bounding-box diagonal. A float pins an absolute
 tolerance instead, and `g.model.io.heal_shapes(...)` exposes the full knob set
 (sew faces, fix small edges, promote shells to solids) when the one-shot form
 isn't enough. `dedupe=True` merges coincident entities that STEP assemblies
-often repeat across bodies. The step-by-step version of this workflow is the
-[Import & heal a STEP file](../how-to/import-step.md) recipe.
+often repeat across bodies; it is `g.model.queries.remove_duplicates()` after
+the import, so it acts on the whole model. The step-by-step version of this
+workflow is the [Import & heal a STEP file](../how-to/import-step.md) recipe.
 
 Aggressive healing has a failure mode: a tolerance larger than the smallest
 genuine feature will merge features you wanted to keep. Verify visually after

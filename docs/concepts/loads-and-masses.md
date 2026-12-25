@@ -2,7 +2,7 @@
 
 This page explains how the loads, prescribed displacements, and masses you
 declare against *names* become the per-node numbers a solver actually
-consumes — the declare-then-resolve pipeline, why everything resolves to
+consumes — the declare-then-resolve pipeline, why loads resolve by default to
 nodal records, the split between geometry-side *cases* and bridge-side
 *patterns*, and where mass differs from weight.
 
@@ -25,7 +25,15 @@ against whatever mesh exists now — which is also why load targets are
 names (labels, physical groups, part labels, mesh selections), never raw
 Gmsh tags. Point loads read a mesh selection; line, surface and body loads do
 not, whether it is a node set or an element set, and refuse it by name. Give
-those a physical group, a label or a part. A typo in a target name doesn't wait until resolution to bite:
+those a physical group, a label or a part.
+
+A target means the same after `g.mesh.partitioning.partition()` as before it:
+the load goes to the nodes and elements of the target, and lines and points
+embedded in a face belong to that face. Only the direction of a normal load can
+change, in [two cases](../api/loads.md#target-identification). A target that
+has no mesh to take the load raises an error; it does not give a zero load.
+
+A typo in a target name doesn't wait until resolution to bite:
 targets are validated when `g.mesh.generation.generate(...)` runs, before
 any expensive mesh work.
 
@@ -63,9 +71,9 @@ area `A` puts `p·A/3` on each corner. It is exact for uniform loads on
 linear elements and, crucially, it is *checkable*: sum the resolved forces
 and you should recover `p·A` or `ρ·g·V` by hand. The alternative,
 `reduction="consistent"`, integrates the load against the element shape
-functions instead. For linear elements the two coincide; consistent earns
-its keep on quadratic elements, where mid-side nodes need the correct
-weighting. Rule of thumb: tributary unless your elements are higher-order
+functions instead. For undistorted linear elements the two coincide;
+consistent earns its keep on quadratic elements, where mid-side nodes need
+the correct weighting. Rule of thumb: tributary unless your elements are higher-order
 and the answer depends on it.
 
 Which shape functions, though? That question has two answers, and picking
@@ -75,7 +83,8 @@ target element's DOFs are nodal values (`TenNodeTetrahedron`,
 `SixNodeTri`). The Ladruno fork's Bézier elements (`BezierTet10`,
 `BezierTri6`) read the same connectivity as Bernstein **control values**,
 and the Lagrange vector applied to control values is a strongly
-oscillatory traction: the resultant stays exact, but locally it spikes
+oscillatory traction: on straight-sided elements the resultant stays exact,
+but locally it spikes
 hard enough to drive near-surface Gauss points of a pressure-sensitive
 material into apex or tension. Pass `basis="bernstein"` on the field-load
 verbs when you are loading a Bézier region, and a uniform pressure lands
@@ -88,21 +97,31 @@ g.loads.surface.pressure(
 )
 ```
 
-You do not need the knob for gravity or `g.loads.volume` — their equal
-split already *is* the Bernstein-consistent vector for a constant body
-force. And if you forget it, the bridge warns at `build()`
-(`WarnLoadBasisMismatch`) when an imported case's loads land on an
-element family whose basis disagrees. See ADR 0091.
+Gravity and `g.loads.volume` follow the same rule. The default tributary
+split gives every node of an element the same share, mid-side nodes
+included. `reduction="consistent"` integrates the body force against the
+Lagrange functions on the element's own geometry: a straight `tet10` takes
+−1/20 of its weight at each corner and +1/5 at each mid-edge node, and
+`hex20` and `quad8` corners are negative too. A Bézier region either keeps
+the tributary split, which already *is* its consistent vector on straight
+elements, or passes `basis="bernstein"`, which gives the same numbers. If
+you forget the basis, the bridge warns at `build()`
+(`WarnLoadBasisMismatch`) when an imported case's loads land on an element
+family whose basis disagrees. See ADR 0091.
 
-There are, deliberately, no element loads. You will not find an `eleLoad`
-anywhere in this pipeline — every `g.loads` verb resolves to nodal force
-records, and the OpenSees bridge consumes nothing else (ADR 0051). Nodal
-records are the portable currency: every solver understands "apply this
-force to this node", they survive the `model.h5` round-trip, and they
-compose across modules. The honest cost is that nodal lumping of a beam's
-span load drops the fixed-end moments the native `beamUniform` would
-carry — a known, logged trade, not an oversight. If that moment
-distribution matters to your answer, refine the beam into more elements.
+Nodal records are the default: every solver understands "apply this force
+to this node". The cost is that nodal lumping of a beam's span load drops
+the fixed-end moments that OpenSees' own `beamUniform` carries. If that
+moment distribution matters to your answer, refine the beam into more
+elements, or pass `target_form="element"`, which gives each beam element a
+`beamUniform` of its own.
+
+In that form a line load can also cover part of the line
+(`span=(0.25, 0.75)`) or vary along it (`magnitude=(q_start, q_end)`). Both
+are measured along the line, from its first point to its last one, so the
+load does not change with the mesh. When lines of the target touch, say what
+the load is measured along: `along="each"` line, or the `"chain"` that they
+form. See [the load API](../api/loads.md#part-of-a-line-and-ramps).
 
 ## Cases on the geometry, patterns on the bridge
 
@@ -114,8 +133,12 @@ with g.loads.case("dead"):
     g.loads.line("beams", magnitude=-2e3, direction="z")
 
 with g.loads.case("live"):
-    g.loads.surface.pressure("slabs", -3.0e3)
+    g.loads.surface.pressure("slabs", 3.0e3)
 ```
+
+A positive pressure pushes into the face. On solid slabs that is downwards on
+the top face. On shell slabs the sign follows the normal of the elements: with
+normals up, a positive pressure acts downwards.
 
 A case is a grouping label and nothing more. It has no time series, no
 analysis stage, no temporal meaning — those are properties of an OpenSees
@@ -155,10 +178,10 @@ Self-weight is common enough to get its own verb. Instead of computing
 g.loads.gravity("concrete_columns", density=2400)   # g defaults to (0, 0, -9.81)
 ```
 
-Two things about it are easy to trip on. First, gravity targets must be
-**volumes** — aimed at a surface or curve it resolves to zero records,
-because self-weight of a shell belongs on the shell section's thickness
-and density, not on a load. Second, both `g` and `density` are
+Two things about it are easy to trip on. First, gravity targets are
+**volumes**, or the surfaces of a plane model, where the load is per unit
+area. Aimed at a curve it raises an error. For a shell, include the thickness
+in `density`. Second, both `g` and `density` are
 unit-sensitive: a kg-mm-s model wants `g=(0, 0, -9810)`, and a density in
 g/cm³ instead of kg/m³ is a silent factor-of-a-thousand error. The cheap
 insurance against both is the same sanity check tributary reduction makes
@@ -214,6 +237,11 @@ g.masses.surface("Slab", areal_density=200)    # non-structural finishes, per m^
 g.masses.line("Cladding", linear_density=120.0)
 g.masses.point("tip_node", mass=500.0, rotational=(10.0, 10.0, 50.0))
 ```
+
+Mesh selections follow the same rule as for loads. `g.masses.point` reads one,
+and puts its whole mass at every node. The line, surface and volume verbs do
+not, whether it is a node set or an element set, and refuse it by name: give
+those a physical group, a label or a part.
 
 Resolution mirrors the loads pipeline with mass in place of force. The
 default reduction is `"lumped"` — each element's mass splits equally

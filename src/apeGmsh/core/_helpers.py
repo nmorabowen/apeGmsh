@@ -28,17 +28,59 @@ from apeGmsh._types import DimTag, Tag, TagsLike, EntityRef, EntityRefs  # noqa:
 _INT = (int, np.integer)
 
 
-def resolve_dim(tag: int, default_dim: int) -> int:
-    """Look up *tag*'s dimension by querying the live Gmsh model.
+class _TagDims:
+    """Which dimension a plain tag number means, for one call.
 
-    Searches dimensions 3 → 0 and returns the first match.
-    If the tag is not found at any dimension, returns *default_dim*.
+    Reads each dimension of the model once, however many tags are asked.
     """
-    for d in (3, 2, 1, 0):
-        for _, t in gmsh.model.getEntities(d):
-            if t == tag:
-                return d
-    return default_dim
+
+    def __init__(self) -> None:
+        self._model: dict[int, set[int]] = {}
+        self._occ: dict[int, set[int]] = {}
+        self._named = False
+
+    def after_names(self) -> None:
+        """Read the model again after the first names of the call.
+
+        They synchronise it if labels are held
+        (:meth:`Labels._bind_held`), and then no label is held any more.
+        """
+        if not self._named:
+            self._model.clear()
+            self._occ.clear()
+            self._named = True
+
+    def _in_model(self, dim: int, tag: int) -> bool:
+        if dim not in self._model:
+            self._model[dim] = {t for _, t in gmsh.model.getEntities(dim)}
+        return tag in self._model[dim]
+
+    def _unsynced(self, dim: int, tag: int) -> bool:
+        """Whether OCC has a shape made with ``sync=False``."""
+        if dim not in self._occ:
+            self._occ[dim] = {t for _, t in gmsh.model.occ.getEntities(dim)}
+        return tag in self._occ[dim]
+
+    def of(self, tag: int, dim: int) -> int:
+        """See :func:`resolve_dim`."""
+        below = dim in (0, 1, 2)    # 3 is where the search starts
+        if below and self._in_model(dim, tag):
+            return dim
+        for d in (3, 2, 1, 0):
+            if self._in_model(d, tag):
+                return dim if below and self._unsynced(dim, tag) else d
+        return dim
+
+
+def resolve_dim(tag: int, default_dim: int) -> int:
+    """The dimension of the shape that the plain number *tag* means.
+
+    Tags are unique only within a dimension: line 1, face 1 and solid 1
+    are three shapes.  So this is *default_dim* if a shape of that
+    dimension has the tag.  If none has, it is the highest dimension at
+    which the tag exists, and *default_dim* if it exists nowhere.
+    """
+    return _TagDims().of(tag, default_dim)
 
 
 def as_dimtags(
@@ -53,14 +95,11 @@ def as_dimtags(
     - ``(2, 5)``           -> ``[(2, 5)]``
     - ``[(2, 5), (2, 6)]`` -> ``[(2, 5), (2, 6)]``
 
-    Bare int tags are resolved to their dimension by querying the
-    live Gmsh model.  If not found, *default_dim* is used.
+    A bare int tag is the shape of dimension *default_dim* that has it;
+    if there is none, see :func:`resolve_dim`.
     """
-    def _dim(t: int) -> int:
-        return resolve_dim(t, default_dim)
-
     if isinstance(tags, _INT):
-        return [(_dim(tags), tags)]
+        return [(resolve_dim(tags, default_dim), tags)]
 
     # Single (dim, tag) tuple
     if (
@@ -70,10 +109,11 @@ def as_dimtags(
     ):
         return [tags]
 
+    dims = _TagDims()
     out: list[DimTag] = []
     for item in tags:
         if isinstance(item, _INT):
-            out.append((_dim(item), item))
+            out.append((dims.of(item, default_dim), item))
         elif isinstance(item, (tuple, list)) and len(item) == 2:
             out.append((int(item[0]), int(item[1])))
         else:
@@ -180,6 +220,7 @@ def resolve_to_dimtags(
     *,
     default_dim: int,
     session: "_SessionBase",
+    _dims: _TagDims | None = None,
 ) -> list[DimTag]:
     """Resolve a flexible entity reference to a flat list of ``(dim, tag)``.
 
@@ -191,13 +232,15 @@ def resolve_to_dimtags(
 
     Accepted inputs (same shape as :func:`resolve_to_tags`)
     -------------------------------------------------------
-    * ``int`` — raw tag; dim resolved from the live model, falling back
-      to *default_dim* if not found.
+    * ``int`` — raw tag of dimension *default_dim*, or of another
+      dimension if there is none (:func:`resolve_dim`).
     * ``str`` — label name first, then user physical-group name (same
       order as :func:`resolve_to_tags`).
     * ``(dim, tag)`` — passthrough.
     * ``list`` — mixed refs resolved independently and concatenated.
     * ``None`` — all entities at *default_dim*.
+
+    *_dims* is for the items of a list: they share one read of the model.
 
     Raises
     ------
@@ -210,21 +253,21 @@ def resolve_to_dimtags(
         return [(default_dim, int(t))
                 for _, t in gmsh.model.getEntities(default_dim)]
 
+    dims = _TagDims() if _dims is None else _dims
     if isinstance(ref, (list, tuple)) and not _is_dimtag_tuple(ref):
         out: list[DimTag] = []
         labels_comp = getattr(session, 'labels', None)
         # Many names: read every label's entities in one gmsh call.
-        bulk = (
-            labels_comp._bulk_entities()
-            if labels_comp is not None
-            and sum(isinstance(item, str) for item in ref) > 1
-            else nullcontext()
-        )
-        with bulk:
+        many = (labels_comp is not None
+                and sum(isinstance(item, str) for item in ref) > 1)
+        with labels_comp._bulk_entities() if many else nullcontext():
+            if many:
+                dims.after_names()
             for item in ref:
                 out.extend(
                     resolve_to_dimtags(
                         item, default_dim=default_dim, session=session,
+                        _dims=dims,
                     )
                 )
         return out
@@ -238,12 +281,14 @@ def resolve_to_dimtags(
         )
 
     if isinstance(ref, _INT):
-        return [(resolve_dim(int(ref), default_dim), int(ref))]
+        return [(dims.of(int(ref), default_dim), int(ref))]
 
     if isinstance(ref, str):
-        return _resolve_string_to_dimtags(
+        found = _resolve_string_to_dimtags(
             ref, default_dim=default_dim, session=session,
         )
+        dims.after_names()
+        return found
 
     raise TypeError(
         f"resolve_to_dimtags: unsupported ref type {type(ref).__name__!r}. "
@@ -358,7 +403,7 @@ def resolve_to_single_dimtag(
     ----------
     ref : int, str, (dim, tag), or list — same shapes as
         :func:`resolve_to_dimtags`.
-    default_dim : fallback dim for bare-int refs.
+    default_dim : the dim of bare-int refs (:func:`resolve_dim`).
     session : the active session (for label/PG lookup).
     what : human-readable noun for error messages, e.g. ``"surface"``,
         ``"cutting plane"``, ``"volume"``.

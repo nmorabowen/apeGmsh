@@ -150,7 +150,34 @@ one interface needs stitching, `g.parts.fragment_pair("beam_top", "col_1")`
 does the same thing between two named instances and leaves the rest alone.
 
 Fragmenting keeps the parts *distinct* — separate bodies that share nodes at
-their interfaces, each still addressable by its own label. Sometimes that's
+their interfaces, each still addressable by its own label. A label names the
+nodes of the part's own elements, so the nodes of an interface belong to both
+parts: a support or load on either one acts on them. Nodes of another part that
+only lie in the same bounding box are never included. The mesh has joined the
+parts, so do not tie them as well; a `tie` or `equal_dof` between two parts that
+share all the nodes of their joint raises.
+
+A part follows its shape through the operations of `g.model` and `g.parts`:
+booleans, `slice()`, `cut_by_plane()`, `cut_by_surface()`,
+`remove_duplicates()`, `make_conformal()` and moves with `g.model.transforms` or
+`g.parts.get(label).edit`. After a fuse, the label of each part in it names the
+whole fused body.
+
+After `g.model.queries.remove()` a part gives the nodes of what is left of it.
+If you remove a solid and its faces are still in the model, those are the faces:
+the label of an excavated block names the walls of the soil around it. If nothing
+is left, a constraint, support or nodal load on the part raises.
+
+In two cases, name what you need with a physical group or a label instead:
+
+- **`g.model.io.heal_shapes()` and direct calls of `gmsh.model.occ`** do not say
+  what they changed. The part then gives all nodes in the box it had, which can
+  include nodes of other parts, with a `PartShapeChangedWarning`.
+- **A part that is a face or an edge of a solid** does not follow it through an
+  operation that cuts or joins that face. A constraint, support or nodal load on
+  the part then raises.
+
+Sometimes separate bodies are
 wrong: two placed volumes are really one continuous body, and the boundary
 between them is an artifact of how you modeled it. Then you **fuse**:
 

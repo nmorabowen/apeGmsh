@@ -15,7 +15,7 @@ from apeGmsh._kernel.defs.loads import LineLoadDef
 from apeGmsh._kernel.payloads import ElementGroup
 from apeGmsh._kernel.record_sets import ComposeSet, ElementLoadSet
 from apeGmsh._kernel.records._loads import ElementLoadRecord
-from apeGmsh._kernel.resolvers._load_resolver import LoadResolver
+from apeGmsh._kernel.resolvers._load_resolver import LineElement, LoadResolver
 from apeGmsh.core.LoadsComposite import LoadsComposite
 from apeGmsh.mesh._element_types import make_type_info
 from apeGmsh.mesh._group_set import LabelSet, PhysicalGroupSet
@@ -158,7 +158,7 @@ class TestGeometryLineElementLoad:
         assert d.span == (0.0, 1.0)
         assert d.pattern == "DL"
         r = _resolver({1: (0.0, 0.0, 0.0), 2: (4.0, 0.0, 0.0)})
-        recs = r.resolve_line_element(d, [101])
+        recs = r.resolve_line_element(d, [LineElement(101)])
         assert len(recs) == 1
         assert recs[0] == ElementLoadRecord(
             element_id=101,
@@ -177,7 +177,7 @@ class TestGeometryLineElementLoad:
             target_form="element",
         )
         r = _resolver({1: (0.0, 0.0, 0.0), 2: (4.0, 0.0, 0.0)})
-        recs = r.resolve_line_element(d, [5])
+        recs = r.resolve_line_element(d, [LineElement(5)])
         assert len(recs) == 1
         assert recs[0].params == {
             "wx": 0.0,
@@ -201,7 +201,7 @@ class TestGeometryLineElementLoad:
             target_form="element",
         )
         r = _resolver({1: (0.0, 0.0, 0.0), 2: (5.0, 0.0, 0.0)})
-        recs1 = r.resolve_line_element(d1, [7])
+        recs1 = r.resolve_line_element(d1, [LineElement(7)])
         assert recs1[0].params == {
             "wx": 0.0,
             "wy": 0.0,
@@ -218,7 +218,7 @@ class TestGeometryLineElementLoad:
             q_xyz=((1.0, -2.0, -3.0), (4.0, -5.0, -6.0)),
             target_form="element",
         )
-        recs2 = r.resolve_line_element(d2, [8])
+        recs2 = r.resolve_line_element(d2, [LineElement(8)])
         assert recs2[0].params == {
             "wx": 1.0,
             "wy": -2.0,
@@ -235,13 +235,17 @@ class TestGeometryLineElementLoad:
         lc = LoadsComposite(g)
         d = lc.line(
             "beam",
-            magnitude=lambda x, y, z: 10.0 + 2.0 * x,
+            magnitude=lambda p: 10.0 + 2.0 * p[0],
             direction=(0.0, -1.0, 0.0),
             span=(0.25, 0.75),
             target_form="element",
         )
         r = _resolver({1: (0.0, 0.0, 0.0), 2: (4.0, 0.0, 0.0)})
-        recs = r.resolve_line_element_varying(d, [(11, (0.0, -14.0, 0.0))])
+        recs = r.resolve_line_element(
+            d,
+            [LineElement(11, ends=(np.zeros(3), np.array([4.0, 0.0, 0.0])))],
+            lambda magnitude, xyz: magnitude(xyz),
+        )
         assert recs[0].params == {
             "wx": 0.0,
             "wy": -14.0,

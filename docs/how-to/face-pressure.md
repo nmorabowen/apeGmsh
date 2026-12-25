@@ -19,8 +19,10 @@ g.begin()
 with g.loads.case("snow"):
     # Pressure: scalar, perpendicular to each face. Positive magnitude
     # pushes INTO the face, so it follows a sloped/curved surface without
-    # you resolving components by hand.
-    g.loads.surface.pressure("Roof", -3.0e3)
+    # you resolving components by hand. On a solid roof this acts downwards.
+    # On a shell the sign follows the element normals: with normals up, it
+    # acts downwards; with normals down, upwards.
+    g.loads.surface.pressure("Roof", 3.0e3)
 
 with g.loads.case("wind_X"):
     # Traction: a vector applied the same way on every face regardless of
@@ -48,6 +50,35 @@ ops.run()
   perpendicular to each face (right for wind/snow/water on a sloped or
   curved surface). Traction takes a vector and ignores face
   orientation. Sign: positive `magnitude` pushes *into* the face.
+- **Which side a pressure pushes from.** Where every face has a solid
+  behind it, on one side only, positive pressure pushes into that solid: an
+  outer face, a cavity wall, the lip of a crack. The direction is
+  not clear on a face between two solids, on a surface that is only partly
+  backed by a solid, or where neighbouring faces are pushed from opposite
+  sides, as on shells whose normals disagree. The load is then applied with
+  a direction that depends on the mesh, and a `PressureDirectionWarning`
+  asks you to check the resultant. On a flat surface,
+  `g.loads.surface.traction` with the vector you want removes the doubt.
+  This is for the default nodal form: `target_form="element"` only stores
+  the magnitude on each face element, and does not look at the solids.
+- **Pressure on shells.** Only the solids in the analysis count. A shell
+  with none behind it is pushed against the normal of its elements. The
+  exception is a shell that is a face of a CAD volume, when the volume is
+  meshed but left out with `get_fem_data(dim=2)`: the default reduction
+  pushes into that volume, and `reduction="consistent"` pushes against the
+  element normal. The two can have opposite signs, and nothing warns.
+  The `model.h5` that `g.end()` writes on its own, and any file you write
+  with `g.save()`, hold every dimension, volumes included. With `consistent`
+  their load can have the opposite sign to the one you analysed. A
+  `PressureDirectionWarning` then names the load and the file, and says on how
+  many faces the direction differs from the last `fem` you extracted. Your
+  analysis is not affected. To save the analysed model, call
+  `fem.to_h5(path)` on the `fem` you extracted, with a file name that the
+  session does not use. The session's own file is the one in `save_to=`, or
+  `<model_name>.h5` beside the script when you give none: `g.end()` replaces
+  what you saved there before it. When `apeSees(fem)` has already written
+  `<model_name>.h5` with your deck, that file holds the analysed model:
+  `g.end()` keeps it and does not warn.
 - **Loads are opt-in — no double-count trap.** A surface load on
   `g.loads.*` does **not** auto-emit; it reaches the deck only when a
   pattern imports its case with `p.from_model(case)`. The deck is

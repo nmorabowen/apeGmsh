@@ -1146,25 +1146,33 @@ class TestApply:
                 self._warned_before_write(inner, small_field, UserWarning,
                                           "process-wide")
 
-    @pytest.mark.parametrize("left_behind", ["ended_session", "inline_part"])
+    @pytest.mark.parametrize("left_behind", ["ended_session", "inline_part", "raw_model"])
     def test_ended_session_leaves_no_overlap_warning(self, small_field, left_behind):
-        """A nested session or an inline ``with Part`` that has ended leaves
-        its gmsh model behind but no longer holds gmsh: no overlap warning
-        (Fable review of 59c21f39, nit 1: the model-list check warned, and
-        under ``-W error`` refused the apply)."""
+        """A nested session or an inline ``with Part`` that has ended no
+        longer holds gmsh, and a model that raw gmsh left behind never did:
+        no overlap warning (Fable review of 59c21f39, nit 1: the model-list
+        check warned, and under ``-W error`` refused the apply)."""
         from apeGmsh import Part
         other = f"adapt_left_{left_behind}"
+
+        def _box():
+            gmsh.model.occ.addBox(0, 0, 0, 1, 1, 1)
+            gmsh.model.occ.synchronize()
+
         with _session("adapt_outer_alone") as outer:
             if left_behind == "ended_session":
                 with _session(other):
-                    pass
-            else:
+                    _box()
+            elif left_behind == "inline_part":
                 with Part(other, auto_persist=False):
-                    gmsh.model.occ.addBox(0, 0, 0, 1, 1, 1)
-                    gmsh.model.occ.synchronize()
-            gmsh.model.setCurrent("adapt_outer_alone")
+                    _box()
+            else:
+                gmsh.model.add(other)
+                _box()
+                gmsh.model.setCurrent("adapt_outer_alone")
             _box_plate()
-            assert other in gmsh.model.list()     # what the old check saw
+            # only the raw model is still there: what the old check saw
+            assert (other in gmsh.model.list()) == (left_behind == "raw_model")
             with warnings.catch_warnings():
                 warnings.simplefilter("error", UserWarning)
                 outer.mesh.adapt.apply(small_field)

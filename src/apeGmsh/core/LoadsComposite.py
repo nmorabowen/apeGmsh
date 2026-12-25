@@ -18,13 +18,15 @@ Targets accept any of:
 """
 from __future__ import annotations
 
+import weakref
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Iterator, TypeVar
+from typing import TYPE_CHECKING, Iterator, NamedTuple, TypeVar
 
 import numpy as np
 
 if TYPE_CHECKING:
     from apeGmsh._core import apeGmsh as _ApeGmshSession
+    from ._parts_registry import Instance
 
 from apeGmsh._kernel.defs.loads import (
     BodyLoadDef,
@@ -36,11 +38,17 @@ from apeGmsh._kernel.defs.loads import (
     PointLoadDef,
     SurfaceLoadDef,
 )
-from apeGmsh._kernel.resolvers._load_resolver import LoadResolver, _direction_vec
+from apeGmsh._kernel.resolvers._load_resolver import (
+    LineElement,
+    LoadResolver,
+    _direction_vec,
+    line_end_values,
+)
 from apeGmsh._kernel.record_sets import NodalLoadSet as LoadSet
 from apeGmsh._kernel.records._loads import LoadRecord
 
 from ._declarations import _DeclarationsMixin
+from ._target_mesh import TargetMesh
 
 
 # (LoadDefType, reduction, target_form) -> method name on LoadsComposite
@@ -73,7 +81,7 @@ _DISPATCH: dict[type, dict[tuple[str, str], str]] = {
     },
     BodyLoadDef: {
         ("tributary",  "nodal"):   "_resolve_body_tributary",
-        ("consistent", "nodal"):   "_resolve_body_tributary",
+        ("consistent", "nodal"):   "_resolve_body_consistent",
         ("tributary",  "element"): "_resolve_body_element",
         ("consistent", "element"): "_resolve_body_element",
     },
@@ -83,6 +91,298 @@ _DISPATCH: dict[type, dict[tuple[str, str], str]] = {
 }
 
 _LoadT = TypeVar("_LoadT", bound=LoadDef)
+_Pressed = dict[
+    int, tuple["weakref.ref[LoadDef]", np.ndarray, np.ndarray, np.ndarray]]
+
+
+class PressureDirectionWarning(UserWarning):
+    """The mesh does not say clearly which way a surface pressure pushes.
+
+    One per :meth:`g.loads.surface.pressure <_SurfaceLoads.pressure>` in
+    nodal form whose target has a face with a solid on both sides, has
+    faces with a solid behind them and others without, or has neighbouring
+    faces that are pushed from opposite sides.  The load is applied all the
+    same.
+
+    Also one per pressure that ``g.end()`` or ``g.save()`` writes with the
+    opposite direction to the one in the last FEMData you extracted: the
+    file holds the whole meshed model, solids included.
+
+    Once the direction is checked, silence it with
+    ``warnings.filterwarnings("ignore", category=PressureDirectionWarning)``.
+    """
+
+
+def entities_of_part(
+    part: "Instance", mesh: TargetMesh, present: set[tuple[int, int]],
+) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
+    """The entities of *part* that are in the model: its own, and foreign ones.
+
+    A boolean updates the entities it takes, not those that bound them, so a
+    part can hold tags that are no longer in the model.  ``partition()`` can
+    give such a tag to an entity of its own, somewhere else: a foreign one.
+    The boolean itself can give it to another model entity, and that one
+    passes here.
+
+    A part registered after ``partition()`` does hold partition entities, and
+    lacks nothing.  Two kinds are known.  One has model entities and all that
+    was cut from them, as a physical group does; the model entities say it
+    all.  The other has partition entities only.  In both the bounding box is
+    the one stored when the part was registered, to the last digit.  With a
+    partition entity in place of a replaced one it is not: Open CASCADE adds
+    1e-7 on every side (with ``Geometry.OCCBoundsUseStl`` off, the default),
+    and the box of a partition entity is that of its mesh nodes.  Being inside
+    the stored box is not enough: a partition entity can be a piece of what
+    replaced the entity.  Anything else is foreign.
+
+    Two cases pass, and only a note made at registration could tell.  In the
+    first kind the replaced entities were inside the box of those that are
+    left, and all the pieces of these now have tags of the replaced ones.  In
+    the second kind a later ``partition()`` gave the tags to other pieces with
+    the same box.
+
+    *present* is every entity of the model, ``gmsh.model.getEntities()``.
+    """
+    import gmsh
+    from apeGmsh.mesh._fem_extract import _source_entity
+    from ._parts_registry import PartsRegistry
+    held = [(int(d), int(t)) for d in sorted(part.entities, reverse=True)
+            for t in part.entities[d]]
+    found = [e for e in held if e in present]
+    if not gmsh.model.getNumberOfPartitions():
+        return found, []
+    # -1 for a cut between partitions: it is not a piece of the model
+    source = {(d, t): _source_entity(d, t) for d, t in found}
+    model = [e for e in found if source[e] == e[1]]
+    cut = [e for e in found if source[e] != e[1]]
+    if not cut:
+        return model, []
+    if len(found) == len(held) \
+            and part.bbox == PartsRegistry._compute_bbox(found):
+        pieces = [e for e in cut if source[e] != -1]
+        # no entity has dimension 4: this asks for no elements
+        if model and set(mesh.entities(model, "", dim=4)) == {
+                *model, *pieces}:
+            return model, []
+        if not model and pieces == cut:
+            return cut, []
+    return model, cut
+
+
+class _Line(NamedTuple):
+    """A curve as its mesh elements, from its first point to its last one."""
+    tag: int
+    #: element -> its length, and whether it is oriented along the line
+    elements: dict[int, tuple[float, bool]]
+    first: int
+    last: int
+    #: node -> its coordinates
+    nodes: dict[int, np.ndarray]
+
+
+def _path(ends: list[tuple[int, int]]) -> list[tuple[int, bool]] | None:
+    """The one path that the edges *ends*, pairs of nodes, make.
+
+    ``(index, whether it is walked from its first node)`` of each edge in
+    turn.  A closed path begins at the first node of the first edge.
+    ``None`` if there is a branch, or more than one path.
+    """
+    at: dict[int, list[int]] = {}
+    for i, pair in enumerate(ends):
+        for n in pair:
+            at.setdefault(n, []).append(i)
+    tips = [n for n, edges in at.items() if len(edges) == 1]
+    if any(len(edges) > 2 for edges in at.values()) or len(tips) > 2:
+        return None
+    node = tips[0] if tips else ends[0][0]
+    path: list[tuple[int, bool]] = []
+    used: set[int] = set()
+    while (i := next((i for i in at[node] if i not in used), None)) is not None:
+        used.add(i)
+        forward = ends[i][0] == node
+        path.append((i, forward))
+        node = ends[i][1] if forward else ends[i][0]
+    return path if len(path) == len(ends) else None
+
+
+def _reversed(path: list[tuple[int, bool]]) -> list[tuple[int, bool]]:
+    return [(i, not forward) for i, forward in reversed(path)]
+
+
+def _places(points: list[np.ndarray], tol: float) -> list[int]:
+    """A number for the place of each point, the same within *tol*."""
+    cells: dict[tuple[int, ...], list[int]] = {}
+    place: list[int] = []
+    steps = [(i, j, k) for i in (-1, 0, 1) for j in (-1, 0, 1)
+             for k in (-1, 0, 1)]
+    for n, p in enumerate(points):
+        cell = [int(c) for c in np.floor(p / tol)]
+        near = (m for step in steps for m in cells.get(
+            tuple(c + d for c, d in zip(cell, step)), ())
+            if np.linalg.norm(points[m] - p) <= tol)
+        place.append(place[found] if (found := next(near, None)) is not None
+                     else n)
+        cells.setdefault(tuple(cell), []).append(n)
+    return place
+
+
+def _tolerance(points: list[np.ndarray]) -> float:
+    """How near two points of a target are at the same place."""
+    return 1e-6 * (float(np.linalg.norm(np.ptp(points, axis=0))) or 1.0)
+
+
+def _xyz(p: np.ndarray) -> str:
+    return "(" + ", ".join(f"{c:.9g}" for c in p) + ")"
+
+
+def _line_of(curve: int, edges: list[tuple], what: str) -> _Line:
+    """*curve* of the model, whose mesh elements are *edges*.
+
+    ``(element, _, first node, last node, their two coordinates, _)`` each.
+    Neither their order nor their orientation has to be that of the curve.
+    """
+    nodes = {n: p for e in edges for n, p in ((e[2], e[4]), (e[3], e[5]))}
+    path = _path([(e[2], e[3]) for e in edges])
+    if path is None:
+        # crack() and a mesh from a file can give each element its own nodes
+        points = list(nodes.values())
+        place = dict(zip(nodes, _places(points, _tolerance(points))))
+        path = _path([(place[e[2]], place[e[3]]) for e in edges])
+    if path is None:
+        raise ValueError(
+            f"{what}: the mesh elements of curve {curve} are not one path, so "
+            f"a partial span or a ramp cannot be measured along it.")
+    path = _from_first_point(curve, path, edges, what)
+    (i, fwd), (j, fwd_j) = path[0], path[-1]
+    return _Line(
+        curve,
+        {edges[k][0]: (float(np.linalg.norm(edges[k][5] - edges[k][4])), f)
+         for k, f in path},
+        edges[i][2 if fwd else 3], edges[j][3 if fwd_j else 2], nodes)
+
+
+def _from_first_point(
+    curve: int, path: list[tuple[int, bool]], edges: list[tuple], what: str,
+) -> list[tuple[int, bool]]:
+    """*path* from the first point of *curve* to its last one.
+
+    The geometry says which end is the first.  Without it (a ``.msh`` file of
+    version 2.2, a mesh that was moved) the orientation of the elements does,
+    if they agree.
+    """
+    import gmsh
+
+    begins = [edges[i][4 if forward else 5] for i, forward in path]
+    end = edges[path[-1][0]][5 if path[-1][1] else 4]
+    tips = [np.array(gmsh.model.getValue(0, t, []))
+            for _, t in gmsh.model.getBoundary(
+                [(1, curve)], combined=False, oriented=False)]
+    tol = _tolerance([*begins, end])
+    near = 1e3 * tol
+
+    if np.linalg.norm(begins[0] - end) <= tol:
+        off = [float(np.linalg.norm(p - tips[0])) for p in begins] \
+            if tips else [np.inf]
+        if min(off) > near:
+            raise ValueError(
+                f"{what}: curve {curve} is closed and the model does not say "
+                f"where it begins, so a partial span or a ramp cannot be "
+                f"measured along it. Split it into open curves.")
+        first = off.index(min(off))
+        path = path[first:] + path[:first]
+        if not gmsh.model.getType(1, curve).startswith("Discrete"):
+            after, before = (
+                float(gmsh.model.getParametrization(1, curve, p)[0])
+                for p in (begins[(first + 1) % len(path)], begins[first - 1]))
+            if after != before:
+                return path if after < before else _reversed(path)
+    elif len(tips) == 2:
+        as_is, turned = (
+            float(max(np.linalg.norm(begins[0] - p), np.linalg.norm(end - q)))
+            for p, q in (tips, tips[::-1]))
+        if min(as_is, turned) <= near:
+            return path if as_is < turned else _reversed(path)
+    forward = {step[1] for step in path}
+    if len(forward) > 1:
+        raise ValueError(
+            f"{what}: the model does not say which end of curve {curve} is "
+            f"the first, and its mesh elements do not agree on it, so a "
+            f"partial span or a ramp cannot be measured along it.")
+    return path if forward == {True} else _reversed(path)
+
+
+def _meetings(lines: list[_Line]) -> list[tuple[np.ndarray, list[tuple[int, int]]]]:
+    """Where two or more *lines* touch: the point, and ``(line, how)`` each.
+
+    *how* is 0 if the line begins there, 1 if it ends there and 2 if it goes
+    through.  Lines touch if they share a mesh node, or if ends of them are
+    at the same place.
+    """
+    ends = [(k, how, n) for k, line in enumerate(lines)
+            for how, n in enumerate((line.first, line.last))]
+    points = [lines[k].nodes[n] for k, _, n in ends]
+    tol = _tolerance([p for line in lines for p in line.nodes.values()])
+    met: dict[object, tuple[np.ndarray, list[tuple[int, int]]]] = {}
+    place_of: dict[int, object] = {}
+    for (k, how, n), place, p in zip(ends, _places(points, tol), points):
+        key = place_of.setdefault(n, ("place", place))
+        met.setdefault(key, (p, []))[1].append((k, how))
+    for k, line in enumerate(lines):
+        for n, p in line.nodes.items():
+            if n not in (line.first, line.last):
+                met.setdefault(place_of.get(n, ("node", n)), (p, []))[
+                    1].append((k, 2))
+    return [(p, who) for p, who in met.values()
+            if len({k for k, _ in who}) > 1]
+
+
+def _chains(lines: list[_Line], along: str | None, what: str) -> list[list[_Line]]:
+    """The lines to measure, each as the curves it is made of, in order."""
+    if along == "each":
+        return [[line] for line in lines]
+    each = ("along='each' to measure every line on its own, from its first "
+            "point to its last one")
+    follows: dict[int, int] = {}
+    for p, who in _meetings(lines):
+        tags = sorted({lines[k].tag for k, _ in who})
+        if along is None:
+            raise ValueError(
+                f"{what}: lines {tags} touch at {_xyz(p)}, so it is not clear "
+                f"what a partial span or a ramp is measured along. Give "
+                f"g.loads.line() {each}, or along='chain' to measure lines "
+                f"that touch as one line.")
+        hows = sorted(how for _, how in who)
+        if len(who) > 2 or 2 in hows:
+            raise ValueError(
+                f"{what}: along='chain' needs one path, and lines {tags} "
+                f"branch or cross at {_xyz(p)}. Give each path a load of its "
+                f"own, or use {each}.")
+        if hows != [0, 1]:
+            raise ValueError(
+                f"{what}: along='chain' needs lines that all run in the same "
+                f"direction, and lines {tags} both "
+                f"{'end' if hows[0] else 'begin'} at {_xyz(p)}. Draw one of "
+                f"them from its other end, give each a load of its own, or "
+                f"use {each}.")
+        (before, _), (after, _) = sorted(who, key=lambda w: -w[1])
+        follows[before] = after
+    chains = []
+    left = dict.fromkeys(range(len(lines)))
+    later = set(follows.values())
+    for k in [k for k in left if k not in later]:
+        chain = []
+        at: int | None = k
+        while at is not None:
+            del left[at]
+            chain.append(lines[at])
+            at = follows.get(at)
+        chains.append(chain)
+    if left:
+        tags = sorted(lines[k].tag for k in left)
+        raise ValueError(
+            f"{what}: along='chain' needs a first point, and lines {tags} "
+            f"close a loop. Give the load to fewer of them, or use {each}.")
+    return chains
 
 
 class LoadsComposite(_DeclarationsMixin):
@@ -137,6 +437,13 @@ class LoadsComposite(_DeclarationsMixin):
     A ``KeyError`` is raised if auto resolution exhausts all five
     sources without finding the name.
 
+    The nodes and elements of the target are those of its own elements,
+    also on a partitioned mesh.  A target that has none raises a
+    ``ValueError`` at resolution.  If only some of its entities have no
+    elements, a load that integrates over elements raises and names them; one
+    that needs only nodes warns (``TargetWithoutElementsWarning``), and
+    raises on a partitioned mesh.
+
     Load cases
     ----------
     All load definitions inherit the ``pattern`` field of the active
@@ -148,9 +455,28 @@ class LoadsComposite(_DeclarationsMixin):
 
     _DECLARATION_STORES = {"load_defs": tuple(_DISPATCH)}
 
+    #: The lookup of the resolve that is running, ``None`` outside one.
+    _target_mesh: TargetMesh | None = None
+
     def __init__(self, parent: "_ApeGmshSession") -> None:
         self._parent = parent
         self.load_defs: list[LoadDef] = []
+        # What each resolved pressure was told about its direction
+        # (``None``: nothing), so that the same text is not repeated.
+        self._direction_said: list[
+            tuple[weakref.ref[LoadDef], str | None]] = []
+        # Which way each pressure pushes on each face, by ``id`` of its
+        # definition: the definition, the corner nodes (n, 4), in one (n, 6)
+        # array the centres and the directions of a positive magnitude, and
+        # the factor (3,) of the magnitude at that time.  In turn: of the
+        # resolve that is running, of the last one while nobody has claimed
+        # it, of the full model that a save writes, and of the last
+        # extraction of the user that resolved it.  The references are weak,
+        # so that a definition that was replaced does not keep its arrays.
+        self._noted: _Pressed = {}
+        self._pressed: _Pressed = {}
+        self._pressed_full: _Pressed = {}
+        self._pressed_by_user: _Pressed = {}
         self.load_records: list[LoadRecord] = []
         self._active_case: str = "default"
         # Dimension-indexed verb namespaces (ADR 0050).
@@ -178,7 +504,7 @@ class LoadsComposite(_DeclarationsMixin):
                 g.loads.line("beams", magnitude=-2e3, direction="z")
 
             with g.loads.case("live"):
-                g.loads.surface.pressure("slabs", magnitude=-3e3)
+                g.loads.surface.pressure("slabs", magnitude=3e3)
         """
         prev = self._active_case
         self._active_case = name
@@ -218,7 +544,7 @@ class LoadsComposite(_DeclarationsMixin):
     def line(self, target=None, *, pg=None, label=None, tag=None,
              magnitude=None, direction=(0., 0., -1.),
              q_xyz=None, normal=False, away_from=None,
-             span=(0.0, 1.0),
+             span=(0.0, 1.0), along=None,
              reduction="tributary", target_form="nodal",
              basis="lagrange", name=None) -> LineLoadDef:
         """Distributed load (force per unit length) along the curve(s)
@@ -272,8 +598,9 @@ class LoadsComposite(_DeclarationsMixin):
             Explicit-source overrides. See class docstring.
         magnitude : float, 2-tuple of float, or callable, optional
             Scalar force per unit length (or ``(q_start, q_end)`` for
-            a trapezoidal element-form load). Required if ``q_xyz`` is
-            ``None``. Required when ``normal=True``.
+            a trapezoidal element-form load: the values at the two ends
+            of ``span``, measured along the line). Required if ``q_xyz``
+            is ``None``. Required when ``normal=True``.
 
             May also be a **callable** ``q(xyz) -> float`` that
             receives the ``(x, y, z)`` coordinate as a length-3
@@ -304,18 +631,45 @@ class LoadsComposite(_DeclarationsMixin):
             ``q_xyz`` or ``normal=True`` is given.
         q_xyz : (qx, qy, qz) or ((qx1, qy1, qz1), (qx2, qy2, qz2)), optional
             Explicit force-per-length vector — overrides
-            ``magnitude`` × ``direction``.
+            ``magnitude`` × ``direction``. Two vectors are the values
+            at the two ends of ``span``, along the line.
         normal : bool, default False
             If ``True``, treat the load as a pressure normal to each
             edge, acting in the plane of the loaded curves (fitted
-            from the curve geometry — any plane, not just XY).
+            from the curve geometry — any plane, not just XY). With
+            ``target_form="element"`` each element gets the load along
+            its own normal, and two magnitudes give its size.
         away_from : (x, y, z), optional
             Reference point for ``normal=True`` direction
             disambiguation.
         span : (aL, bL), default ``(0.0, 1.0)``
-            Normalized start and end positions along each beam element
-            (``0.0 <= aL < bL <= 1.0``). Only supported when
-            ``target_form="element"``.
+            The loaded part of the line, as fractions of its length
+            (``0.0 <= aL < bL <= 1.0``), from its first point to its
+            last one. Each mesh element gets its own part, so the load
+            does not depend on the mesh. The length is that of the mesh
+            elements, end to end. A line is one curve of the model, also
+            after ``partition()``. With a callable ``magnitude`` an
+            element takes the value at the middle of its loaded part.
+            Only supported when ``target_form="element"``.
+        along : None, "each" or "chain", default None
+            What a partial ``span`` or a ramp is measured along when
+            lines of the target touch: they share a mesh node, or ends
+            of them are at the same place.
+
+            * ``None``: raises ``ValueError`` when the load is resolved.
+              Lines that do not touch are measured one by one.
+            * ``"each"``: every line on its own.
+            * ``"chain"``: lines that touch are one line, such as a
+              girder that ``fragment_all()`` cut. They must be one open
+              path and all run in the same direction. Lines that do not
+              touch the chain are chains of their own.
+
+            A single closed curve, such as a circle, that touches no
+            other line is measured from its own point, whatever
+            ``along`` is.
+
+            ``along`` changes nothing for a uniform load over the full
+            length.
         reduction : ``"tributary"`` or ``"consistent"``, default
             ``"tributary"``
             How distributed loads are reduced to nodal records.
@@ -343,8 +697,11 @@ class LoadsComposite(_DeclarationsMixin):
         Raises
         ------
         ValueError
-            If neither ``magnitude`` nor ``q_xyz`` is supplied, or
-            ``normal=True`` is set without ``magnitude``.
+            If neither ``magnitude`` nor ``q_xyz`` is supplied,
+            ``normal=True`` is set without ``magnitude``, or ``along``
+            has another value. When the load is resolved: if lines touch
+            and ``along`` does not say how to measure them, or if a
+            chain is not one open path in one direction.
         KeyError
             If ``target`` doesn't resolve.
 
@@ -354,7 +711,7 @@ class LoadsComposite(_DeclarationsMixin):
 
             g.loads.line(
                 "BeamEdge",
-                magnitude=-15e3,
+                magnitude=15e3,
                 direction=(0, 0, -1),
             )
 
@@ -372,8 +729,19 @@ class LoadsComposite(_DeclarationsMixin):
 
             g.loads.line(
                 "Girder",
-                magnitude=-25e3,
+                magnitude=25e3,
                 direction=(0, 0, -1),
+                target_form="element",
+            )
+
+        A ramp from 10 to 20 kN/m over the middle half of a girder that
+        the columns cut into several curves::
+
+            g.loads.line(
+                "Girder",
+                magnitude=(10e3, 20e3),
+                span=(0.25, 0.75),
+                along="chain",
                 target_form="element",
             )
         """
@@ -437,14 +805,14 @@ class LoadsComposite(_DeclarationsMixin):
             magnitude=0.0 if magnitude is None else magnitude,
             direction=direction, q_xyz=q_xyz,
             normal=normal, away_from=away_from,
-            span=span_norm,
+            span=span_norm, along=along,
             reduction=reduction, target_form=target_form, basis=basis,
         ))
 
     def gravity(self, target=None, *, pg=None, label=None, tag=None,
                 g=(0., 0., -9.81), density=None,
                 reduction="tributary", target_form="nodal",
-                name=None) -> GravityLoadDef:
+                basis="lagrange", name=None) -> GravityLoadDef:
         """Body weight (``ρ · g``) over the continuum region(s) of *target*.
 
         Convenience wrapper over :meth:`volume` for the common case of
@@ -459,12 +827,23 @@ class LoadsComposite(_DeclarationsMixin):
         Reduction and emission form
         ---------------------------
         * ``reduction="tributary"`` (default): split each element's
-          weight equally among its corner nodes. Requires
+          weight equally among **all** its nodes, mid-side nodes
+          included (1/10 to each node of a tet10). Requires
           ``density``.
-        * ``reduction="consistent"``: for tet4 / hex8 with constant
-          density, reduces to the same per-node share as tributary
-          (so behaviourally equivalent today, but the path is kept
-          separate for higher-order extensions).
+        * ``reduction="consistent"``: ``ρ·g·∫ N_i dΩ`` against the
+          element's shape functions, on its own (curved, distorted)
+          geometry. The same as tributary on tet4 / tri3 and
+          undistorted hex8 / wedge6 / quad4; different on every
+          quadratic element. A straight-sided tet10 gets ``-1/20`` of
+          its weight at each corner and ``+1/5`` at each mid-edge node
+          (hex20 and quad8 corners are negative too). Requires
+          ``density``.
+        * ``basis="bernstein"`` (consistent only): for the Ladruno
+          Bézier elements (BezierTri6 / BezierTet10), whose DOFs are
+          control values. The vector is then the equal split, which is
+          exact for straight-sided elements (ADR 0091). The session
+          cannot see which element the bridge will use, so a Bézier
+          region needs it spelled out; ``build()`` warns otherwise.
         * ``target_form="element"``: emit one
           ``ElementLoadRecord`` per volume element with
           ``load_type="bodyForce"`` carrying ``g`` and ``density``;
@@ -491,6 +870,9 @@ class LoadsComposite(_DeclarationsMixin):
         target_form : ``"nodal"`` or ``"element"``, default
             ``"nodal"``
             Output record type.
+        basis : ``"lagrange"`` or ``"bernstein"``, default
+            ``"lagrange"``
+            Shape functions of the consistent reduction (see above).
         name : str, optional
             Friendly name.
 
@@ -531,13 +913,13 @@ class LoadsComposite(_DeclarationsMixin):
             target=t, target_source=src,
             pattern=self._active_case, name=name,
             g=g, density=density,
-            reduction=reduction, target_form=target_form,
+            reduction=reduction, target_form=target_form, basis=basis,
         ))
 
     def volume(self, target=None, *, pg=None, label=None, tag=None,
                force_per_volume=(0., 0., 0.),
                reduction="tributary", target_form="nodal",
-               name=None) -> BodyLoadDef:
+               basis="lagrange", name=None) -> BodyLoadDef:
         """Generic body force on the continuum region(s) of *target*.
 
         General sibling of :meth:`gravity` — accepts an arbitrary
@@ -564,14 +946,18 @@ class LoadsComposite(_DeclarationsMixin):
             Body force vector in force per unit volume.
         reduction : ``"tributary"`` or ``"consistent"``, default
             ``"tributary"``
-            Lumping scheme. ``"consistent"`` falls back to
-            tributary for tet4/hex8 (same per-node share for
-            constant body force).
+            Lumping scheme, as in :meth:`gravity`: the equal split over
+            all the element's nodes, or ``∫ N_i dΩ`` against its shape
+            functions.
         target_form : ``"nodal"`` or ``"element"``, default
             ``"nodal"``
             Output record type. ``"element"`` emits one
             ``ElementLoadRecord`` per volume element with
             ``load_type="bodyForce"`` and ``params={"bf": ...}``.
+        basis : ``"lagrange"`` or ``"bernstein"``, default
+            ``"lagrange"``
+            Shape functions of the consistent reduction; as in
+            :meth:`gravity`, ``"bernstein"`` for Bézier regions.
         name : str, optional
             Friendly name.
 
@@ -598,7 +984,7 @@ class LoadsComposite(_DeclarationsMixin):
             target=t, target_source=src,
             pattern=self._active_case, name=name,
             force_per_volume=force_per_volume,
-            reduction=reduction, target_form=target_form,
+            reduction=reduction, target_form=target_form, basis=basis,
         ))
 
     def _face_load_def(self, target=None, *, pg=None, label=None, tag=None,
@@ -639,8 +1025,8 @@ class LoadsComposite(_DeclarationsMixin):
             ``direction`` to produce the equivalent ``force_xyz``.
         normal : bool, default False
             When ``True``, the area-weighted average face normal
-            supplies the direction; positive ``magnitude`` pushes into
-            the face.
+            supplies the direction; positive ``magnitude`` points along
+            it, so a negative one pushes into the face.
         direction : (dx, dy, dz), optional
             Explicit unit-direction override (auto-normalised) for the
             ``magnitude`` path; mutually exclusive with ``normal=True``.
@@ -650,8 +1036,8 @@ class LoadsComposite(_DeclarationsMixin):
         Symmetric pull on the two faces of an embedded crack —
         ``normal=True`` resolves a per-face physical outward via
         adjacent-tet centroids, so the **same** negative magnitude on
-        both coincident entities pulls each face away from its own
-        bonded body (opening the crack)::
+        both coincident entities pushes each lip into its own body,
+        and that opens the crack::
 
             with m.loads.case("Open"):
                 m.loads.surface.force_resultant_center_mass(
@@ -750,10 +1136,10 @@ class LoadsComposite(_DeclarationsMixin):
                 "field is integrated against. Use "
                 "reduction='consistent', target_form='nodal' (got "
                 f"reduction={defn.reduction!r}, "
-                f"target_form={defn.target_form!r}). Note: gravity/"
-                "volume loads need no basis switch — the equal split "
-                "IS the Bernstein-consistent vector for a constant "
-                "body force."
+                f"target_form={defn.target_form!r}). Note: for gravity/"
+                "volume loads the tributary equal split already IS the "
+                "Bernstein-consistent vector of a constant body force "
+                "on straight-sided elements."
             )
         return self._declare(defn)
 
@@ -807,22 +1193,115 @@ class LoadsComposite(_DeclarationsMixin):
         of geometric entities and do not read selections, whether node
         sets or element sets (which do store connectivity).
         """
+        from apeGmsh.core._resolution import refuse_mesh_selection
+
         dts = self._resolve_target(target, source=source,
                                    expected_dim=expected_dim)
-        if dts and dts[0][0] == "__ms__":
-            _, dim, tag = dts[0]
-            raise ValueError(
-                f"Target {target!r} is a mesh selection. Line, surface "
-                f"and body loads (and normal magnitudes) do not read "
-                f"mesh selections, neither node sets nor element sets. "
-                f"Target a physical group, a label or a part. If "
-                f"{target!r} also names one of those, the selection "
-                f"shadows it: reach a physical group with pg={target!r} "
-                f"and a label with label={target!r}; for a part, rename "
-                f"the selection with g.mesh_selection.set_name({dim}, "
-                f"{tag}, ...). g.loads.point accepts a mesh selection."
-            )
+        refuse_mesh_selection(
+            dts, target, subject="Target",
+            readers="Line, surface and body loads (and normal magnitudes)",
+            accepts="g.loads.point accepts a mesh selection.",
+        )
         return dts
+
+    @contextmanager
+    def _one_target_mesh(self) -> Iterator[None]:
+        """One :class:`TargetMesh` for all the target lookups of the block.
+
+        A lookup outside such a block makes its own, and on a partitioned
+        mesh each of them walks every entity of the model.
+        """
+        before, self._target_mesh = self._target_mesh, TargetMesh()
+        try:
+            yield
+        finally:
+            self._target_mesh = before
+
+    def _element_blocks(self, dts, target, dim: int) -> list[tuple]:
+        """The elements of dimension *dim* of the entities *dts* of *target*.
+
+        One ``(curve/surface/volume tag, element type, element tags, node
+        tags)`` per entity and type.  On a partitioned mesh the tag is that
+        of a partition entity.  Raises ``ValueError`` when an entity of that
+        dimension lacks its elements or is not in the model, and when there
+        are no elements at all.
+        """
+        import gmsh
+        mesh = self._target_mesh or TargetMesh()
+        what = f"Target {target!r}"
+        # Not the other dimensions: a part keeps the tags of points that
+        # fragment_all() replaced.
+        own = [(d, t) for d, t in dts if d == dim]
+        try:
+            entities = mesh.entities(own, what, dim)
+        except ValueError as error:
+            if set(own) <= set(gmsh.model.getEntities()) \
+                    or self._part_of(target) is None:
+                raise
+            raise ValueError(
+                f"{error} The part still names it. A boolean, a second "
+                f"partition() or unpartition() can take away what a part "
+                f"holds. Give the load a physical group or a label made "
+                f"after that.") from None
+        part = self._part_of(target) \
+            if gmsh.model.getNumberOfPartitions() else None
+        if part is not None:
+            kept, foreign = entities_of_part(
+                part, mesh, set(gmsh.model.getEntities()))
+            strange = sorted(t for d, t in foreign if d == dim)
+            if strange:
+                noun = {1: "Curves", 2: "Surfaces", 3: "Volumes"}[dim]
+                raise ValueError(
+                    f"{what}: {noun} {strange} come from partition(), and the "
+                    f"part does not seem to have been registered with them. "
+                    f"A boolean can replace a curve or a face, for example "
+                    f"fragment_all(dim=3), and partition() can then give its "
+                    f"tag to an entity somewhere else. So can a second "
+                    f"partition(), or a change of the mesh, after the part "
+                    f"was registered. Give the load a physical group or a "
+                    f"label made after the boolean, for example from the "
+                    f"boundary of the part's volumes. One made before the "
+                    f"boolean can lack the same curve or face.")
+            entities = mesh.entities(
+                [e for e in kept if e[0] == dim], what, dim)
+        blocks = [
+            (t, *block) for d, t in entities
+            for block in zip(*gmsh.model.mesh.getElements(d, t))]
+        if not blocks:
+            noun = {1: "line", 2: "surface", 3: "volume"}[dim]
+            raise ValueError(
+                f"{what} has no mesh {noun} elements to take the load. "
+                f"Check the target, its dimension, and that the mesh was "
+                f"generated at that dimension."
+            )
+        return blocks
+
+    def _part_of(self, target) -> "Instance | None":
+        """The part that *target* names, else ``None``.
+
+        A label or a physical group of the same name comes before the part.
+        """
+        import gmsh
+        from .Labels import add_prefix
+        parts = getattr(self._parent, "parts", None)
+        if not isinstance(target, str) or parts is None \
+                or target not in parts.instances:
+            return None
+        names = {gmsh.model.getPhysicalName(d, t)
+                 for d, t in gmsh.model.getPhysicalGroups()}
+        if names.isdisjoint((target, add_prefix(target))):
+            return parts.instances[target]
+        return None
+
+    @staticmethod
+    def _require_nodes(nodes, target):
+        """*nodes*, unless there are none: then ``ValueError``."""
+        if not nodes:
+            raise ValueError(
+                f"Target {target!r} has no mesh nodes. Check the target, and "
+                f"that its mesh was generated."
+            )
+        return nodes
 
     def _target_nodes(self, target, node_map, all_nodes,
                       source: str = "auto", *,
@@ -832,6 +1311,9 @@ class LoadsComposite(_DeclarationsMixin):
         ``expected_dim`` scopes a name-resolved target to one
         dimension (e.g. 2 for a face load); ``None`` (point loads)
         gathers nodes from whatever dims the name covers.
+
+        The nodes are those of the target's own elements, on a plain and
+        on a partitioned mesh (:mod:`apeGmsh.core._target_mesh`).
         """
         dts = self._resolve_target(target, source=source,
                                    expected_dim=expected_dim)
@@ -860,63 +1342,36 @@ class LoadsComposite(_DeclarationsMixin):
                 if node_map is not None and target in node_map:
                     return set(node_map[target])
 
-        # General path: query gmsh for nodes of each entity
-        import gmsh
-        nodes: set[int] = set()
-        for d, t in dts:
-            try:
-                nt, _, _ = gmsh.model.mesh.getNodes(
-                    dim=int(d), tag=int(t),
-                    includeBoundary=True, returnParametricCoord=False,
-                )
-                nodes.update(int(n) for n in nt)
-            except Exception:
-                pass
-        return nodes
+        mesh = self._target_mesh or TargetMesh()
+        return set(mesh.nodes(dts, f"Target {target!r}").tolist())
 
     def _target_edges(self, target, source: str = "auto") -> list[tuple[int, int]]:
         """Resolve target to a list of (n1, n2) line edges."""
         dts = self._resolve_entities(target, source=source, expected_dim=1)
-        import gmsh
         from apeGmsh.mesh._element_types import element_topology
         edges: list[tuple[int, int]] = []
-        for d, t in dts:
-            if d != 1:
-                continue
-            try:
-                etypes, _, enodes_list = gmsh.model.mesh.getElements(d, t)
-            except Exception:
-                continue
-            for etype, enodes in zip(etypes, enodes_list):
-                topo = element_topology(etype, dim=1,
-                                        context=f"load target {target!r}")
-                arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
-                for row in arr:
-                    # gmsh lists a line's two end nodes first; a
-                    # higher-order line is treated end-to-end
-                    edges.append((int(row[0]), int(row[1])))
+        for _, etype, _, enodes in self._element_blocks(dts, target, 1):
+            topo = element_topology(etype, dim=1,
+                                    context=f"load target {target!r}")
+            arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
+            for row in arr:
+                # gmsh lists a line's two end nodes first; a
+                # higher-order line is treated end-to-end
+                edges.append((int(row[0]), int(row[1])))
         return edges
 
     def _target_faces(self, target, source: str = "auto") -> list[list[int]]:
         """Resolve target to a list of node-id lists (one per face element)."""
         dts = self._resolve_entities(target, source=source, expected_dim=2)
-        import gmsh
         from apeGmsh.mesh._element_types import element_topology
         faces: list[list[int]] = []
-        for d, t in dts:
-            if d != 2:
-                continue
-            try:
-                etypes, _, enodes_list = gmsh.model.mesh.getElements(d, t)
-            except Exception:
-                continue
-            for etype, enodes in zip(etypes, enodes_list):
-                topo = element_topology(etype, dim=2,
-                                        context=f"load target {target!r}")
-                arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
-                # Use only corner nodes for face area / normal
-                for row in arr:
-                    faces.append([int(n) for n in row[:topo.n_corner]])
+        for _, etype, _, enodes in self._element_blocks(dts, target, 2):
+            topo = element_topology(etype, dim=2,
+                                    context=f"load target {target!r}")
+            arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
+            # Use only corner nodes for face area / normal
+            for row in arr:
+                faces.append([int(n) for n in row[:topo.n_corner]])
         return faces
 
     def _target_edges_full(self, target, source: str = "auto") -> list[list[int]]:
@@ -927,24 +1382,16 @@ class LoadsComposite(_DeclarationsMixin):
         consistent-reduction path where midside nodes participate.
         """
         dts = self._resolve_entities(target, source=source, expected_dim=1)
-        import gmsh
         from apeGmsh.mesh._element_types import element_topology
         edges: list[list[int]] = []
-        for d, t in dts:
-            if d != 1:
-                continue
-            try:
-                etypes, _, enodes_list = gmsh.model.mesh.getElements(d, t)
-            except Exception:
-                continue
-            for etype, enodes in zip(etypes, enodes_list):
-                # A line's width is unambiguous, so the edge integrator
-                # itself refuses the widths it lacks (line4 and up).
-                topo = element_topology(etype, dim=1,
-                                        context=f"load target {target!r}")
-                arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
-                for row in arr:
-                    edges.append([int(n) for n in row])
+        for _, etype, _, enodes in self._element_blocks(dts, target, 1):
+            # A line's width is unambiguous, so the edge integrator
+            # itself refuses the widths it lacks (line4 and up).
+            topo = element_topology(etype, dim=1,
+                                    context=f"load target {target!r}")
+            arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
+            for row in arr:
+                edges.append([int(n) for n in row])
         return edges
 
     def _target_faces_full(self, target, source: str = "auto") -> list[list[int]]:
@@ -955,22 +1402,14 @@ class LoadsComposite(_DeclarationsMixin):
         consistent-reduction path.
         """
         dts = self._resolve_entities(target, source=source, expected_dim=2)
-        import gmsh
         from apeGmsh.mesh._element_types import element_topology
         faces: list[list[int]] = []
-        for d, t in dts:
-            if d != 2:
-                continue
-            try:
-                etypes, _, enodes_list = gmsh.model.mesh.getElements(d, t)
-            except Exception:
-                continue
-            for etype, enodes in zip(etypes, enodes_list):
-                topo = element_topology(etype, dim=2, integrable=True,
-                                        context=f"load target {target!r}")
-                arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
-                for row in arr:
-                    faces.append([int(n) for n in row])
+        for _, etype, _, enodes in self._element_blocks(dts, target, 2):
+            topo = element_topology(etype, dim=2, integrable=True,
+                                    context=f"load target {target!r}")
+            arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
+            for row in arr:
+                faces.append([int(n) for n in row])
         return faces
 
     def _face_outward_normals(
@@ -1099,6 +1538,270 @@ class LoadsComposite(_DeclarationsMixin):
 
         return outwards
 
+    def _pressure_outwards(self, resolver, defn) -> list[np.ndarray] | None:
+        """Unit normal of each target face that ``+P`` pushes against.
+
+        A target is *clear* when every face has an analysed solid behind
+        it, on one side only, and no two neighbouring faces are pushed from
+        opposite sides.  Its normals point away from those solids.  Any
+        other target keeps the normals it always had:
+        :meth:`_face_outward_normals` for the tributary reduction, and the
+        connectivity (``None``) for the consistent one.  A
+        :class:`PressureDirectionWarning` says so, except for a shell with
+        no solid behind it whose faces are all pushed the same way.
+
+        The autosave of ``end()`` takes every dimension, so a shell model
+        cut from CAD volumes has solids there that were not analysed.  It
+        does not warn here about a pressure that an extraction of the user
+        has already resolved; :meth:`_warn_saved_directions` does when the
+        file holds it with another direction.
+        """
+        faces = self._target_faces(
+            defn.target, source=getattr(defn, "target_source", "auto"))
+        vector_areas, normals, sides = self._solid_sides(
+            faces, resolver.elem_tags)
+        n_both = sum(len(s) == 2 for s in sides)
+        n_none = sum(not s for s in sides)
+
+        if not n_both and not n_none:
+            outwards = [n * s for n, (s,) in zip(normals, sides)]
+            n_solids_turn = self._n_opposed(faces, vector_areas, outwards)
+            if not n_solids_turn:
+                self._direction_said.append((weakref.ref(defn), None))
+                self._note_directions(resolver, defn, faces, outwards)
+                return outwards
+
+        used = (self._face_outward_normals(faces)
+                if defn.reduction == "tributary" else None)
+        n_turn = self._n_opposed(faces, vector_areas, used)
+
+        why = []
+        if n_both:
+            why.append(f"{n_both} have a solid on both sides")
+        if 0 < n_none < len(faces):
+            why.append(f"{n_none} have no solid behind them, and others do")
+        if n_turn:
+            why.append(f"{n_turn} are pushed from the opposite side to a "
+                       f"neighbouring face, so the load partly cancels")
+        elif not n_both and not n_none:
+            why.append(f"{n_solids_turn} have their solid on the opposite "
+                       f"side to that of a neighbouring face")
+        text = None
+        if why:
+            text = (
+                f"{self._describe_pressure(defn)}: the direction is not clear. "
+                f"Of its {len(faces)} faces, {'; '.join(why)}. The load is "
+                f"applied with the same result as in earlier versions. Check "
+                f"the direction of its resultant. If the target is flat, "
+                f"g.loads.surface.traction on the same target, with "
+                f"vector=(tx, ty, tz), lets you give the direction.")
+            said = [t for d, t in self._direction_said if d() is defn]
+            if text not in said and not (said and self._parent._autosaving):
+                import warnings
+                # user -> get_fem_data -> from_gmsh -> _from_gmsh -> resolve
+                # -> _resolve_surface_* -> here
+                warnings.warn(text, PressureDirectionWarning, stacklevel=7)
+        self._direction_said.append((weakref.ref(defn), text))
+        self._note_directions(
+            resolver, defn, faces, vector_areas if used is None else used)
+        return used
+
+    @staticmethod
+    def _describe_pressure(defn) -> str:
+        named = f" {defn.name!r}" if defn.name else ""
+        return (f"surface.pressure{named} of magnitude {defn.magnitude} on "
+                f"target {defn.target!r} in case {defn.pattern!r} "
+                f"({defn.reduction} reduction)")
+
+    def _note_directions(self, resolver, defn, faces, directions) -> None:
+        # A triangle repeats its first node; its "centre" is then not the
+        # centroid, but still a point fixed to the face.
+        rows = [[*face, face[0]][:4] for face in faces]
+        centres = np.reshape(
+            [resolver.coords_of(n) for row in rows for n in row],
+            (-1, 4, 3)).mean(axis=1)
+        self._noted[id(defn)] = (
+            weakref.ref(defn),
+            np.array(rows, dtype=np.int64).reshape(-1, 4),
+            np.hstack([centres, np.reshape(directions, (-1, 3))]),
+            # As in the resolvers, so that what they accept (one value in
+            # an array, a bool) is accepted here too.  Without faces they
+            # do not read it.
+            np.asarray(-defn.magnitude * np.ones(3)) if faces else np.ones(3))
+
+    def _settle_directions(self, pressed: _Pressed | None = None) -> None:
+        """Remember *pressed* as the user's last extraction.
+
+        By default it is the last resolve, if :meth:`_claimed_directions`
+        did not claim it: the user called ``FEMData.from_gmsh`` directly.
+        """
+        seen = self._pressed_by_user
+        seen.update(self._pressed if pressed is None else pressed)
+        for key in [k for k, (ref, *_) in seen.items() if ref() is None]:
+            del seen[key]
+        self._pressed = {}
+
+    @contextmanager
+    def _claimed_directions(
+        self, *, full: bool, by_user: bool,
+    ) -> Iterator[None]:
+        """Around the extraction that ``get_fem_data`` makes.
+
+        *full* is the default ``get_fem_data()``, the one a save writes.
+        An extraction that fails is not remembered.
+        """
+        self._settle_directions()
+        try:
+            yield
+            if full:
+                self._pressed_full = self._pressed
+            if by_user:
+                self._settle_directions()
+        finally:
+            self._pressed = {}
+
+    def _n_turned(self, defn) -> tuple[int, int]:
+        """How many faces of *defn* the full model pushes the other way
+        than the user's last extraction, and how many it has.
+
+        Face by face: over a closed surface the resultant is zero either
+        way.  A face counts only while it is in the same place, so a mesh
+        renumbered since then is not compared with other faces.  None when
+        the script changed the sign of the magnitude in between, or made it
+        zero: that difference is not the one of the solids, and with both
+        the load is the same again.
+        """
+        saved = self._pressed_full.get(id(defn))
+        seen = self._pressed_by_user.get(id(defn))
+        if (saved is None or seen is None or saved is seen
+                or saved[0]() is not defn or seen[0]() is not defn):
+            return 0, 0
+        row_of = {frozenset(f): i for i, f in enumerate(seen[1].tolist())}
+        rows = np.array([row_of.get(frozenset(f), -1)
+                         for f in saved[1].tolist()], dtype=np.int64)
+        ours, theirs = seen[2][rows[rows >= 0]], saved[2][rows >= 0]
+        agree = ours[:, 3:] * theirs[:, 3:]
+        turned = ((ours[:, :3] == theirs[:, :3]).all(axis=1)
+                  & (agree.sum(axis=1) < 0.0)
+                  & ((agree * saved[3] * seen[3]).sum(axis=1) < 0.0))
+        return int(turned.sum()), len(rows)
+
+    def _warn_saved_directions(self, path, stacklevel: int) -> None:
+        """Warn of each pressure that the file just written at *path*
+        holds with another direction than the user's last extraction."""
+        import warnings
+        said: list[str] = []
+        for defn in self.load_defs:
+            n, n_faces = self._n_turned(defn)
+            if not n:
+                continue
+            text = (
+                f"{self._describe_pressure(defn)}: {path} holds this load "
+                f"with the opposite direction to the model you extracted "
+                f"last, on {n} of its {n_faces} faces. The file holds "
+                f"the whole meshed model, so it also has solids that were "
+                f"not in that model, and there the pressure pushes into "
+                f"them. The model you extracted is not changed. To save "
+                f"that one, call its fem.to_h5(path) with a file "
+                f"name that the session does not use.")
+            said.append(text)
+            # Python's default filter shows one text only once.
+            if said.count(text) > 1:
+                text += (f" This is load number {said.count(text)} with "
+                         f"this same description.")
+            warnings.warn(
+                text, PressureDirectionWarning, stacklevel=stacklevel + 1)
+
+    @staticmethod
+    def _solid_sides(faces, elem_tags):
+        """Which sides of each corner-node face have a solid.
+
+        A solid is behind a face when one of the element's own faces has
+        all its corners among the corners of that face.  Three shared
+        corners are not enough: at a crack front, the hexahedron across the
+        crack has them.  *elem_tags* are the elements of the FEMData being
+        built; ``None`` stands for the whole mesh.
+
+        Returns the vector areas along the connectivity, the unit normals
+        of :meth:`_face_outward_normals`, and per face the set of signs
+        that turn that normal away from a solid: empty, ``{1.0}``,
+        ``{-1.0}`` or both.
+        """
+        import gmsh
+
+        tags, xyz, _ = gmsh.model.mesh.getNodes()
+        size = int(max(tags, default=0)) + 1
+        pos = np.zeros((size, 3))
+        pos[np.asarray(tags, dtype=np.int64)] = np.reshape(xyz, (-1, 3))
+
+        loaded = np.zeros(size, dtype=bool)
+        vector_areas, normals = [], []
+        sides: list[set[float]] = [set() for _ in faces]
+        # corners of a face, or of half of a quad -> the faces they lie on
+        users: dict[frozenset[int], list[int]] = {}
+        for k, face in enumerate(faces):
+            loaded[face] = True
+            corners = frozenset(face)
+            for part in {corners} | {corners - {n} for n in face
+                                     if len(corners) == 4}:
+                users.setdefault(part, []).append(k)
+            p = pos[face]
+            fan = np.cross(p[1:-1] - p[0], p[2:] - p[0])
+            vector_areas.append(0.5 * fan.sum(axis=0))
+            length = float(np.linalg.norm(fan[0]))
+            normals.append(fan[0] / length if length > 1e-12
+                           else np.array([0.0, 0.0, 1.0]))
+
+        for etype in gmsh.model.mesh.getElementTypes(3):
+            _, _, _, npe, _, n_corner = (
+                gmsh.model.mesh.getElementProperties(etype))
+            etags, conn = gmsh.model.mesh.getElementsByType(etype)
+            analysed = (np.ones(len(etags), dtype=bool) if elem_tags is None
+                        else np.isin(etags, elem_tags))
+            solids = np.reshape(conn, (-1, npe))[:, :n_corner].astype(np.int64)
+            for n in (3, 4):
+                own = np.reshape(
+                    gmsh.model.mesh.getElementFaceNodes(
+                        etype, n, primary=True), (-1, n)).astype(np.int64)
+                if not len(own):
+                    continue
+                per = len(own) // len(solids)
+                hits = np.flatnonzero(
+                    loaded[own].all(axis=1) & np.repeat(analysed, per))
+                for i in hits:
+                    for k in users.get(frozenset(own[i].tolist()), ()):
+                        p0 = pos[faces[k][0]]
+                        away = ((pos[own[i]] - p0).mean(axis=0)
+                                - (pos[solids[i // per]] - p0).mean(axis=0))
+                        sides[k].add(
+                            1.0 if float(normals[k] @ away) >= 0.0 else -1.0)
+        return vector_areas, normals, sides
+
+    @staticmethod
+    def _n_opposed(faces, vector_areas, outwards) -> int:
+        """How many faces are pushed from the opposite side to a neighbour.
+
+        Neighbours share an edge that exactly two of *faces* use, other
+        than one face that the target names twice.  They run
+        through it in opposite directions when their connectivity normals
+        are on the same side of the surface, also around a fold such as a
+        crack front.  *outwards* ``None`` is the connectivity.
+        """
+        along = [outwards is None or float(a @ outwards[k]) >= 0.0
+                 for k, a in enumerate(vector_areas)]
+        edges: dict[tuple[int, int], list[tuple[int, bool]]] = {}
+        for k, face in enumerate(faces):
+            for a, b in zip(face, face[1:] + face[:1]):
+                edges.setdefault((min(a, b), max(a, b)), []).append(
+                    (k, (a < b) == along[k]))
+        opposed: set[int] = set()
+        for pair in edges.values():
+            if len(pair) == 2 and pair[0][1] == pair[1][1]:
+                i, j = pair[0][0], pair[1][0]
+                if set(faces[i]) != set(faces[j]):
+                    opposed.update((i, j))
+        return len(opposed)
+
     def _target_elements(self, target, source: str = "auto"):
         """Resolve *target* to ``(element_ids, connectivity_rows, dim)``.
 
@@ -1119,26 +1822,18 @@ class LoadsComposite(_DeclarationsMixin):
                 f"(a surface dim=2 or volume dim=3 region)."
             )
         dim = cont[-1]
-        import gmsh
         from apeGmsh.mesh._element_types import element_topology
         eids: list[int] = []
         conns: list[np.ndarray] = []
-        for d, t in dts:
-            if d != dim:
-                continue
-            try:
-                etypes, etags_list, enodes_list = gmsh.model.mesh.getElements(d, t)
-            except Exception:
-                continue
-            for etype, etags, enodes in zip(etypes, etags_list, enodes_list):
-                # The rows go whole to the gravity / body resolvers,
-                # which integrate them by node count.
-                topo = element_topology(etype, dim=dim, integrable=True,
-                                        context=f"load target {target!r}")
-                arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
-                for tag, row in zip(etags, arr):
-                    eids.append(int(tag))
-                    conns.append(row)
+        for _, etype, etags, enodes in self._element_blocks(dts, target, dim):
+            # The rows go whole to the gravity / body resolvers,
+            # which integrate them by node count.
+            topo = element_topology(etype, dim=dim, integrable=True,
+                                    context=f"load target {target!r}")
+            arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
+            for tag, row in zip(etags, arr):
+                eids.append(int(tag))
+                conns.append(row)
         return eids, conns, dim
 
     # ------------------------------------------------------------------
@@ -1161,6 +1856,8 @@ class LoadsComposite(_DeclarationsMixin):
         )
         all_nodes = set(int(t) for t in node_tags)
         records: list = []
+        self._settle_directions()
+        self._noted = {}
         for defn in self.load_defs:
             cfg = _DISPATCH[type(defn)]
             key = (defn.reduction, defn.target_form)
@@ -1174,6 +1871,7 @@ class LoadsComposite(_DeclarationsMixin):
             result = method(resolver, defn, node_map, all_nodes)
             records.extend(result)
         self.load_records = records
+        self._pressed, self._noted = self._noted, {}
         return LoadSet(records)
 
     # ------------------------------------------------------------------
@@ -1183,7 +1881,8 @@ class LoadsComposite(_DeclarationsMixin):
     def _resolve_point(self, resolver, defn, node_map, all_nodes):
         src = getattr(defn, 'target_source', 'auto')
         nodes = self._target_nodes(defn.target, node_map, all_nodes, source=src)
-        return resolver.resolve_point(defn, nodes)
+        return resolver.resolve_point(
+            defn, self._require_nodes(nodes, defn.target))
 
     def _snap_node_xyz(self, xyz, within, within_source, tol,
                        resolver, node_map):
@@ -1202,7 +1901,7 @@ class LoadsComposite(_DeclarationsMixin):
                                         source=within_source)
             if not wnodes:
                 raise ValueError(
-                    "point_closest: 'within' resolved to 0 nodes")
+                    f"point_closest: 'within' {within!r} resolved to 0 nodes")
             idx = np.fromiter(
                 (resolver._node_to_idx[n] for n in wnodes
                  if n in resolver._node_to_idx),
@@ -1346,6 +2045,10 @@ class LoadsComposite(_DeclarationsMixin):
         use ``direction=``/``q_xyz=``.
         """
         import gmsh
+        from apeGmsh.mesh._fem_extract import _source_entity
+        # A partition entity bounds the pieces of the surface, and maybe a
+        # cut.  The model's own curve still bounds the surface itself.
+        curve_tag = _source_entity(1, int(curve_tag))
         upward, _ = gmsh.model.getAdjacencies(1, int(curve_tag))
         surfaces = [int(s) for s in upward]
         if len(surfaces) == 0:
@@ -1452,29 +2155,20 @@ class LoadsComposite(_DeclarationsMixin):
         spatially varying magnitude, element form) so the Gmsh element
         walk lives in one place.
         """
-        import gmsh
         from apeGmsh.mesh._element_types import element_topology
         dts = self._resolve_entities(defn.target, source=src, expected_dim=1)
-        for d, t in dts:
-            if d != 1:
-                continue
-            try:
-                etypes, etags_list, enodes_list = \
-                    gmsh.model.mesh.getElements(d, t)
-            except Exception:
-                continue
-            for etype, etags, enodes in zip(
-                    etypes, etags_list, enodes_list):
-                topo = element_topology(
-                    etype, dim=1, context=f"load target {defn.target!r}")
-                arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
-                tags = np.asarray(etags, dtype=np.int64)
-                for eid, row in zip(tags, arr):
-                    # gmsh lists a line's two end nodes first
-                    n_first, n_last = int(row[0]), int(row[1])
-                    yield (int(eid), row, n_first, n_last,
-                           resolver.coords_of(n_first),
-                           resolver.coords_of(n_last), int(t))
+        for t, etype, etags, enodes in self._element_blocks(
+                dts, defn.target, 1):
+            topo = element_topology(
+                etype, dim=1, context=f"load target {defn.target!r}")
+            arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
+            tags = np.asarray(etags, dtype=np.int64)
+            for eid, row in zip(tags, arr):
+                # gmsh lists a line's two end nodes first
+                n_first, n_last = int(row[0]), int(row[1])
+                yield (int(eid), row, n_first, n_last,
+                       resolver.coords_of(n_first),
+                       resolver.coords_of(n_last), int(t))
 
     def _collect_line_normal_items(self, defn, src, resolver, *,
                                    full: bool, varying: bool = False):
@@ -1490,13 +2184,29 @@ class LoadsComposite(_DeclarationsMixin):
         For the non-varying paths a callable ``defn.magnitude`` is
         sampled once at the edge midpoint (constant per edge).
         """
+        edges = list(self._iter_curve_edges(defn, src, resolver))
+        mag_fn = (lambda p: self._eval_magnitude(defn.magnitude, p))
+        items: list = []
+        for (_eid, row, n_first, n_last, p1, p2, _ct), n_hat in zip(
+                edges, self._edge_normals(defn, edges)):
+            if n_hat is None:
+                continue
+            if varying:
+                items.append(([int(n) for n in row], n_hat, mag_fn))
+                continue
+            q = mag_fn(0.5 * (p1 + p2)) * n_hat
+            if full:
+                items.append(([int(n) for n in row], q))
+            else:
+                items.append((n_first, n_last, q))
+        return items
+
+    def _edge_normals(self, defn, edges: list[tuple]) -> list[np.ndarray | None]:
+        """The unit normal that a positive magnitude pushes along, for each of
+        *edges* (:meth:`_iter_curve_edges`).  ``None`` for an edge without
+        length."""
         away = (np.asarray(defn.away_from, dtype=float)
                 if defn.away_from is not None else None)
-        edges = list(self._iter_curve_edges(defn, src, resolver))
-        if not edges:
-            return []
-        mag_fn = (lambda p: self._eval_magnitude(defn.magnitude, p))
-
         # Plane normal.  away path → one fit over all loaded points
         # (falling back to include away_from when the curves are a
         # single straight segment); surface path → per-curve from the
@@ -1513,30 +2223,16 @@ class LoadsComposite(_DeclarationsMixin):
                 plane_global = self._fit_plane_normal(
                     np.vstack([fit_pts, away.reshape(1, 3)]))
 
-        items: list = []
-        for _eid, row, n_first, n_last, p1, p2, ctag in edges:
+        normals: list[np.ndarray | None] = []
+        for _eid, _row, _nf, _nl, p1, p2, ctag in edges:
             if away is not None:
                 P, sign = plane_global, None
             else:
                 if ctag not in surf_cache:
                     surf_cache[ctag] = self._curve_inplane_frame(ctag)
                 sign, P = surf_cache[ctag]
-            if varying:
-                n_hat = self._edge_normal_q(1.0, p1, p2, P, sign, away)
-                if n_hat is None:
-                    continue
-                items.append(([int(n) for n in row], n_hat, mag_fn))
-                continue
-            mag = self._eval_magnitude(
-                defn.magnitude, 0.5 * (p1 + p2))
-            q = self._edge_normal_q(mag, p1, p2, P, sign, away)
-            if q is None:
-                continue
-            if full:
-                items.append(([int(n) for n in row], q))
-            else:
-                items.append((n_first, n_last, q))
-        return items
+            normals.append(self._edge_normal_q(1.0, p1, p2, P, sign, away))
+        return normals
 
     def _collect_line_vector_items(self, defn, src, resolver, *,
                                    full: bool, varying: bool = False):
@@ -1570,30 +2266,60 @@ class LoadsComposite(_DeclarationsMixin):
 
     def _resolve_line_element(self, resolver, defn, node_map, all_nodes):
         src = getattr(defn, 'target_source', 'auto')
-        if callable(defn.magnitude) and defn.q_xyz is None:
-            dvec = _direction_vec(defn.direction)
-            items: list = []
-            for eid, _row, _nf, _nl, p1, p2, _ct in \
-                    self._iter_curve_edges(defn, src, resolver):
-                mag = self._eval_magnitude(
-                    defn.magnitude, 0.5 * (p1 + p2))
-                q = mag * dvec
-                items.append(
-                    (eid, (float(q[0]), float(q[1]), float(q[2]))))
-            return resolver.resolve_line_element_varying(defn, items)
-        dts = self._resolve_entities(defn.target, source=src, expected_dim=1)
-        import gmsh
-        eids: list[int] = []
-        for d, t in dts:
-            if d != 1:
-                continue
-            try:
-                _, etags_list, _ = gmsh.model.mesh.getElements(d, t)
-            except Exception:
-                continue
-            for etags in etags_list:
-                eids.extend(int(e) for e in etags)
-        return resolver.resolve_line_element(defn, eids)
+        measured = defn.span != (0.0, 1.0) or not np.array_equal(
+            *line_end_values(defn))
+        if not (measured or defn.normal or callable(defn.magnitude)):
+            # The same on every element, wherever it is.
+            dts = self._resolve_entities(
+                defn.target, source=src, expected_dim=1)
+            return resolver.resolve_line_element(defn, [
+                LineElement(int(e)) for _, _, etags, _ in self._element_blocks(
+                    dts, defn.target, 1) for e in etags])
+        edges = list(self._iter_curve_edges(defn, src, resolver))
+        normals = (self._edge_normals(defn, edges) if defn.normal
+                   else [None] * len(edges))
+        at = self._along_lines(defn, edges) if measured else {}
+        records = resolver.resolve_line_element(defn, [
+            LineElement(eid, at[eid] if measured else (0.0, 1.0), (p1, p2), n)
+            for (eid, _r, _nf, _nl, p1, p2, _ct), n in zip(edges, normals)
+            if n is not None or not defn.normal
+        ], self._eval_magnitude)
+        assert records, f"Target {defn.target!r}: no element takes the load."
+        return records
+
+    def _along_lines(
+        self, defn, edges: list[tuple],
+    ) -> dict[int, tuple[float, float]]:
+        """Where the first and the last node of each element are along its
+        line, from 0 to 1 (:class:`LineElement`).
+
+        A line is one curve of the model, with all the pieces that
+        ``partition()`` made of it, or with ``along="chain"`` the curves that
+        touch.  Its length is that of its mesh elements, end to end.
+        """
+        what = f"Target {defn.target!r}"
+        mesh = self._target_mesh or TargetMesh()
+        curve_of = {tag: mesh.sources([(1, tag)], what)[0][1]
+                    for tag in dict.fromkeys(edge[-1] for edge in edges)}
+        # by element: a target can name a curve twice
+        curves: dict[int, dict[int, tuple]] = {}
+        for edge in edges:
+            curves.setdefault(curve_of[edge[-1]], {})[edge[0]] = edge
+        lines = [_line_of(curve, list(own.values()), what)
+                 for curve, own in curves.items()]
+        at: dict[int, tuple[float, float]] = {}
+        for chain in _chains(lines, defn.along, what):
+            steps = [(eid, *step) for line in chain
+                     for eid, step in line.elements.items()]
+            ends = np.cumsum([0.0, *(length for _, length, _ in steps)])
+            if not ends[-1] > 0.0:
+                raise ValueError(
+                    f"{what}: curve {chain[0].tag} has no length.")
+            stations = (ends / ends[-1]).tolist()
+            for (eid, _, forward), i, j in zip(
+                    steps, stations, stations[1:]):
+                at[eid] = (i, j) if forward else (j, i)
+        return at
 
     def _resolve_surface_tributary(self, resolver, defn, node_map, all_nodes):
         src = getattr(defn, 'target_source', 'auto')
@@ -1602,7 +2328,7 @@ class LoadsComposite(_DeclarationsMixin):
         # projects against the (sign-independent) connectivity normal in
         # the resolver, and traction is orientation-free.
         outwards = (
-            self._face_outward_normals(faces)
+            self._pressure_outwards(resolver, defn)
             if defn.mode == "pressure" else None
         )
         return resolver.resolve_surface_tributary(
@@ -1612,22 +2338,19 @@ class LoadsComposite(_DeclarationsMixin):
     def _resolve_surface_consistent(self, resolver, defn, node_map, all_nodes):
         src = getattr(defn, 'target_source', 'auto')
         faces = self._target_faces_full(defn.target, source=src)
-        return resolver.resolve_surface_consistent(defn, faces)
+        outwards = (
+            self._pressure_outwards(resolver, defn)
+            if defn.mode == "pressure" else None
+        )
+        return resolver.resolve_surface_consistent(
+            defn, faces, outwards=outwards,
+        )
 
     def _resolve_surface_element(self, resolver, defn, node_map, all_nodes):
         src = getattr(defn, 'target_source', 'auto')
         dts = self._resolve_entities(defn.target, source=src, expected_dim=2)
-        import gmsh
-        eids: list[int] = []
-        for d, t in dts:
-            if d != 2:
-                continue
-            try:
-                _, etags_list, _ = gmsh.model.mesh.getElements(d, t)
-            except Exception:
-                continue
-            for etags in etags_list:
-                eids.extend(int(e) for e in etags)
+        eids = [int(e) for _, _, etags, _ in self._element_blocks(
+            dts, defn.target, 2) for e in etags]
         return resolver.resolve_surface_element(defn, eids)
 
     def _resolve_gravity_tributary(self, resolver, defn, node_map, all_nodes):
@@ -1650,6 +2373,11 @@ class LoadsComposite(_DeclarationsMixin):
         _, conns, dim = self._target_elements(defn.target, source=src)
         return resolver.resolve_body_tributary(defn, conns, dim or 3)
 
+    def _resolve_body_consistent(self, resolver, defn, node_map, all_nodes):
+        src = getattr(defn, 'target_source', 'auto')
+        _, conns, dim = self._target_elements(defn.target, source=src)
+        return resolver.resolve_body_consistent(defn, conns, dim or 3)
+
     def _resolve_body_element(self, resolver, defn, node_map, all_nodes):
         src = getattr(defn, 'target_source', 'auto')
         eids, _, _ = self._target_elements(defn.target, source=src)
@@ -1657,8 +2385,9 @@ class LoadsComposite(_DeclarationsMixin):
 
     def _resolve_face_load(self, resolver, defn, node_map, all_nodes):
         src = getattr(defn, 'target_source', 'auto')
-        nodes = self._target_nodes(defn.target, node_map, all_nodes,
-                                   source=src, expected_dim=2)
+        nodes = self._require_nodes(
+            self._target_nodes(defn.target, node_map, all_nodes,
+                               source=src, expected_dim=2), defn.target)
         faces: list[list[int]] | None = None
         outwards: list[np.ndarray] | None = None
         if defn.magnitude != 0.0 and defn.normal:
@@ -1825,9 +2554,29 @@ class _SurfaceLoads:
                  basis="lagrange", name=None) -> SurfaceLoadDef:
         """Scalar pressure normal to each face.
 
-        Positive ``magnitude`` pushes *into* the face (opposite the
-        outward normal).  The normal is computed from the mesh at
-        resolution time.
+        Positive ``magnitude`` pushes into the solid behind the face, in
+        both reductions.  The mesh gives the side at resolution time.
+
+        The direction is not clear when a face has a solid on both sides,
+        when only some of the faces have a solid behind them, or when
+        neighbouring faces are pushed from opposite sides (shells whose
+        normals disagree, for example).  The load is then applied with
+        the direction it always had, which depends on the mesh, and a
+        :class:`PressureDirectionWarning` asks you to check the resultant.
+        For a flat target, :meth:`traction` takes the direction from its
+        vector.
+
+        Only the solids in the analysis count.  A shell with none behind it
+        is pushed against the normal of its elements, with one exception:
+        if the shell is a face of a CAD volume that is meshed but not
+        analysed (``get_fem_data(dim=2)``), the tributary reduction pushes
+        into that volume.  The two reductions can then have opposite signs,
+        without a warning.  The file that ``g.end()`` or ``g.save()`` writes
+        holds that volume, and a :class:`PressureDirectionWarning` says when
+        the load has the opposite direction there.
+
+        This holds for the nodal form.  ``target_form="element"`` records
+        the magnitude on each face element and does not look at the solids.
 
         With ``reduction="consistent"``, ``basis`` selects the shape
         functions the pressure is integrated against (ADR 0091): pass

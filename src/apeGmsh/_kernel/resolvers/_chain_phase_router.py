@@ -489,19 +489,20 @@ def _route_embedded(fem: "FEMData", source, defn) -> "FEMData":
     chain-phase ``FEMDataSource``: pulls Kuhn-decomposed sub-tets via
     :meth:`FEMDataSource.host_subelements_for`, gathers embedded node
     ids via :meth:`FEMDataSource.nodes_for`, drops embedded nodes that
-    coincide with host corners (already rigidly attached via shared
+    are nodes of the host elements (already rigidly attached via shared
     connectivity), then runs
     :meth:`ConstraintResolver.resolve_embedded` — the same pure-numpy
     resolver the build-phase path uses.
 
-    Returns the ``fem`` unchanged when no embedded nodes survive the
-    coincident-corner filter (no records to append).  Resolver-side
+    Returns the ``fem`` unchanged, with a warning, when no embedded node
+    survives that filter (no records to append).  Resolver-side
     fail-louds (e.g. a slave node lying outside every host element)
     propagate as :class:`ValueError` — chain-phase callers see the
     same errors the build path raises.
     """
     from apeGmsh._kernel.resolvers._constraint_resolver import (
         ConstraintResolver,
+        not_host_nodes,
     )
 
     # Host sub-elements via the FEMDataSource Phase 2 method.  Raises
@@ -524,15 +525,15 @@ def _route_embedded(fem: "FEMData", source, defn) -> "FEMData":
         # broker would have raised in nodes_for already).
         return fem
 
-    # Drop embedded nodes that coincide with host corners — they're
+    # Drop embedded nodes that are nodes of the host — they're
     # already rigidly attached via shared connectivity.  Build-phase
     # parity: ``_resolve_embedded`` does the same dedup at
     # ConstraintsComposite.py.
-    host_corner_nodes = {int(t) for t in np.unique(host_elems)}
-    embedded_nodes -= host_corner_nodes
+    embedded_nodes = not_host_nodes(
+        defn, embedded_nodes, source._nodes_from_element_ids(
+            source._element_ids_for_target(defn.master_label)))
     if not embedded_nodes:
-        # Every embedded node was already a host corner — nothing to
-        # resolve, no records to append, fem unchanged.
+        # Nothing to resolve, no records to append, fem unchanged.
         return fem
 
     resolver = _build_resolver(fem, ConstraintResolver)

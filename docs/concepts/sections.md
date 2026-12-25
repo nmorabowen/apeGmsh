@@ -60,7 +60,9 @@ Two knobs matter in practice. `translate` and `rotate` place the section
 (built at the origin, using the same axis–angle convention as
 `g.model.transforms.rotate`), and `lc` sets a local target element size on
 the section's points — the default imposes no constraint, so the global size
-governs unless you say otherwise. After placing several members you
+governs unless you say otherwise. A section is the same shape whatever the
+model already holds, and it leaves the other shapes as they are, also where it
+stands on top of them. After placing several members you
 `g.parts.fragment_all()` for a conformal mesh at the joints, exactly as with
 any other geometry.
 
@@ -71,7 +73,9 @@ around: reach for it when one column design repeats twenty times. A section
 is a *one-off parametric member* that exists only in the assembly session:
 reach for it when this girder, with these plate dimensions, appears once.
 Parts survive session restarts; sections are rebuilt by the script that
-declared them — which, for parametric work, is precisely what you want.
+declared them — which, for parametric work, is precisely what you want. The
+functions of `apeGmsh.sections` (`sections.W_solid(...)`) return a Part; you can
+call them before you open the session or while it is open.
 
 ## Sections you declare: `ops.section`
 

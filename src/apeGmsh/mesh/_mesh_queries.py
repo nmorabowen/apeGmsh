@@ -7,6 +7,8 @@ get_element_qualities, quality_report.
 """
 from __future__ import annotations
 
+import sys
+from contextlib import nullcontext
 from typing import TYPE_CHECKING
 
 import gmsh
@@ -55,7 +57,13 @@ class _Queries:
         return_parametric: bool = False,
     ) -> dict:
         """
-        Query mesh nodes.
+        Query mesh nodes, as ``gmsh.model.mesh.getNodes`` gives them.
+
+        For one ``(dim, tag)`` these are not always the nodes of its
+        elements, even with ``include_boundary=True``: Gmsh leaves out those
+        of lines and points embedded in it, and after ``partition()`` the
+        nodes are on partition entities, not on the original one.  For the
+        nodes of a target use ``fem.nodes.select``.
 
         Returns
         -------
@@ -86,7 +94,11 @@ class _Queries:
         tag: int = -1,
     ) -> dict:
         """
-        Query mesh elements.
+        Query mesh elements, as ``gmsh.model.mesh.getElements`` gives them.
+
+        After ``partition()`` the elements are on partition entities, and an
+        original ``(dim, tag)`` has none.  For the elements of a target use
+        ``fem.elements.select``.
 
         Returns
         -------
@@ -198,8 +210,15 @@ class _Queries:
         # re-extract and never poison the cache.
         is_default = (dim is None and remove_orphans is False)
         has_cache = hasattr(parent, "_fem_is_fresh")
+        # A save compares its pressures with the last extraction the user
+        # made, so one that the library makes (a save, a viewer) is not it.
+        by_user = not sys._getframe(1).f_globals.get(
+            "__name__", "").startswith("apeGmsh.")
         if is_default and has_cache and parent._fem_is_fresh():
             cached = parent._fem
+            parent.loads._settle_directions()
+            if by_user:
+                parent.loads._settle_directions(parent.loads._pressed_full)
             self._mesh._log(
                 f"get_fem_data(dim={dim}) -> cached "
                 f"{cached.info.n_nodes} nodes, "
@@ -238,8 +257,10 @@ class _Queries:
             )
             return base_fem
 
-        result = FEMData.from_gmsh(
-            dim=dim, session=parent, remove_orphans=remove_orphans)
+        with (parent.loads._claimed_directions(full=is_default, by_user=by_user)
+              if has_cache else nullcontext()):
+            result = FEMData.from_gmsh(
+                dim=dim, session=parent, remove_orphans=remove_orphans)
 
         self._mesh._log(
             f"get_fem_data(dim={dim}) -> "

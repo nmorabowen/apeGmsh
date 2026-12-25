@@ -37,7 +37,7 @@ beside a fork build that name is a second module with its own, empty domain. Run
 Bézier, …) on a stock build fails loud at the live boundary; deck emission
 (`.tcl`/`.py`) needs no fork installed. A deck with a type stock accepts and
 gets wrong (`TenNodeTetrahedron`, any fork-only integrator) checks for the fork
-at its start and stops on stock (exit code 1 for the py deck, but 0 for the Tcl
+at its start (a streamed deck checks an integrator just before its line) and stops on stock (exit code 1 for the py deck, but 0 for the Tcl
 one: `OpenSees.exe` returns 0 after any Tcl error, so read the log); under
 `OpenSeesTarget(mode="stock")` `ops.tcl` / `ops.py` raise `BridgeError` for it
 and write nothing.
@@ -424,6 +424,8 @@ ops.element.LadrunoMembrane(
 # 2. Trigger membrane surface load and/or partial/trapezoidal beam loads inside a Plain pattern
 with ops.pattern.Plain(series=ops.timeSeries.Linear()) as p:
     p.surface_load(pg="Slab")
+    # span and ramp are per ELEMENT (as in OpenSees): right only with one element per beam.
+    # Along a beam with several elements: g.loads.line(..., target_form="element", span=, magnitude=(a, b))
     p.beam_uniform(pg="Beams", wy=(-4e3, -8e3), span=(0.25, 0.75))
 
 # 3. Reconstruct exact piecewise-cubic V(x) and M(x) span diagrams from endpoint forces + sub-segment loads

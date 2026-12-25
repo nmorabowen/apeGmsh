@@ -21,6 +21,7 @@ needs. Only the Ladruno fork has the element.
 from __future__ import annotations
 
 import math
+import warnings
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, fields
 from typing import TYPE_CHECKING
@@ -39,13 +40,23 @@ if TYPE_CHECKING:
     from .apesees import apeSees
     from .emitter.base import Emitter
 
-__all__ = ["ALL_AEM", "Blocks", "Concrete", "Elastic", "Steel"]
+__all__ = ["AEMShearStrengthWarning", "ALL_AEM", "Blocks", "Concrete", "Elastic", "Steel"]
+
+
+class AEMShearStrengthWarning(UserWarning):
+    """Aligned blocks of this concrete crack in shear well above ``ft``."""
 
 
 def _check(owner: object, positive: tuple[str, ...], not_negative: tuple[str, ...]) -> None:
     for f in fields(owner):  # type: ignore[arg-type]
         value = getattr(owner, f.name)
         where = f"{type(owner).__name__}.{f.name}"
+        if f.type == "bool":
+            if not isinstance(value, bool):
+                raise ValueError(f"{where} must be True or False, got {value!r}")
+            continue
+        if value is None and f.default is None:
+            continue
         if isinstance(value, (bool, str)) or not math.isfinite(value):
             raise ValueError(f"{where} must be a finite number, got {value!r}")
         if f.name in positive and value <= 0:
@@ -77,7 +88,16 @@ class Concrete:
     ``tau0`` and ``mu`` are the Coulomb cohesion and friction, and
     ``residual_shear`` is the share of ``tau0`` a crack keeps. ``eps_c0`` and
     ``eps_cu`` are the strains at peak stress and at crushing. A spring that
-    has failed keeps ``min_stiffness`` times its stiffness.
+    has failed keeps ``min_stiffness`` times its stiffness. ``GfII`` is the
+    fracture energy in shear, ``Gf`` if left out.
+
+    ``principal`` sets when a face cracks. False: on the straight line between
+    ``ft`` in tension and ``tau0`` in shear. In uniform shear, blocks aligned
+    with the load then crack at ``tau0``, so keep it near ``ft``. True: when the
+    principal tension of the blocks beside the face reaches ``ft``, or its shear
+    passes ``tau0 - mu * stress``, tension positive. That needs ``G > 0``,
+    ``tau0 >= mu * ft`` and a Ladruno build with ``-principal``
+    (nmorabowen/OpenSees#1489).
     """
 
     E: float
@@ -92,9 +112,11 @@ class Concrete:
     eps_cu: float = 0.006
     residual_shear: float = 0.25
     min_stiffness: float = 1.0e-4
+    GfII: float | None = None
+    principal: bool = False
 
     def __post_init__(self) -> None:
-        _check(self, ("E", "ft", "fc", "Gf", "w_sep", "eps_c0"),
+        _check(self, ("E", "ft", "fc", "Gf", "w_sep", "eps_c0", "GfII"),
                ("G", "tau0", "mu", "residual_shear", "min_stiffness"))
         if self.eps_cu < self.eps_c0:
             raise ValueError("Concrete.eps_cu must be at least eps_c0")
@@ -102,11 +124,35 @@ class Concrete:
             raise ValueError(
                 f"Concrete cannot reach fc={self.fc:g} at eps_c0={self.eps_c0:g} with "
                 f"E={self.E:g}: E * eps_c0 must be at least fc")
+        if self.principal:
+            if self.G <= 0 or self.tau0 <= 0:
+                raise ValueError(
+                    f"Concrete.principal needs G > 0 and tau0 > 0, got G={self.G:g} and "
+                    f"tau0={self.tau0:g}: give both, or leave principal out")
+            if self.tau0 < self.mu * self.ft * (1.0 - 1.0e-12):
+                raise ValueError(
+                    f"Concrete.principal needs tau0 >= mu * ft = {self.mu * self.ft:g}, got "
+                    f"{self.tau0:g}: raise tau0 or lower mu, or friction cracks a face in "
+                    "tension before ft")
 
-    @property
-    def longest_spring(self) -> float:
-        """The spring length from which cracking would snap back."""
-        return 2.0 * self.E * self.Gf / self.ft**2
+    def longest_spring(self, *, grid: bool) -> float:
+        """The spring length from which cracking snaps back, on a face in a grid
+        or in a single row.
+
+        The least over every mix of tension and shear that can crack the face,
+        sampled as the fork does in ``p4aLongestSpringLength``.
+        """
+        G = self.G * (1 + grid)  # as -gridShear does
+        if not G * self.tau0:
+            return 2.0 * self.E * self.Gf / self.ft**2
+        u = np.linspace(0.0, 1.0, 2001)
+        s, t = self.ft * (1.0 - u), self.tau0 * u
+        if self.principal:  # the friction line down to ft, then ft with less shear
+            t = np.maximum(self.tau0 - self.mu * s, 0.0)
+            s, t = np.append(s, np.full_like(s, self.ft)), np.append(t, t[0] * u)
+        energy = self.Gf * s**2 + (self.GfII or self.Gf) * t**2
+        return float(np.min(
+            2.0 * energy / (self.ft * np.hypot(s, t) * (s**2 / self.E + t**2 / G))))
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -286,6 +332,10 @@ class _AEMInterface2D(Element):
             args += ["-concrete", m.ft, m.fc, m.eps_c0, m.eps_cu, m.tau0, m.mu,
                      m.residual_shear, *STRAIN_LIMITS, "-gf", m.Gf, "-wSep", m.w_sep,
                      "-minStiff", m.min_stiffness]
+            if m.GfII is not None:
+                args += ["-gfII", m.GfII]
+            if m.principal:
+                args += ["-principal", *(float(v) for v in g.volume[g.interface_blocks[e]])]
         if b.keep_bars:
             args.append("-keepRebarOnSep")
         lo, hi = np.searchsorted(g.crossing_interfaces, [e, e + 1])
@@ -402,9 +452,21 @@ def _check_materials(
         m = materials[label]
         if not isinstance(m, Concrete):
             continue
-        spring = graph.lengths[graph.interface_materials == k]
-        if len(spring) and spring.max() >= m.longest_spring:
+        faces = graph.interface_materials == k
+        spring = graph.lengths[faces]
+        limit = np.where(graph.interface_grid[faces], m.longest_spring(grid=True),
+                         m.longest_spring(grid=False))
+        if np.any(spring >= limit * (1.0 - 1.0e-9)):  # the fork's margin
+            worst = int(np.argmax(spring / limit))
+            tension = 2.0 * m.E * m.Gf / m.ft**2
+            why, cure = (("2 E Gf / ft^2", "raise Gf") if limit[worst] >= tension * (1.0 - 1.0e-12)
+                         else ("tension and shear together", "raise GfII, or lower tau0"))
             raise ValueError(
-                f"AEM.SNAP_BACK: the longest springs of {label!r} are {spring.max():.3g} long, "
-                f"and cracking snaps back from {m.longest_spring:.3g} (2 E Gf / ft^2). Refine "
-                "the mesh there")
+                f"AEM.SNAP_BACK: {label!r} has springs {spring[worst]:.3g} long, and cracking "
+                f"snaps back from {limit[worst]:.3g} ({why}). Refine the mesh there, {cure}")
+        if not m.principal and m.tau0 > 1.5 * m.ft:
+            warnings.warn(
+                f"AEM.SHEAR_STRENGTH: {label!r} has tau0 = {m.tau0 / m.ft:.3g} ft. In uniform "
+                "shear, blocks aligned with the load crack at tau0 and not at ft, so their shear "
+                "strength is too high by that factor. Set tau0 near ft, or principal=True where "
+                "a web in shear governs", AEMShearStrengthWarning, stacklevel=3)

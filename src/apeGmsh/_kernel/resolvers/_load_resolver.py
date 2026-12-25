@@ -17,6 +17,9 @@ Shape-function quadrature for the consistent reduction lives in
 """
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
+from typing import Any, NamedTuple
+
 import numpy as np
 from numpy import ndarray
 
@@ -204,6 +207,91 @@ def _accum_to_records(
             source=source,
         ))
     return out
+
+
+class LineElement(NamedTuple):
+    """A mesh element of a loaded line, for
+    :meth:`LoadResolver.resolve_line_element`.
+
+    ``at`` is where its two nodes are along the line, from 0 at the first
+    point of the line to 1 at the last one.  They run down in an element that
+    is oriented against the line.  The default is an element that is a line
+    of its own.  ``ends`` are the coordinates of the two nodes, for a callable
+    magnitude, and ``normal`` is the direction of a load with ``normal=True``.
+    """
+    element_id: int
+    at: tuple[float, float] = (0.0, 1.0)
+    ends: tuple[ndarray, ndarray] | None = None
+    normal: ndarray | None = None
+
+
+#: How near a node an end of a span has to be to end at the node, as a
+#: fraction of the line.
+_AT_NODE = 1e-6
+
+
+def _loaded_part(
+    at: tuple[float, float], span: tuple[float, float],
+) -> tuple[tuple[float, float], tuple[float, float]] | None:
+    """The part of an element that *span* covers, ``None`` if it covers none.
+
+    ``(aL, bL)`` in the element, from its first node, and where those two
+    points are in the span: 0 at its start, 1 at its end.
+    """
+    a, b = span
+    lo, hi = min(at), max(at)
+    # Never so much that both ends of the span reach the same node.
+    near = min(_AT_NODE, 0.25 * (b - a))
+    start, end = (
+        next((node for node in (lo, hi) if abs(x - node) <= near), x)
+        for x in (a, b))
+    u, v = max(lo, start), min(hi, end)
+    if u >= v:
+        return None
+    a_l, b_l = (u - lo) / (hi - lo), (v - lo) / (hi - lo)
+    t_a = 0.0 if u == start else (u - a) / (b - a)
+    t_b = 1.0 if v == end else (v - a) / (b - a)
+    if at[0] > at[1]:
+        return (1.0 - b_l, 1.0 - a_l), (t_b, t_a)
+    return (a_l, b_l), (t_a, t_b)
+
+
+def line_end_values(defn: LineLoadDef) -> tuple[Any, Any]:
+    """The load of *defn* at the two ends of its span, equal without a ramp.
+
+    Two vectors for ``q_xyz``, else two sizes along the direction or the
+    normal: ``normal=True`` reads the magnitude only, as in nodal form.  A
+    callable magnitude has no ends: it gives two zeros, which are no ramp.
+    """
+    if defn.q_xyz is not None and not defn.normal:
+        q = defn.q_xyz
+        if not isinstance(q, (tuple, list)):
+            raise ValueError(
+                f"LineLoadDef.q_xyz must be a 3-tuple or 2-tuple of 3-tuples, got {q!r}."
+            )
+        if len(q) == 2 and all(isinstance(v, (tuple, list)) for v in q):
+            if any(len(v) != 3 for v in q):
+                raise ValueError(
+                    "LineLoadDef.q_xyz trapezoidal 2-tuple requires two 3-tuples, "
+                    f"got {q!r}."
+                )
+            return np.array(q[0], dtype=float), np.array(q[1], dtype=float)
+        if len(q) != 3:
+            raise ValueError(
+                f"LineLoadDef.q_xyz must be a 3-tuple or 2-tuple of 3-tuples, got {q!r}."
+            )
+        vector = np.array(q, dtype=float)
+        return vector, vector
+    if callable(defn.magnitude):
+        return 0.0, 0.0
+    if isinstance(defn.magnitude, (tuple, list)):
+        if len(defn.magnitude) != 2:
+            raise ValueError(
+                f"LineLoadDef.magnitude tuple must have length 2, got {defn.magnitude!r}."
+            )
+        return float(defn.magnitude[0]), float(defn.magnitude[1])
+    size = float(defn.magnitude)
+    return size, size
 
 
 # ======================================================================
@@ -523,9 +611,9 @@ class LoadResolver:
 
         *elements* is a list of connectivity rows (each is an array
         of node IDs).  Each element contributes ``ρ·measure·g`` total,
-        split equally among its nodes, where *measure* is the element
-        volume for ``dim == 3`` and its area for ``dim == 2`` (so
-        ``density`` is mass-per-volume in 3D, mass-per-area in 2D).
+        split equally among **all** its nodes (the ten of a tet10, not
+        its four corners), where *measure* is the element volume for
+        ``dim == 3`` and its area for ``dim == 2`` (so ``density`` is mass-per-volume in 3D, mass-per-area in 2D).
         """
         if defn.density is None:
             raise ValueError(
@@ -699,6 +787,7 @@ class LoadResolver:
         self,
         defn: SurfaceLoadDef,
         faces: list[list[int]],
+        outwards: list[ndarray] | None = None,
     ) -> list[NodalLoadRecord]:
         """Consistent surface load via shape-function integration.
 
@@ -710,6 +799,11 @@ class LoadResolver:
         For ``mode="pressure"`` the pressure follows the curved face
         normal evaluated at each Gauss point.  Any other node count
         raises :class:`NotImplementedError`.
+
+        ``outwards`` (per face, as in :meth:`resolve_surface_tributary`)
+        sets which way that normal points: a face whose connectivity
+        normal opposes its entry is integrated with the opposite sign.
+        ``None`` keeps the connectivity orientation.
 
         For ``mode="shear"`` the global reference vector is projected
         onto each face's average tangent plane (exact for flat faces;
@@ -730,10 +824,13 @@ class LoadResolver:
             d = np.asarray(defn.direction, dtype=float)
             d = d / (np.linalg.norm(d) + 1e-30)
         accum: dict[int, ndarray] = {}
-        for face in faces:
+        for k, face in enumerate(faces):
             face = list(face)
             coords = np.array([self.coords_of(n) for n in face])
             weights, normals = integrate_face(coords, len(face), basis=basis)
+            if outwards is not None and float(
+                    np.dot(np.sum(normals, axis=0), outwards[k])) < 0.0:
+                normals = -normals
             d_shear = None
             if defn.mode == "shear":
                 # Face-average normal (∫ n dA over the face), then the
@@ -764,21 +861,122 @@ class LoadResolver:
         elements: list[ndarray],
         dim: int = 3,
     ) -> list[NodalLoadRecord]:
-        """Consistent gravity reduction.
+        """Consistent gravity: ``ρ·g·∫ N_i dΩ`` per element node.
 
-        For tet4 / hex8 with constant density, the consistent vector
-        equals the tributary vector (each node gets V/n × ρ × g).
-
-        The same equal split is **exact** for the quadratic Bernstein
-        simplex elements (``basis="bernstein"``, ADR 0091): every
-        BezierTet10 basis function integrates to V/10 and every
-        BezierTri6 one to A/6, so a constant body force lands equally
-        on all control points. For higher-order *Lagrange* elements
-        (tet10/hex20) the equal split remains an approximation with the
-        correct per-element resultant (the true Lagrange-consistent
-        vector puts negative shares on tet10 corners).
+        See :meth:`_resolve_body_force_consistent`.
         """
-        return self.resolve_gravity_tributary(defn, elements, dim)
+        if defn.density is None:
+            raise ValueError(
+                "GravityLoadDef requires explicit density for consistent "
+                "reduction. Either set density= or use target_form='element' "
+                "to defer to the solver."
+            )
+        if self._is_bernstein(defn, elements, dim):
+            return self._tag_basis(
+                defn, elements, dim,
+                self.resolve_gravity_tributary(defn, elements, dim))
+        return self._resolve_body_force_consistent(
+            defn, defn.density * np.asarray(defn.g, dtype=float),
+            elements, dim)
+
+    def resolve_body_consistent(
+        self,
+        defn: BodyLoadDef,
+        elements: list[ndarray],
+        dim: int = 3,
+    ) -> list[NodalLoadRecord]:
+        """Consistent body force: ``b·∫ N_i dΩ`` per element node.
+
+        See :meth:`_resolve_body_force_consistent`.
+        """
+        if self._is_bernstein(defn, elements, dim):
+            return self._tag_basis(
+                defn, elements, dim,
+                self.resolve_body_tributary(defn, elements, dim))
+        return self._resolve_body_force_consistent(
+            defn, np.asarray(defn.force_per_volume, dtype=float),
+            elements, dim)
+
+    def _resolve_body_force_consistent(
+        self,
+        defn: GravityLoadDef | BodyLoadDef,
+        intensity: ndarray,
+        elements: list[ndarray],
+        dim: int,
+    ) -> list[NodalLoadRecord]:
+        """``intensity · ∫ N_i dΩ`` against the Lagrange shape functions.
+
+        Integrated on each element's own isoparametric map, so curved
+        and distorted elements are covered.  The equal (tributary)
+        split is the same vector only on tet4 / tri3 and on
+        parallelepiped hex8 / wedge6 and parallelogram quad4.  On a
+        straight-sided tet10 the corners get ``-V/20`` and the
+        mid-edges ``+V/5``; hex20 and quad8 corners are negative too.
+
+        ``defn.basis == "bernstein"`` (ADR 0091) does not come here: on
+        the straight-sided Bézier simplices every control point's
+        function integrates to ``V/n``, which is the equal split.
+        """
+        from .._consistent_quadrature import integrate_cells
+
+        by_n: dict[int, list[int]] = {}
+        for i, row in enumerate(elements):
+            by_n.setdefault(len(row), []).append(i)
+        weights: list[ndarray] = [np.empty(0)] * len(elements)
+        for idxs in by_n.values():
+            conn_idx = np.array(
+                [[self._node_to_idx[int(t)] for t in elements[i]]
+                 for i in idxs], dtype=np.intp)
+            for i, w in zip(
+                    idxs, integrate_cells(self.node_coords[conn_idx], dim)):
+                weights[i] = w
+        accum: dict[int, ndarray] = {}
+        for conn_row, w in zip(elements, weights):
+            for nid, w_i in zip(conn_row, w):
+                f3 = intensity * w_i
+                _accumulate_nodal(
+                    accum, int(nid),
+                    np.array([f3[0], f3[1], f3[2], 0.0, 0.0, 0.0]))
+        return self._tag_basis(defn, elements, dim, _accum_to_records(
+            accum, pattern=defn.pattern, name=defn.name, source=defn.kind))
+
+    @staticmethod
+    def _is_bernstein(
+        defn: GravityLoadDef | BodyLoadDef,
+        elements: list[ndarray],
+        dim: int,
+    ) -> bool:
+        """Whether *defn* asks for the Bernstein vector; refuses non-simplices."""
+        if getattr(defn, "basis", "lagrange") != "bernstein":
+            return False
+        simplex = (3, 6) if dim == 2 else (4, 10)
+        bad = sorted({len(r) for r in elements} - set(simplex))
+        if bad:
+            raise NotImplementedError(
+                f"basis='bernstein' supports the simplex family only (node "
+                f"counts {simplex} in {dim}-D); target {defn.target!r} has "
+                f"{bad}-node elements. The Bézier elements are "
+                f"BezierTri6 and BezierTet10."
+            )
+        return True
+
+    @staticmethod
+    def _tag_basis(
+        defn: GravityLoadDef | BodyLoadDef,
+        elements: list[ndarray],
+        dim: int,
+        records: list[NodalLoadRecord],
+    ) -> list[NodalLoadRecord]:
+        """Stamp the basis where it matters: quadratic elements (ADR 0091).
+
+        On degree-1 elements the bases coincide and the records stay
+        basis-insensitive (``None``).
+        """
+        quadratic = (6, 8, 9) if dim == 2 else (10, 20, 27)
+        if any(len(r) in quadratic for r in elements):
+            for rec in records:
+                rec.basis = getattr(defn, "basis", "lagrange")
+        return records
 
     # ------------------------------------------------------------------
     # Element-form output (eleLoad-style commands)
@@ -787,122 +985,65 @@ class LoadResolver:
     def resolve_line_element(
         self,
         defn: LineLoadDef,
-        element_ids: list[int],
+        elements: Iterable[LineElement],
+        sample: Callable[[object, ndarray], float] | None = None,
     ) -> list[ElementLoadRecord]:
-        """Emit one ElementLoadRecord per beam element with beamUniform params."""
-        span = getattr(defn, "span", (0.0, 1.0))
-        a_l, b_l = float(span[0]), float(span[1])
-        if not (0.0 <= a_l < b_l <= 1.0):
-            raise ValueError(
-                f"LineLoadDef.span=(aL, bL) requires 0.0 <= aL < bL <= 1.0, "
-                f"got ({a_l}, {b_l})."
-            )
-        if defn.q_xyz is not None:
-            if (
-                isinstance(defn.q_xyz, (tuple, list))
-                and len(defn.q_xyz) == 2
-                and isinstance(defn.q_xyz[0], (tuple, list))
-                and isinstance(defn.q_xyz[1], (tuple, list))
-            ):
-                q1, q2 = defn.q_xyz
-                if len(q1) != 3 or len(q2) != 3:
-                    raise ValueError(
-                        "LineLoadDef.q_xyz trapezoidal 2-tuple requires two 3-tuples, "
-                        f"got {defn.q_xyz!r}."
-                    )
-                qx1, qy1, qz1 = float(q1[0]), float(q1[1]), float(q1[2])
-                qx2, qy2, qz2 = float(q2[0]), float(q2[1]), float(q2[2])
-            else:
-                if not isinstance(defn.q_xyz, (tuple, list)) or len(defn.q_xyz) != 3:
-                    raise ValueError(
-                        f"LineLoadDef.q_xyz must be a 3-tuple or 2-tuple of 3-tuples, got {defn.q_xyz!r}."
-                    )
-                qx1, qy1, qz1 = (
-                    float(defn.q_xyz[0]),
-                    float(defn.q_xyz[1]),
-                    float(defn.q_xyz[2]),
-                )
-                qx2, qy2, qz2 = qx1, qy1, qz1
-        else:
-            dvec = _direction_vec(defn.direction)
-            if isinstance(defn.magnitude, (tuple, list)):
-                if len(defn.magnitude) != 2:
-                    raise ValueError(
-                        f"LineLoadDef.magnitude tuple must have length 2, got {defn.magnitude!r}."
-                    )
-                v1 = float(defn.magnitude[0]) * dvec
-                v2 = float(defn.magnitude[1]) * dvec
-                qx1, qy1, qz1 = float(v1[0]), float(v1[1]), float(v1[2])
-                qx2, qy2, qz2 = float(v2[0]), float(v2[1]), float(v2[2])
-            else:
-                v = float(defn.magnitude) * dvec
-                qx1, qy1, qz1 = float(v[0]), float(v[1]), float(v[2])
-                qx2, qy2, qz2 = qx1, qy1, qz1
+        """Emit the ``beamUniform`` record of each loaded beam element.
 
-        is_full_span = a_l == 0.0 and b_l == 1.0
-        is_uniform = (qx1, qy1, qz1) == (qx2, qy2, qz2)
-        out: list[ElementLoadRecord] = []
-        for eid in element_ids:
-            if is_full_span and is_uniform:
-                params: dict[str, object] = {"wx": qx1, "wy": qy1, "wz": qz1}
-            else:
-                params = {
-                    "wx": qx1,
-                    "wy": qy1,
-                    "wz": qz1,
-                    "wx_end": qx2,
-                    "wy_end": qy2,
-                    "wz_end": qz2,
-                    "aL": a_l,
-                    "bL": b_l,
-                }
-            out.append(ElementLoadRecord(
-                pattern=defn.pattern,
-                name=defn.name,
-                element_id=int(eid),
-                load_type="beamUniform",
-                params=params,
-            ))
-        return out
+        ``span`` and the two ends of a ramp are measured along the line,
+        and each element says where it is on it (:class:`LineElement`).
+        The record holds the element's own part of the load.  An element
+        outside the span gets none, and one that has a constant load over
+        its whole length gets ``wx``, ``wy``, ``wz`` only.
 
-    def resolve_line_element_varying(
-        self,
-        defn: LineLoadDef,
-        items: list[tuple[int, tuple[float, float, float]]],
-    ) -> list[ElementLoadRecord]:
-        """Per-element ``beamUniform`` for a spatially varying line load.
-
-        *items* is a list of ``(element_id, (wx, wy, wz))`` pairs — the
-        composite has already sampled the callable ``magnitude`` at each
-        element's midpoint, so each element gets its own constant
-        ``beamUniform`` (the only thing OpenSees ``eleLoad`` supports).
+        A callable ``magnitude`` gives the value at the middle of the loaded
+        part of each element, through *sample* ``(magnitude, xyz)``.
         """
-        span = getattr(defn, "span", (0.0, 1.0))
-        a_l, b_l = float(span[0]), float(span[1])
-        is_full_span = a_l == 0.0 and b_l == 1.0
+        q_a, q_b = line_end_values(defn)
+        ramp = not np.array_equal(q_a, q_b)
+        by_vector = np.ndim(q_a) == 1
+        fixed = None if by_vector or defn.normal \
+            else _direction_vec(defn.direction)
         out: list[ElementLoadRecord] = []
-        for eid, (wx, wy, wz) in items:
-            if is_full_span:
-                params: dict[str, object] = {
-                    "wx": float(wx),
-                    "wy": float(wy),
-                    "wz": float(wz),
-                }
+        for element in elements:
+            part = _loaded_part(element.at, defn.span)
+            if part is None:
+                continue
+            (a_l, b_l), along = part
+            if callable(defn.magnitude) and not by_vector:
+                if sample is None or element.ends is None:
+                    raise ValueError(
+                        "A callable magnitude needs sample= and the ends of "
+                        "each element.")
+                mid = 0.5 * (a_l + b_l)
+                p_i, p_j = element.ends
+                q1 = q2 = sample(
+                    defn.magnitude, (1.0 - mid) * p_i + mid * p_j)
+            elif ramp:
+                q1, q2 = ((1.0 - t) * q_a + t * q_b for t in along)
             else:
-                params = {
-                    "wx": float(wx),
-                    "wy": float(wy),
-                    "wz": float(wz),
-                    "wx_end": float(wx),
-                    "wy_end": float(wy),
-                    "wz_end": float(wz),
+                q1 = q2 = q_a
+            if not by_vector:
+                direction = element.normal if defn.normal else fixed
+                if direction is None:
+                    raise ValueError(
+                        f"LineLoadDef(normal=True): element "
+                        f"{element.element_id} came without its normal.")
+                q1, q2 = q1 * direction, q2 * direction
+            params: dict[str, object] = {
+                "wx": float(q1[0]), "wy": float(q1[1]), "wz": float(q1[2])}
+            if (a_l, b_l) != (0.0, 1.0) or not np.array_equal(q1, q2):
+                params.update({
+                    "wx_end": float(q2[0]),
+                    "wy_end": float(q2[1]),
+                    "wz_end": float(q2[2]),
                     "aL": a_l,
                     "bL": b_l,
-                }
+                })
             out.append(ElementLoadRecord(
                 pattern=defn.pattern,
                 name=defn.name,
-                element_id=int(eid),
+                element_id=int(element.element_id),
                 load_type="beamUniform",
                 params=params,
             ))

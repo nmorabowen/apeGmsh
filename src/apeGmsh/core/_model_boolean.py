@@ -7,6 +7,7 @@ import gmsh
 from ._geometry_topology import sweep_dangling
 from ._helpers import Tag, resolve_to_dimtags
 from .Labels import pg_preserved
+from ._parts_fragmentation import parts_told
 from apeGmsh._types import DimTag, EntityRefs
 
 if TYPE_CHECKING:
@@ -186,13 +187,21 @@ class _Boolean:
         with pg_preserved() as pg, _temporary_tolerance(
             tolerance, keys=("Geometry.ToleranceBoolean",),
         ):
-            result, result_map = fn(
-                obj_dt, tool_dt,
-                removeObject=remove_object,
-                removeTool=remove_tool,
-            )
-            if sync:
-                gmsh.model.occ.synchronize()
+            with parts_told(parent, obj_dt + tool_dt,
+                            f"g.model.boolean.{fn_name}()", fn_name) as told:
+                result, result_map = fn(
+                    obj_dt, tool_dt,
+                    removeObject=remove_object,
+                    removeTool=remove_tool,
+                )
+                if sync:
+                    gmsh.model.occ.synchronize()
+                told.result = result
+                # Nothing of a tool is in what a cut leaves.  Gmsh can say
+                # that it is, when a piece of an object now has its tag.
+                told.result_map = result_map if fn_name != 'cut' else (
+                    result_map[:len(obj_dt)]
+                    + [[] if remove_tool else [dt] for dt in tool_dt])
             pg.set_result(
                 obj_dt + tool_dt, result_map,
                 result=result,
@@ -200,18 +209,12 @@ class _Boolean:
             )
             if skip_pg_names:
                 pg.skip(skip_pg_names)
-            if parts is not None:
-                parts._remap_from_result(
-                    obj_dt + tool_dt, result_map,
-                    result=result,
-                    absorbed_into_result=absorbed,
-                )
 
             # Rebuild topology-derived PGs (e.g. DRM box line PGs)
             # *inside* the pg_preserved block so the rebuilt PGs are
             # created after the standard remap removed the stale
             # snapshot entries and before the user observes any
-            # state.  Runs after ``_remap_from_result`` because the
+            # state.  Runs after ``parts_told`` because the
             # rebuild reads ``inst.entities[3]`` to scope its
             # boundary query.
             for inst, rebuild_fn in rebuild_targets:
@@ -329,6 +332,11 @@ class _Boolean:
         instead.  Without ``label=``, all input labels survive on the
         merged volume.
 
+        ``dim`` is the dimension of plain tag numbers in *objects* and
+        *tools*: with ``dim=2``, ``1`` is surface 1, also when there is a
+        solid 1.  A number that no shape of dimension *dim* has is looked
+        for from solids down to points.
+
         ``tolerance`` optionally overrides ``Geometry.ToleranceBoolean``
         for the duration of this op (restored after) \u2014 bump it (e.g.
         ``tolerance=1e-3`` for mm-scale models) when near-coincident
@@ -362,6 +370,9 @@ class _Boolean:
 
         When ``label=`` is supplied, the object's label is dropped
         from the result and the new ``label`` is attached instead.
+
+        ``dim`` is the dimension of plain tag numbers (see :meth:`fuse`):
+        ``cut(1, 2, dim=2)`` cuts surface 2 from surface 1.
 
         ``tolerance`` optionally overrides ``Geometry.ToleranceBoolean``
         for the duration of this op (see :meth:`fuse`); ``None``
@@ -464,6 +475,8 @@ class _Boolean:
         When ``label=`` is supplied, the input labels are dropped from
         the intersection and the new ``label`` is attached instead.
 
+        ``dim`` is the dimension of plain tag numbers (see :meth:`fuse`).
+
         ``tolerance`` optionally overrides ``Geometry.ToleranceBoolean``
         for the duration of this op (see :meth:`fuse`); ``None``
         (default) leaves the current global tolerance unchanged.
@@ -494,11 +507,12 @@ class _Boolean:
         ----------
         objects : tag(s) of the entities to fragment.
         tools : tag(s) of the cutting entities (e.g. rectangles).
-            Dimensions are auto-resolved from the registry, so bare
-            integer tags work even when tools have a different dimension
-            than *dim*.
-        dim : target dimension for bare integer tags in *objects*
-            (default 3).
+            A plain tag number that no shape of dimension *dim* has is
+            looked for from solids down to points, so tools of another
+            dimension work too.  Give ``(dim, tag)`` for a tool whose
+            number a shape of dimension *dim* also has.
+        dim : the dimension of plain tag numbers (default 3; see
+            :meth:`fuse`).
         remove_object, remove_tool : passed to OCC (default True).
         cleanup_free : bool, default True
             When True, run :func:`sweep_dangling` after the fragment to

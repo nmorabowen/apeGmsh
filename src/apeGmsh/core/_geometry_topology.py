@@ -1,19 +1,19 @@
 """Topology-driven sweep that removes orphan dim<=2 geometry left
 behind by OCC boolean / fragment / cut operations.
 
-Shared by :meth:`_Geometry.slice`, :meth:`_Geometry.cut_by_surface`,
-and :meth:`_Boolean.fragment` so all three cleanup paths agree on
-what "orphan" means.  Before this module, each call site carried
-its own definition (slice used a per-call snapshot, fragment used a
-centroid-in-bbox heuristic, the other bool ops did nothing) — the
-audit found that each definition missed at least one failure mode.
+Two sweeps:
 
-The single rule encoded here: a dim<=2 entity stays IFF it bounds a
-registered dim=3 volume at some depth OR is user-intentional (a
-metadata-registered standalone like ``add_rectangle`` / ``add_point``
-/ ``add_cutting_plane``, or carries a user label).  Everything else
-is reaped, including stale ``_metadata`` keys whose tags no longer
-exist in OCC.
+* :func:`sweep_dangling` looks at the whole model.  A dim<=2 entity
+  stays IFF it bounds a registered dim=3 volume at some depth OR is
+  user-intentional (:func:`_user_intentional`).  It runs when the user
+  asks for it: :meth:`_Geometry.remove_orphans` and
+  :meth:`_Boolean.fragment` with ``cleanup_free=True``.
+* :func:`sweep_cut` looks only at what a cut made
+  (:meth:`_Geometry.slice`, :meth:`_Geometry.cut_by_surface`): the rest
+  of its tool, and curves and points on top of others.  A cut must not
+  delete a shape that was in the model before it (#3552).
+
+Both reap stale ``_metadata`` keys whose tags no longer exist in OCC.
 
 This module owns no public API on its own — :meth:`_Geometry.find_orphans`
 / :meth:`_Geometry.remove_orphans` / :meth:`_Geometry.validate_pre_mesh`
@@ -21,11 +21,15 @@ are the user-facing surface; the bool / cut ops call this internally.
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import warnings
+from typing import TYPE_CHECKING, Iterable, Sequence
 
 import gmsh
 
-from .Labels import cleanup_label_pgs
+from .Labels import (
+    _physical_groups_entities, bind_held_labels, cleanup_label_pgs)
+from ._parts_fragmentation import (
+    PartShapeChangedWarning, _Entities, _Form, parts_told)
 
 if TYPE_CHECKING:
     from .Model import Model
@@ -54,6 +58,7 @@ def _gather_keep_set(model: "Model") -> set[DimTag]:
     is done explicitly dim-by-dim with ``recursive=False``.
     """
     keep: set[DimTag] = set()
+    of_parts = _part_shapes(model, find=True)
 
     # Seed: every volume + every user-intentional non-volume.
     seed_by_dim: dict[int, list[int]] = {0: [], 1: [], 2: [], 3: []}
@@ -62,7 +67,7 @@ def _gather_keep_set(model: "Model") -> set[DimTag]:
         keep.add((3, int(v)))
     for d in (2, 1, 0):
         for _, t in gmsh.model.getEntities(d):
-            if _user_intentional(model, d, int(t)):
+            if _user_intentional(model, d, int(t), of_parts):
                 seed_by_dim[d].append(int(t))
                 keep.add((d, int(t)))
 
@@ -88,13 +93,38 @@ def _gather_keep_set(model: "Model") -> set[DimTag]:
     return keep
 
 
+def _part_shapes(model: "Model", *, find: bool = False) -> set[DimTag]:
+    """The shapes that the parts of ``g.parts`` are made of, without what
+    ``g.model.queries.remove()`` left of a shape that it deleted.
+
+    A part that ``gmsh.model.occ`` changed does not know its shapes.  With
+    *find* it has all that is in the box it had, as in ``_made_of()``.
+    """
+    parts = getattr(model._parent, "parts", None)
+    if parts is None:
+        return set()
+    out: set[DimTag] = set()
+    for inst in parts._instances.values():
+        out |= {s.entity for s in inst._shapes
+                if not (s.lost or s.replaced_by or s.left)}
+        if find:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", PartShapeChangedWarning)
+                try:
+                    made_of = parts._made_of(inst)
+                except ValueError:      # not known, or nothing is left
+                    continue
+            out |= set(made_of) - {s.entity for s in inst._shapes if s.left}
+    return out
+
+
 def _user_intentional(
-    model: "Model", d: int, t: int,
+    model: "Model", d: int, t: int, of_parts: set[DimTag],
 ) -> bool:
     """True iff (d, t) is something the user explicitly created and
     wants preserved even though it does not bound a volume.
 
-    Three channels for "user-intentional", checked in order:
+    Four channels for "user-intentional", checked in order:
 
     1. ``model._metadata`` — every apeGmsh ``add_*`` primitive
        registers here, so a standalone rectangle / point / cutting
@@ -112,12 +142,17 @@ def _user_intentional(
        channel a raw-gmsh-built frame would have every line and
        corner point classified as orphan even though the user
        plainly tagged them with a name like ``"Columns"``.
-
-    Callers that want to override the metadata channel for an
-    operation-specific tool (e.g. a cutting plane being consumed)
-    should pass it via ``also_remove`` on :func:`sweep_dangling`.
+    4. A shape that a part is made of (*of_parts*).  The pieces that
+       ``g.parts.fragment_all()`` makes are not in ``_metadata``.
     """
-    if (d, t) in model._metadata:
+    return (d, t) in model._metadata or _named(model, d, t, of_parts)
+
+
+def _named(
+    model: "Model", d: int, t: int, of_parts: set[DimTag],
+) -> bool:
+    """Whether (d, t) has a label or a group, or is a shape of a part."""
+    if (d, t) in of_parts:
         return True
     labels_comp = getattr(model._parent, "labels", None)
     if labels_comp is not None:
@@ -138,7 +173,6 @@ def sweep_dangling(
     model: "Model",
     *,
     max_dim: int = 2,
-    also_remove: set[DimTag] | None = None,
     dry_run: bool = False,
 ) -> dict[int, list[int]]:
     """Remove dim<=``max_dim`` entities that bound no registered
@@ -153,11 +187,6 @@ def sweep_dangling(
     max_dim
         Highest dimension to sweep (default 2 — surfaces and below).
         Volumes are never swept by this helper.
-    also_remove
-        Dimtags that must be removed even if they would otherwise be
-        protected by the metadata / labels checks.  Used by the cut
-        operations to drop the cutting plane after the fragment
-        consumes it.
     dry_run
         When True, return the dimtags that *would* be removed without
         touching OCC or ``model._metadata``.
@@ -169,8 +198,22 @@ def sweep_dangling(
         listing the tags that were (or would be) removed.
     """
     gmsh.model.occ.synchronize()
+    if not dry_run:
+        with parts_told(
+                model._parent,
+                [e for e in gmsh.model.getEntities() if e[0] <= max_dim],
+                "the removal of shapes that bound no solid", "remove"):
+            return _sweep(model, max_dim, dry_run)
+    return _sweep(model, max_dim, dry_run)
 
-    also = set(also_remove or ())
+
+def _sweep(
+    model: "Model", max_dim: int, dry_run: bool,
+) -> dict[int, list[int]]:
+    """:func:`sweep_dangling`, without telling the parts."""
+    from ._model_boolean import _boundary_closure
+
+    of_parts = _part_shapes(model, find=True)
     keep_dimtags = _gather_keep_set(model)
 
     removed: dict[int, list[int]] = {d: [] for d in range(max_dim + 1)}
@@ -188,17 +231,18 @@ def sweep_dangling(
         for _, t in list(gmsh.model.getEntities(d)):
             t = int(t)
             dt = (d, t)
-            forced = dt in also
-            if not forced:
-                if dt in keep_dimtags:
-                    continue
-                if _user_intentional(model, d, t):
-                    continue
+            if dt in keep_dimtags:
+                continue
             if dry_run:
                 removed[d].append(t)
                 continue
+            # A side that has a name of its own stays.
+            sides = _boundary_closure([dt]) - {dt}
             try:
-                gmsh.model.occ.remove([dt], recursive=True)
+                gmsh.model.occ.remove(
+                    [dt],
+                    recursive=not any(
+                        _named(model, *e, of_parts) for e in sides))
             except Exception:
                 # OCC refuses when the entity is still bound by
                 # something outside the sweep envelope.  That is a
@@ -209,20 +253,206 @@ def sweep_dangling(
             removed[d].append(t)
             removed_dts.append(dt)
 
-    # Reap stale metadata: a key that names a (d, t) no longer in
-    # OCC is by definition pointing at consumed geometry.  Done after
-    # the sweep so we don't reap the same keys twice.
     if not dry_run:
-        live: set[DimTag] = set()
-        for d in range(4):
-            for _, t in gmsh.model.getEntities(d):
-                live.add((d, int(t)))
-        for dt in list(model._metadata):
-            if dt not in live:
-                model._metadata.pop(dt, None)
-
-        gmsh.model.occ.synchronize()
-        if removed_dts:
-            cleanup_label_pgs(removed_dts)
-
+        _reap_stale(model, removed_dts)
     return removed
+
+
+def _reap_stale(model: "Model", removed: list[DimTag]) -> None:
+    """Drop the ``_metadata`` keys and the label entries of entities that
+    are not in OCC any more: consumed geometry."""
+    live = {(int(d), int(t)) for d, t in gmsh.model.getEntities()}
+    for dt in list(model._metadata):
+        if dt not in live:
+            model._metadata.pop(dt, None)
+    gmsh.model.occ.synchronize()
+    # OCC keeps what lies in a shape that stays.
+    gone = [dt for dt in removed if dt not in live]
+    if gone:
+        cleanup_label_pgs(gone)
+
+
+def own_entities(surface: DimTag) -> set[DimTag]:
+    """*surface* with those of its edges and points that bound nothing else."""
+    from ._model_boolean import _boundary_closure
+
+    own: set[DimTag] = set()
+    closure = _boundary_closure([surface])
+    for d, t in sorted(closure, reverse=True):
+        if (d, t) == surface or all(
+                (d + 1, int(up)) in own
+                for up in gmsh.model.getAdjacencies(d, t)[0]):
+            own.add((d, t))
+    return own
+
+
+def only_a_tool(model: "Model", surface: DimTag) -> bool:
+    """Whether nothing else goes with *surface* if OCC removes it: no line
+    lies in it, and its edges and points bound no other shape and have no
+    name."""
+    from ._model_boolean import _boundary_closure
+
+    closure = _boundary_closure([surface])
+    of_parts = _part_shapes(model)
+    return (own_entities(surface) == closure
+            and not len(gmsh.model.mesh.getEmbedded(*surface))
+            and not any(_named(model, *e, of_parts)
+                        for e in closure - {surface}))
+
+
+def others(targets: Iterable[DimTag], tool: set[DimTag]) -> set[DimTag]:
+    """The entities of the model that are not of *tool*, not a target and
+    not what bounds one."""
+    from ._model_boolean import _boundary_closure
+
+    return ({(int(d), int(t)) for d, t in gmsh.model.getEntities()}
+            - _boundary_closure(list(targets)) - tool)
+
+
+def _hosts() -> dict[DimTag, set[DimTag]]:
+    """The faces and solids that an entity lies in and does not bound, as a
+    line in a slab after ``fragment_all()``."""
+    hosts: dict[DimTag, set[DimTag]] = {}
+    for d in (2, 3):
+        for _, t in gmsh.model.getEntities(d):
+            for low, tag in gmsh.model.mesh.getEmbedded(d, t):
+                hosts.setdefault((int(low), int(tag)), set()).add((d, int(t)))
+    return hosts
+
+
+def carried_along(
+    model: "Model", targets: list[DimTag],
+) -> dict[DimTag, _Form]:
+    """What a cut of *targets* cuts too, and that has to be followed.
+
+    That is what bounds only targets and has a name or is a shape of a part,
+    and what lies in them and bounds nothing: a line in a slab, a bar in a
+    beam.  The cut gets these as objects, because Gmsh says only of its inputs
+    what became of them.
+    """
+    from ._model_boolean import _boundary_closure
+
+    hosts = _hosts()
+    reach = _boundary_closure(targets)
+    reach |= _boundary_closure([e for e in hosts if hosts[e] & reach])
+    bind_held_labels()
+    named = _part_shapes(model).union(*(
+        {(dim, t) for t in tags}
+        for (dim, _), tags in _physical_groups_entities().items()))
+    forms = _Entities()
+    gone, out = set(targets), {}
+    for d, t in sorted(reach - gone, reverse=True):
+        bounds = {(d + 1, int(up))
+                  for up in gmsh.model.getAdjacencies(d, t)[0]}
+        if not bounds | hosts.get((d, t), set()) <= gone:
+            continue
+        gone.add((d, t))
+        form = forms.form((d, t))
+        if form is not None and ((d, t) in named or not bounds):
+            out[d, t] = form
+    return out
+
+
+def follow(
+    model: "Model", carried: dict[DimTag, _Form],
+    result_map: Sequence[Sequence[DimTag]], rest: set[DimTag],
+) -> dict[DimTag, list[DimTag]]:
+    """The pieces of each entity of :func:`carried_along`, which take its
+    ``_metadata``.
+
+    *result_map* is what Gmsh gives for them, and *rest* what :func:`others`
+    gave before the cut.  The map is right for an entity that was cut.  One
+    that was not can have another tag now, and the map gives the old one.  An
+    entity of which the pieces are not found is left out.
+    """
+    forms = _Entities()
+    out: dict[DimTag, list[DimTag]] = {}
+    for (e, form), new in zip(carried.items(), result_map):
+        now = forms.form(e)
+        if now is not None and form.same(now):
+            out[e] = [e]
+            continue
+        pieces = [(n, f) for n in dict.fromkeys(
+            (int(d), int(t)) for d, t in new)
+            if n[0] == e[0] and (f := forms.form(n)) and form.holds(f)]
+        if pieces and abs(sum(f.size for _, f in pieces) - form.size
+                          ) <= 1e-4 * form.size:
+            out[e] = [n for n, _ in pieces]
+            continue
+        near = gmsh.model.getEntitiesInBoundingBox(
+            *(form.box[:3] - form._tol), *(form.box[3:] + form._tol), e[0])
+        for n in ((int(d), int(t)) for d, t in near):
+            if n not in rest and (f := forms.form(n)) and form.same(f):
+                out[e] = [n]
+                break
+    # A curve loop has a tag of its own, which can be that of a curve too.
+    known = {e: model._metadata.pop(e) for e in out if e in model._metadata
+             and model._metadata[e].get('kind') != 'curve_loop'}
+    for e, entry in known.items():
+        for n in out[e]:
+            model._metadata[n] = dict(entry)
+    return out
+
+
+def sweep_cut(
+    model: "Model", rest: set[DimTag], targets: Iterable[DimTag],
+    tool: Iterable[DimTag],
+) -> None:
+    """Remove what a cut leaves behind, and nothing else.
+
+    *rest* is what :func:`others` gave before the cut, *targets* what became
+    of the targets, and *tool* what became of the tool (empty if it stays).
+    What goes, if it bounds nothing that stays and has no name of its own:
+
+    * the tool;
+    * a curve or a point that the cut made on top of others.  If it lies
+      alone, or in a face or a solid that stays, it is a shape of the user
+      under a new tag, as a line in a slab that was cut.
+    """
+    from ._model_boolean import _boundary_closure
+
+    gmsh.model.occ.synchronize()
+    # The Gmsh model can have entities that OCC has not any more.
+    there = {(int(d), int(t)) for d, t in gmsh.model.occ.getEntities()}
+    stay = rest | set(targets)
+    of_tool = _boundary_closure([e for e in tool if e not in stay])
+    of_parts = _part_shapes(model)
+    hosts = _hosts()
+    out: set[DimTag] = set()
+    for d, t in sorted(there - stay, reverse=True):
+        if d == 3 or not hosts.get((d, t), set()) <= out or any(
+                (d + 1, int(up)) not in out
+                for up in gmsh.model.getAdjacencies(d, t)[0]):
+            continue
+        # The label of a tool goes with it.
+        if d == 2 and (d, t) in of_tool or (
+                d < 2 and not _named(model, d, t, of_parts)
+                and ((d, t) in of_tool or _on_others((d, t), out))):
+            out.add((d, t))
+    gone = sorted(out, reverse=True)
+    if gone:
+        with parts_told(model._parent, gone,
+                        "the removal of the cutting surface", "remove"):
+            gmsh.model.occ.remove(gone)
+            gmsh.model.occ.synchronize()
+    _reap_stale(model, gone)
+
+
+def _on_others(entity: DimTag, out: set[DimTag]) -> bool:
+    """Whether a curve or a point lies on others that are not in *out*."""
+    d, t = entity
+    near = gmsh.model.getEntitiesInBoundingBox
+    at = [0.]
+    if d:
+        (low,), (high,) = gmsh.model.getParametrizationBounds(d, t)
+        at = [low + (high - low) * f for f in (.07, .31, .59, .93)]
+    for u in at:
+        p = gmsh.model.getValue(d, t, [u] if d else [])
+        if d == 0:
+            found = near(*(p - 1e-6), *(p + 1e-6), 0)
+        else:
+            found = [e for e in gmsh.model.getEntities(1)
+                     if gmsh.model.isInside(1, e[1], p)]
+        if all(e == entity or e in out for e in found):
+            return False
+    return True

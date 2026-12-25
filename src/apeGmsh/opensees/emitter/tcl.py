@@ -139,7 +139,7 @@ def deck_backend(target: OpenSeesTarget | None) -> BackendInfo | None:
 #: Minimum fork build for ``k`` / ``dofs`` / ``host`` tokens on the Tcl
 #: target's coupling / embedded-node / embedded-rebar family
 #: (``ops.ladrunoBuild()``, fork PR #840, WP-103). Documented, not
-#: enforced (same convention as ``nd.py``'s ``ASDP_MIN_FORK_BUILD`` and
+#: enforced (same convention as ``material/nd``'s ``ASDP_MIN_FORK_BUILD`` and
 #: siblings — a bare hash cannot prove ancestry).
 #:
 #: Before this build, ``OPS_GetStringFromAll`` never filled the caller's

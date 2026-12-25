@@ -13,13 +13,15 @@ nothing in here imports Gmsh or OpenSees.
 
 from __future__ import annotations
 
+import warnings
 from itertools import chain
-from typing import Iterator, Sequence
+from typing import Iterable, Iterator, Sequence
 
 import numpy as np
 from numpy import ndarray
 
 from apeGmsh._kernel.defs.constraints import (
+    ConstraintDef,
     DistributingCouplingDef,
     EqualDOFDef,
     EqualDOFMixedDef,
@@ -144,6 +146,56 @@ def _containing_subelement(
         yield found
 
 
+def _already_joined(
+    defn: ConstraintDef, shared: Iterable[int], n_slaves: int, n_tied: int,
+) -> None:
+    """Report the slave nodes that are nodes of the master as well.
+
+    A node is never tied to itself, nor to a face that uses it, so the
+    caller left the *shared* nodes out.  Raises when that leaves nothing to
+    tie, and warns when it does not.
+    """
+    nodes = sorted(int(n) for n in shared)
+    if not nodes:
+        return
+    some = f"{nodes[:10]}{', ...' * (len(nodes) > 10)}"
+    text = (
+        f"{defn.kind} {defn.name or ''}: {len(nodes)} of the {n_slaves} "
+        f"slave nodes of {defn.slave_label!r} are nodes of "
+        f"{defn.master_label!r} too: {some}. ")
+    if n_tied:
+        warnings.warn(
+            text + f"A node is not tied to itself, so they are left out; "
+            f"the other {n_tied} are tied.", UserWarning, stacklevel=4)
+        return
+    rest = n_slaves - len(nodes)
+    raise ValueError(
+        text + "The two sides already share their nodes, as after "
+        "fragment_all() or remove_duplicate_nodes(), "
+        + (f"and none of the other {rest} has a pair within the tolerance. "
+           if rest else "so there is nothing left to tie. ")
+        + "Leave the constraint out, or name two sides that do not share "
+        "nodes.")
+
+
+def not_host_nodes(
+    defn: ConstraintDef, embedded: set[int], host: Iterable[int],
+) -> set[int]:
+    """The *embedded* nodes that are no nodes of the *host* elements.
+
+    The others are attached already.  That is common, as for the end of a
+    bar on a host node, so this warns only when no node is left.
+    """
+    rest = embedded.difference(int(n) for n in host)
+    if embedded and not rest:
+        warnings.warn(
+            f"embedded {defn.name or ''}: every node of {defn.slave_label!r} "
+            f"({len(embedded)}) is a node of {defn.master_label!r} too, so "
+            f"the two already share their nodes and nothing is embedded.",
+            UserWarning, stacklevel=3)
+    return rest
+
+
 class ConstraintResolver:
     """
     Converts constraint definitions into resolved records.
@@ -241,11 +293,14 @@ class ConstraintResolver:
         master_tags: set[int],
         slave_tags: set[int],
         tolerance: float,
+        defn: ConstraintDef | None = None,
     ) -> list[tuple[int, int]]:
         """
         Find co-located (master, slave) node pairs within tolerance.
 
-        Returns list of (master_tag, slave_tag) tuples.
+        Returns list of (master_tag, slave_tag) tuples.  A node of both
+        sides is no pair, and is reported for *defn*
+        (:func:`_already_joined`).
         """
         # Build sub-tree from master nodes
         master_list = sorted(master_tags)
@@ -257,6 +312,7 @@ class ConstraintResolver:
         master_tree = _SpatialIndex(master_coords)
 
         pairs = []
+        shared: list[int] = []
         claimed: dict[int, list[int]] = {}
         for st in sorted(slave_tags):
             sc = self._coords_of(st)
@@ -266,6 +322,8 @@ class ConstraintResolver:
                 if mt != st:     # don't pair a node with itself
                     pairs.append((mt, st))
                     claimed.setdefault(mt, []).append(st)
+                else:
+                    shared.append(st)
 
         # Many-to-one is a degenerate, over-constraining match (the
         # same master co-located with several slaves within
@@ -282,7 +340,8 @@ class ConstraintResolver:
                 f"deduplicate coincident nodes, or use tie (shape-"
                 f"function interpolation) for a non-matching mesh."
             )
-
+        if defn is not None:
+            _already_joined(defn, shared, len(slave_tags), len(pairs))
         return pairs
 
     def _match_periodic_pairs(
@@ -372,7 +431,7 @@ class ConstraintResolver:
         """
         if getattr(defn, "axis", None) is None:
             pairs = self._match_node_pairs(
-                master_nodes, slave_nodes, defn.tolerance,
+                master_nodes, slave_nodes, defn.tolerance, defn,
             )
         else:
             pairs = self._match_periodic_pairs(
@@ -408,7 +467,7 @@ class ConstraintResolver:
         ``equalDOF_Mixed`` (``RDOF_i`` / ``CDOF_i`` couples).
         """
         pairs = self._match_node_pairs(
-            master_nodes, slave_nodes, defn.tolerance,
+            master_nodes, slave_nodes, defn.tolerance, defn,
         )
         rdofs = [int(r) for r, _ in defn.dof_pairs]
         cdofs = [int(c) for _, c in defn.dof_pairs]
@@ -470,6 +529,9 @@ class ConstraintResolver:
                 dofs=list(dofs),
                 offset=offset,
             ))
+        if not records:
+            _already_joined(
+                defn, slave_nodes & {master_tag}, len(slave_nodes), 0)
         return records
 
     def resolve_penalty(
@@ -480,7 +542,7 @@ class ConstraintResolver:
     ) -> list[NodePairRecord]:
         """Resolve a penalty definition into node pair records."""
         pairs = self._match_node_pairs(
-            master_nodes, slave_nodes, defn.tolerance,
+            master_nodes, slave_nodes, defn.tolerance, defn,
         )
         dofs = defn.dofs or [1, 2, 3, 4, 5, 6]
         return [
@@ -679,6 +741,9 @@ class ConstraintResolver:
         master_xyz = self._coords_of(master_tag)
 
         slaves = sorted(slave_nodes - {master_tag})
+        if not slaves:
+            _already_joined(
+                defn, slave_nodes & {master_tag}, len(slave_nodes), 0)
         offsets = np.array([
             self._coords_of(t) - master_xyz for t in slaves
         ]) if slaves else None
@@ -733,7 +798,8 @@ class ConstraintResolver:
         master_face_conn : ndarray, shape (n_faces, n_nodes_per_face)
             Connectivity of master surface element faces (node tags).
         slave_nodes : set[int]
-            Slave node tags to project.
+            Slave node tags to project.  Those that are nodes of a master
+            face are attached already and are left out.
 
         Returns
         -------
@@ -742,7 +808,8 @@ class ConstraintResolver:
         Raises
         ------
         ValueError
-            When ZERO slave nodes project within ``defn.tolerance`` —
+            When ZERO slave nodes project within ``defn.tolerance``, or
+            all that do are nodes of the master faces already —
             a tie that resolves no records leaves the slave side
             completely unattached while the model still solves
             (converged-but-wrong).  Shared choke point: both the
@@ -755,10 +822,14 @@ class ConstraintResolver:
             When only SOME slave nodes project (out-of-tolerance nodes
             are skipped).  Legitimate when the slave surface extends
             past the master patch — otherwise the tolerance is too
-            tight for the interface gap.
+            tight for the interface gap.  Also when SOME of them are
+            nodes of the master faces.
         """
         dofs = defn.dofs or [1, 2, 3]
         records = []
+        shared = slave_nodes & set(master_face_conn.ravel().tolist())
+        n_slaves = len(slave_nodes)
+        slave_nodes = slave_nodes - shared
 
         # Pre-compute face centroids for quick nearest-face search
         n_faces = master_face_conn.shape[0]
@@ -828,6 +899,7 @@ class ConstraintResolver:
             if best_record is not None:
                 records.append(best_record)
 
+        _already_joined(defn, shared, n_slaves, len(records))
         if slave_nodes and not records:
             raise ValueError(
                 f"tie {defn.name or ''!s}: resolved 0 records — none of "
@@ -840,8 +912,6 @@ class ConstraintResolver:
                 f"the two touching surfaces."
             )
         if len(records) < len(slave_nodes):
-            import warnings
-
             warnings.warn(
                 f"tie {defn.name or ''!s}: only {len(records)} of "
                 f"{len(slave_nodes)} slave nodes of "
@@ -887,6 +957,11 @@ class ConstraintResolver:
             gap_tol=defn.tolerance,
             outward=defn.outward,
         )
+        n_slaves = len(rows)
+        shared = {int(row[0]) for row in rows} & set(
+            np.asarray(master_face_conn).ravel().tolist())
+        rows = [row for row in rows if int(row[0]) not in shared]
+        _already_joined(defn, shared, n_slaves, len(rows))
         return [
             InterpolationRecord(
                 kind=ConstraintKind.TIE,
@@ -1155,6 +1230,9 @@ class ConstraintResolver:
 
         master_xyz = self._coords_of(master_tag)
         slave_list = sorted(slave_nodes - {master_tag})
+        if not slave_list:
+            _already_joined(
+                defn, slave_nodes & {master_tag}, len(slave_nodes), 0)
         dofs = defn.dofs or [1, 2, 3]
 
         # -- 2. Generate phantom node tags (unique across calls) --
@@ -1366,6 +1444,9 @@ class ConstraintResolver:
 
         master_xyz = self._coords_of(master_tag)
         slave_list = sorted(slave_nodes - {master_tag})
+        if not slave_list:
+            _already_joined(
+                defn, slave_nodes & {master_tag}, len(slave_nodes), 0)
         dofs = defn.dofs or [1, 2, 3]
 
         start = self._next_phantom_tag
@@ -1482,4 +1563,4 @@ def collapse_periodic_pairs(
     return out
 
 
-__all__ = ["ConstraintResolver", "collapse_periodic_pairs"]
+__all__ = ["ConstraintResolver", "collapse_periodic_pairs", "not_host_nodes"]

@@ -273,6 +273,10 @@ def _from_gmsh(
     from .FEMData import (
         NodeComposite, ElementComposite, MeshInfo, _compute_bandwidth,
     )
+    from .._session import _SessionBase
+
+    if isinstance(session, _SessionBase):
+        session._check_model("get_fem_data()")
 
     # ── 1. Extract ────────────────────────────────────────────
     (node_tags, node_coords, elem_tags, groups,
@@ -445,8 +449,10 @@ def _from_gmsh(
         loads_comp = getattr(session, "loads", None)
         if (loads_comp is not None
                 and getattr(loads_comp, "load_defs", None)):
-            all_loads = loads_comp.resolve(
-                node_ids, node_coords_all, **resolve_kw)
+            # Opened here because resolve() warns at a fixed stack depth.
+            with loads_comp._one_target_mesh():
+                all_loads = loads_comp.resolve(
+                    node_ids, node_coords_all, **resolve_kw)
             nodal_loads, element_loads, sp_records = _split_loads(all_loads)
 
         # Single-point constraints declared via g.constraints.bc().
@@ -508,6 +514,9 @@ def _from_gmsh(
         parts = getattr(session, "parts", None)
         if parts is not None and getattr(parts, "_instances", None):
             import gmsh  # local import — gmsh is alive during factory
+
+            from apeGmsh.core._target_mesh import TargetMesh
+            from apeGmsh.core.LoadsComposite import entities_of_part
             # Fail loud, mirroring the constraint-path policy above
             # (the same build_node_map call there is deliberately not
             # swallowed): a part-map build failure must surface with
@@ -527,17 +536,23 @@ def _from_gmsh(
             # by pre-filtering against the live model — not via a
             # blanket ``except`` — so a genuine getElements failure on
             # an entity the model DOES have still fails loud.
+            #
+            # partition() moves the elements to partition entities, which
+            # the TargetMesh finds.  No entity has dimension 4: the map
+            # demands elements of none, because the model may be right
+            # without them and nobody has selected the part yet.
+            #
+            # A lost tag can come back as the tag of a partition entity,
+            # somewhere else.  entities_of_part leaves those out too.
             present = set(gmsh.model.getEntities())
+            mesh = TargetMesh()
             for label, inst in parts._instances.items():
                 e_ids: set[int] = set()
-                for d in sorted(inst.entities.keys(), reverse=True):
-                    for t in inst.entities[d]:
-                        if (int(d), int(t)) not in present:
-                            continue
-                        _, etags_list, _ = gmsh.model.mesh.getElements(
-                            int(d), int(t))
-                        for arr in etags_list:
-                            e_ids.update(int(x) for x in arr)
+                own, _ = entities_of_part(inst, mesh, present)
+                for d, t in mesh.entities(own, f"Part {label!r}", dim=4):
+                    _, etags_list, _ = gmsh.model.mesh.getElements(d, t)
+                    for arr in etags_list:
+                        e_ids.update(int(x) for x in arr)
                 if e_ids:
                     part_elem_map[label] = e_ids
 
@@ -869,10 +884,11 @@ def _from_msh(
     from .FEMData import (
         NodeComposite, ElementComposite, MeshInfo, _compute_bandwidth,
     )
-    from .._session import _gmsh_acquire, _gmsh_release
+    from .._session import _SessionBase
 
-    _gmsh_acquire()
-    try:
+    # A session of its own: the file is loaded into a Gmsh model that is
+    # removed afterwards, not into the model of an open session.
+    with _SessionBase("from_msh"):
         gmsh.option.setNumber("General.Terminal", 0)
         gmsh.merge(str(path))
 
@@ -911,7 +927,5 @@ def _from_msh(
             gmsh_source=gmsh_source,
             entity=entity,
         )
-    finally:
-        _gmsh_release()
 
     return cls(nodes=nodes, elements=elements, info=info)

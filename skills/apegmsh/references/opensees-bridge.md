@@ -382,7 +382,7 @@ with ops.pattern.Plain(series=ts) as p:         # also UniformExcitation   # ver
     p.from_model("dead")                         # import resolved g.loads case (nodal + element loads + non-zero sp)
     p.load(pg="Tip", forces=(0.0, 0.0, -5e4))   # + ad-hoc bridge-authored nodal load
     p.beam_uniform(pg="Beams", wy=-12e3)        # full-span uniform local-y beam load
-    p.beam_uniform(pg="Girders", wy=(-8e3, -16e3), span=(0.2, 0.8))  # partial/trapezoidal (fork WP-098)
+    p.beam_uniform(pg="Girders", wy=(-8e3, -16e3), span=(0.2, 0.8))  # partial/trapezoidal (fork WP-098), on EACH element
     p.surface_load(pg="Slab")                   # trigger LadrunoMembrane tributary load distribution
     p.self_weight(pg="Cols", wz=-9.81)          # element self-weight multiplier
     p.sp(pg="LoadingPin", dof=3, value=0.01)    # prescribed displacement
@@ -394,7 +394,12 @@ case (nodal loads → `load`, element loads from `g.loads.line(..., target_form=
 `eleLoad` with automatic global-to-local beam triad projection via the beam's `geomTransf`,
 and prescribed disp → `sp`; homogeneous fixes are
 never imported — use `ops.fix`). `g.loads.line(..., target_form="element", span=(aL, bL), magnitude=(q_a, q_b))`
-authors partial-span and linearly varying trapezoidal frame loads directly on the geometry.
+authors partial-span and linearly varying trapezoidal frame loads directly on the geometry, measured
+along the **line** (one curve, first point to last), so the result does not depend on the mesh. Lines of
+one target that touch raise until `along="each"` (every line on its own) or `along="chain"` (lines that
+touch are one line, e.g. a girder cut by `fragment_all()`) says how to measure them.
+**`p.beam_uniform(span=, wy=(a, b))` is per element**, as in OpenSees: on a girder with several elements
+the span and the ramp start again in each one. Use `g.loads.line` for a load along such a girder.
 A case matching **zero** importable
 records anywhere in the broker raises `BridgeError` at emit (typo, a
 hold-only case, or a pre-2.26.1 `model.h5` that flattened displacement
@@ -629,6 +634,29 @@ The `ASDEmbeddedNodeElement` options (`stiffness`, `stiffness_p`,
 `rotational`, `pressure`) are exposed on
 `g.constraints.embedded/tie/tied_contact(...)` (ADR 0035, opensees
 schema 2.12.0).
+
+**A penalty tie on a face that is not horizontal needs a solid behind the
+face (#3547).** `ASDEmbeddedNodeElement` with 3 retained nodes uses wrong
+weights on every non-horizontal triangle (stock and fork), so the bridge
+adds a 4th one, a corner of the solid behind the master face; horizontal
+faces keep their 3 nodes, and so does `rotational=True` on a 6-DOF slave,
+which the element gets right. With no such solid (shell or membrane master,
+a solid that a stage removes, or one activated after the tie) the build
+raises `BridgeError` naming the tie. For a 6-DOF slave (shell to shell) set
+`rotational=True` with a numeric `stiffness=`; `enforce="equation"` ties
+translations only, so there it makes a hinge. For a 3-DOF slave use
+`enforce="equation"`; for a node `embedded` in a shell, declare a
+`tie(..., enforce="equation")` instead. With a gap the 4-node line follows the
+solid's linear field at the slave's true position (a rigid motion is exact),
+where `"equation"`, a horizontal penalty tie and `rotational=True` on a 6-DOF
+slave project. The answers part in proportion to the gap, and the mesh and the
+load set by how much: in two tied tet4 unit blocks, 0.3 to 2 % at a gap of 1 %
+of the master element face size and 3 to 21 % at 10 %, more on a coarser master.
+Those are examples, not a limit; close the gap if it matters. A `model.h5`
+written before this fix replays its old lines and warns
+`ArchivedTieWeightsWarning`; build the model again and rerun it.
+
+<!-- verified: tests/opensees/integration/test_embedded_fourth_node.py, tests/opensees/live/test_tie_planes_live.py -->
 
 **Tied-interface `enforce=` routes (ADR 0068) and fork contact/embed
 (ADR 0073).** `g.constraints.tie` / `tied_contact` take `enforce=`:
@@ -1395,9 +1423,10 @@ ops.run()
 **`mode="stock"` refuses what stock gets wrong.** `OpenSeesTarget(mode="stock")`
 says the decks are for stock OpenSees: `ops.tcl` / `ops.py` then raise
 `BridgeError`, with no file written, for `TenNodeTetrahedron` (6x too soft on
-stock; mesh tet4 or hexahedra) and for every fork-only integrator (stock
+stock 3.7.0 to 3.8.0, every stock build refused; mesh tet4 or hexahedra) and for every fork-only integrator (stock
 openseespy warns and solves with another one; `OpenSees.exe` stops). With any other target the deck is written and
-checks for the fork at its start, so on a stock binary it stops with that same
+checks for the fork at its start (a streamed deck checks a fork-only integrator
+just before its `integrator` line), so on a stock binary it stops with that same
 message.
 
 **A target is not a fork switch.** Pointing `binary=` at the fork build

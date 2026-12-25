@@ -25,17 +25,23 @@ import numpy as np
 import pytest
 
 from apeGmsh.opensees import apeSees
+from apeGmsh.sections._mc import backend_available
 
-# Module-level gate: skip every test if openseespy is not installed.
-openseespy = pytest.importorskip("openseespy.opensees")
+# Module-level gate: skip every test if no OpenSees backend is installed.
+if not backend_available():
+    pytest.skip(
+        "no OpenSees backend (openseespy or the Ladruno fork)",
+        allow_module_level=True,
+    )
 
+from apeGmsh.opensees.emitter.live import get_ops  # noqa: E402
 from tests.opensees.fixtures.fem_stub import (  # noqa: E402
     make_two_node_beam,
 )
 
 
 def _has_modal_response() -> bool:
-    return getattr(openseespy, "modalResponseHistory", None) is not None
+    return getattr(get_ops(), "modalResponseHistory", None) is not None
 
 
 requires_modal_family = pytest.mark.skipif(

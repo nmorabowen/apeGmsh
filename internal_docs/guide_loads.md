@@ -65,9 +65,10 @@ any of five things, resolved in this order by
 1. **A raw list of `(dim, tag)` tuples.** Escape hatch for low-level
    code. `g.loads.point.force([(0, 12)], (0, 0, -1000))`.
 2. **A mesh selection name.** If `g.mesh_selection` has a stored set
-   under that name, the load attaches to its nodes or elements directly.
-   This is the only way to load a subset of an entity that was carved
-   out by a post-mesh selection.
+   under that name, the load attaches to its nodes. Only point loads, and
+   face resultants without a normal magnitude, read a selection. Line,
+   surface and body loads, and any normal magnitude, raise a `ValueError`
+   on one, whether it is a node set or an element set.
 3. **A label name (Tier 1).** A `_label:`-prefixed physical group
    produced by `g.labels` / part labels. Checked against
    `gmsh.model.getPhysicalGroups()` after the prefix is added.
@@ -108,7 +109,7 @@ with g.loads.case("dead"):
     g.loads.line("beams",      magnitude=-2.0e3, direction="z")
 
 with g.loads.case("live"):
-    g.loads.surface.pressure("slabs", -3.0e3)
+    g.loads.surface.pressure("slabs", 3.0e3)
 
 with g.loads.case("wind_X"):
     g.loads.surface.pressure("facade_west", +1.2e3)
@@ -174,7 +175,7 @@ you inspect the resulting nodal force vector by hand.
 
 *Consistent* reduction integrates the load against the element shape
 functions, so a distributed load on a higher-order element lands on
-mid-side nodes with the correct weighting. For linear elements it
+mid-side nodes with the correct weighting. For undistorted linear elements it
 coincides with the tributary result (up to the sign convention on
 nonuniform loads). The practical reason to pick `"consistent"` is
 that you are using quadratic line / surface elements and care about
@@ -308,15 +309,52 @@ with g.loads.case("live"):
 ```
 
 With `target_form="element"` the broker contains one
-`ElementLoadRecord` per beam element, carrying the original `q_xyz`
-and an element id. An OpenSees adapter emits `ops.eleLoad("-ele",
+`ElementLoadRecord` per loaded beam element, carrying the element id and
+its part of the load. An OpenSees adapter emits `ops.eleLoad("-ele",
 eid, "-type", "-beamUniform", qy, qz, qx)` and the solver recovers a
 proper parabolic moment diagram inside the element. With
 `target_form="nodal"`, the same line load lumps into two end forces
 per element and the internal moment diagram is piecewise linear —
 still correct at the nodes, but wrong between them.
 
-### 6.1 Normal pressure on a curve — `normal=True`
+### 6.1 A load on part of a line, and a ramp
+
+In element form, `span=(aL, bL)` loads a part of the line, and two
+magnitudes (or two `q_xyz` vectors) give a load that varies linearly from
+one end of the span to the other:
+
+```python
+g.loads.line("girder", magnitude=(10e3, 20e3), direction=(0, 0, -1),
+             span=(0.25, 0.75), target_form="element")
+```
+
+Both are measured along the line, from its first point to its last one, so
+the result does not depend on the mesh. The length is that of the mesh
+elements, end to end. Each mesh element gets its own part of the load, and
+an element outside the span gets no record. A callable `magnitude` gives
+each element the value at the middle of its loaded part.
+
+A line is one curve of the model. Several curves that do not touch are
+measured one by one. When curves of the target touch, a partial span or a
+ramp raises a `ValueError` until you say what to measure along:
+
+- `along="each"`: every curve on its own.
+- `along="chain"`: curves that touch are one line, such as a girder that
+  `fragment_all()` cut at its columns. They have to be one open path, and
+  all run in the same direction.
+
+Curves touch when they share a mesh node, or when ends of them are at the
+same place. A uniform load over the full length needs none of this. A single
+closed curve, such as a circle, that touches no other curve is measured from
+its own point, whatever `along` is.
+
+A ramp or a partial load in a 3-D model needs the Ladruno fork. So does
+`ops.run()` in a 2-D model.
+
+`p.beam_uniform(span=...)` on the bridge is different: it is OpenSees'
+own load, so its span and its ramp are those of each element.
+
+### 6.2 Normal pressure on a curve — `normal=True`
 
 For 2-D pressure loads (or in-plane normal pressure on a 3-D edge
 that bounds a single surface), pass `normal=True` instead of a
@@ -339,7 +377,9 @@ Without `away_from`, apeGmsh consults the parent surface's Gmsh
 boundary orientation to decide which side is "into the structure".
 If the curve has no adjacent surface, or bounds more than one, the
 resolver raises `ValueError` — disambiguate by passing `away_from`.
-See `Loads.py:98-99` (`LineLoadDef.normal` / `away_from`).
+See `LineLoadDef.normal` / `away_from`. In element form each element gets the
+load along its own normal, with the same sign rule, and two magnitudes
+give its size along the line.
 
 
 ## 7. Surface loads
@@ -351,7 +391,7 @@ Three separate verbs cover the three regimes:
 
 ```python
 # Pressure (scalar, perpendicular to each face, positive into the face)
-g.loads.surface.pressure("roof", -3.0e3)
+g.loads.surface.pressure("roof", 3.0e3)
 
 # Traction (vector per area, same direction on every face regardless of normal)
 g.loads.surface.traction("facade_west", (1.2e3, 0, 0))
@@ -359,6 +399,10 @@ g.loads.surface.traction("facade_west", (1.2e3, 0, 0))
 # Shear (strict in-plane: only the component tangent to each face is applied)
 g.loads.surface.shear("wall", (5.0e2, 0, 0))
 ```
+
+On a solid, a positive pressure on the top face acts downwards. On a shell
+the sign follows the normal of its elements: with normals up it acts downwards,
+with normals down upwards.
 
 Pressure is the right model for wind, snow, water, or any load that
 follows the surface orientation: if the roof is sloped, the load is
@@ -407,18 +451,18 @@ classic bug of updating one and forgetting the other.
 
 As with distributed loads, `reduction` and `target_form` control how
 gravity becomes numbers. Tributary-nodal is the default and the
-correct choice for almost every case: each corner of a volume element
-gets `(ρ·g·V)/n_corners`. Consistent-nodal is the shape-function
+correct choice for almost every case: each node of a volume element,
+mid-side nodes included, gets `(ρ·g·V)/n_nodes`. Consistent-nodal is the shape-function
 integral, worth using only with quadratic volume elements. The
 element-form output hands the solver a per-element body force it can
 apply natively.
 
-Gravity targets must resolve to *volumes* (3-D entities). Applying
-`g.loads.gravity(...)` to a surface or curve target is a no-op: the
-volume iterator in `_target_elements` silently skips non-3D dim-tags.
-This is a deliberate choice — gravity on a shell is meaningful only
-with a thickness and a material density, which belongs on the shell
-section, not the load.
+Gravity targets must resolve to *volumes* or *surfaces*. On a surface,
+`g.loads.gravity(...)` is a load per unit area: `density` is then the mass
+per unit area, so give a shell `ρ · t` (or put its self-weight on the shell
+section, but not both). A target that holds volumes and surfaces loads
+the volumes only, and one without either, such as a curve, raises a
+`ValueError`.
 
 
 ## 9. Generic body forces
@@ -541,13 +585,14 @@ with g.loads.case("self_weight"):
     g.loads.gravity("steel_volumes", density=7850)
 
 with g.loads.case("superimposed_dead"):
-    g.loads.surface.pressure("floors", -1.5e3)   # finishes
+    g.loads.surface.pressure("floors", 1.5e3)    # finishes
     g.loads.line("facade_beams", magnitude=-3.0e3, direction="z",
                  target_form="element")
 
 with g.loads.case("live"):
-    g.loads.surface.pressure("floors", -3.0e3)
-    g.loads.surface.pressure("roof",   -1.0e3)
+    # positive pushes into the face; on shells the sign follows the normals
+    g.loads.surface.pressure("floors", 3.0e3)
+    g.loads.surface.pressure("roof",   1.0e3)
 
 with g.loads.case("crane_point"):
     g.loads.point.force("crane_hook", (0, 0, -50_000))
@@ -608,7 +653,7 @@ order-of-magnitude error in ΣF that you spot on the first read.
 
 If a load definition succeeds but produces no records, the target
 almost certainly resolved to the wrong entity dimension: a pressure
-targeted at a volume label, a gravity targeted at a surface. The
+targeted at a volume label. The
 `_target_*` methods in `LoadsComposite` filter by dimension and
 silently drop mismatches, which is friendly for mixed-entity targets
 but less friendly when you typed the wrong label.

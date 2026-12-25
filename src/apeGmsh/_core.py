@@ -624,6 +624,7 @@ class apeGmsh(_SessionBase):
                 f"{target} already exists and overwrite=False."
             )
         self._do_save(target)
+        self.loads._warn_saved_directions(target, stacklevel=2)
         return target
 
     def _snapshot_to_save(self) -> "FEMData":

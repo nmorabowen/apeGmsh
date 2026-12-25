@@ -382,6 +382,18 @@ with ops.pattern.Plain(series=ramp) as p:
   form a grid, because blocks in a grid turn when it is sheared, and leaves them in a
   single row, such as a column one block wide. This needs a Ladruno build with
   `-gridShear` (nmorabowen/OpenSees#1430); an older one refuses it by name.
+- Keep `tau0` near `ft`. In uniform shear, blocks aligned with the load crack at
+  `tau0` and not at `ft`, and the bridge warns above 1.5 `ft`. Where a web in shear
+  governs, `Concrete(principal=True)` cracks a face when the principal tension of
+  the blocks beside it reaches `ft`. It is off by default: in shear panels with
+  `tau0 = 1.2 ft` it changed the peak by -6 to +11 %, and no physical test has been
+  compared yet. Apply the load in several steps, because the block stress is that
+  of the last step. This needs a build with `-principal`
+  (nmorabowen/OpenSees#1489), and the parallel builds refuse it.
+- `Concrete(GfII=...)` is the fracture energy in shear, `Gf` when left out.
+- Blocks so large that cracking would snap back are refused (`AEM.SNAP_BACK`). With
+  the concrete above the limit is 0.67 m in a grid and 0.33 m in a single row.
+  Refine the mesh, raise `GfII` or lower `tau0`.
 - Use four or more blocks across a member where shear matters. In shear, four are
   3% too stiff, two are 12% and one is 20%. For one across, use quads, not
   triangles. Courses of blocks offset by half a block are too stiff along the
@@ -433,9 +445,9 @@ with `ops.fix`.
 
 ## Stock engine defects
 
-Two stock OpenSees behaviours give a converged wrong answer with no warning,
-so the in-process run refuses them on a stock build. Both are fixed on the
-fork.
+Three stock OpenSees behaviours give a converged wrong answer with no
+warning. The in-process run refuses the first two on a stock build; the bridge
+writes around the third. All three are fixed on the fork.
 
 **`TenNodeTetrahedron` is 6× too soft.** Upstream's element applies the
 tetrahedral 1/6 volume factor twice, so its stiffness, mass, body force and
@@ -458,6 +470,14 @@ process is exact. After it, the live emitter refuses to start another model
 in that process on a stock build. Restart the process (or the kernel), or
 run tied decks with `ops.tcl(run=True)` / `ops.py(run=True)`, which start
 a fresh one. The fork clears the rows (fork PR #312).
+
+**`ASDEmbeddedNodeElement` with three retained nodes is wrong off the
+horizontal.** The element computes the slave node's weights without its
+height, so they are right on a horizontal triangle and wrong on every other
+one. OpenSees 3.8.0 has this, and so do fork builds before commit `83e9ffd14`
+(nmorabowen/OpenSees#1491, 2026-12-24). `tie`, `tied_contact` and `embedded`
+give each such line a fourth retained node on every build (see
+[Constraints](constraints.md)). A line that you write by hand is not repaired.
 
 ## Install extras
 

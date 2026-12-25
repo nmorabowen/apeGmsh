@@ -25,8 +25,13 @@ import pytest
 
 from apeGmsh.opensees import apeSees
 from apeGmsh.opensees.section.plate import RebarMesh
+from apeGmsh.sections._mc import backend_available
 
-openseespy = pytest.importorskip("openseespy.opensees")
+if not backend_available():
+    pytest.skip(
+        "no OpenSees backend (openseespy or the Ladruno fork)",
+        allow_module_level=True,
+    )
 
 from apeGmsh.opensees.emitter.live import (  # noqa: E402
     LiveOpsEmitter,

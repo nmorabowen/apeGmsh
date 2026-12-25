@@ -166,8 +166,8 @@ Semantically:
   tools that are left over. The default `cleanup_free=True` runs the
   topology-driven `sweep_dangling` pass: dim≤2 entities that bound no
   registered volume AND are not user-intentional (not in `model._metadata`,
-  no label) are reaped — typically the overhanging fragments of a cutting
-  plane that extended past the solid. Shells you explicitly created via
+  no label or physical group, not a shape of a part) are reaped — typically
+  the overhanging fragments of a cutting plane that extended past the solid. Shells you explicitly created via
   `add_rectangle` / `add_plane_surface` / `add_cutting_plane` are preserved
   (their metadata entry marks them intentional), so shell-on-solid coupling
   still works with the default. Pass `cleanup_free=False` only when you
@@ -206,11 +206,17 @@ many small STEP pieces that should be treated as one component).
 
 ### Orphan-geometry inspection and cleanup
 
-The `cleanup_free=True` sweep above runs automatically after every `cut` /
-`cut_by_surface` / `cut_by_plane` / `slice` / `fragment`. The same algorithm
-is exposed directly on `g.model.geometry` so you can inspect or sweep after a
-hand-written OCC operation, after reloading geometry from a side channel, or
-just to assert a model is clean before meshing (`core/_model_geometry.py`):
+The `cleanup_free=True` sweep above runs after `fragment` and looks at the whole
+model. `slice` / `cut_by_plane` / `cut_by_surface` do not run it: they remove
+only the rest of their cutting surface, and every shape that is not a target
+stays; one that lies in a target or is a side of it is split with it and keeps
+its label, group and part. The plane of `slice` and `add_axis_cutting_plane` covers the whole model,
+wherever it stands, and a `slice` whose plane meets none of its targets warns
+with `WarnGeomSliceMissed`.
+
+The sweep is exposed directly on `g.model.geometry` so you can inspect or
+sweep after a hand-written OCC operation, after reloading geometry from a side
+channel, or just to assert a model is clean before meshing (`core/_model_geometry.py`):
 
 ```python
 g.model.geometry.find_orphans()  -> dict[int, list[int]]   # dry-run scan
@@ -221,8 +227,9 @@ g.model.geometry.validate_pre_mesh(*, strict=False) -> None
 
 - **`find_orphans()`** returns `{0: [...], 1: [...], 2: [...]}` — the dim≤2
   tags that bound no registered volume and are not user-intentional (not in
-  `model._metadata`, no label). An empty list at every key means the model is
-  clean. It never modifies the model.
+  `model._metadata`, no label or physical group, not a shape of a part). What
+  `g.model.queries.remove()` leaves of a part is an orphan. An empty list at
+  every key means the model is clean. It never modifies the model.
 - **`remove_orphans()`** actually reaps them (pass `dry_run=True` to behave
   like `find_orphans`). Returns the same dict shape, listing what was removed.
 - **`find_stale_metadata()`** is the *closed-world* counterpart: it returns
@@ -888,8 +895,9 @@ fem = g.mesh.queries.get_fem_data(dim=3)
 several extra kwargs (`elem_tags`, `connectivity`, `node_map`, `face_map`)
 and is normally not invoked by users.
 
-- `build_node_map` returns a `dict[label, set[int]]` that assigns every mesh
-  node to the instance(s) whose bounding box contains it. This is the
+- `build_node_map` returns a `dict[label, set[int]]` with the nodes of the
+  elements on each instance's own entities, the same as a physical group of
+  them. Instances that share an interface both get its nodes. This is the
   geometry-to-mesh label lookup the resolver relies on.
 - `build_face_map` returns a `dict[label, ndarray]` of surface-element
   connectivity per instance, for surface-based constraints (`tie`, future
