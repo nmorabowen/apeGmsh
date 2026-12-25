@@ -921,7 +921,7 @@ class _IO:
 
         if dedupe:
             dedupe_tol = None if dedupe is True else float(dedupe)
-            self._model._parent.queries.remove_duplicates(
+            self._model.queries.remove_duplicates(
                 tolerance=dedupe_tol, sync=True,
             )
 
