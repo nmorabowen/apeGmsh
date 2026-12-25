@@ -4,10 +4,22 @@ Shared helpers for classifying volumes/surfaces after slicing.
 Used by the solid and shell factories to label entities by their
 structural role (top flange, web, bottom flange, etc.) based on
 centroid position relative to the section geometry.
+
+``volumes`` / ``faces`` are the tags to look at.  Leave them out only
+where the section has the model to itself, as in a ``Part``.
 """
 from __future__ import annotations
 
+from typing import Iterable
+
 import gmsh
+
+
+def _tags(dim: int, given: Iterable[int] | None) -> Iterable[int]:
+    """*given*, or every entity of the model if it is ``None``."""
+    if given is not None:
+        return given
+    return [t for _, t in gmsh.model.getEntities(dim)]
 
 
 def classify_w_volumes(
@@ -16,6 +28,8 @@ def classify_w_volumes(
     tf: float,
     bf: float,
     labels_comp,
+    *,
+    volumes: Iterable[int] | None = None,
 ) -> None:
     """Label the 7 hex-ready volumes of a sliced W-section.
 
@@ -29,7 +43,7 @@ def classify_w_volumes(
     bot_tags: list[int] = []
     web_tags: list[int] = []
 
-    for _, tag in gmsh.model.getEntities(3):
+    for tag in _tags(3, volumes):
         com = gmsh.model.occ.getCenterOfMass(3, tag)
         y = com[1]
         if y > h / 2:
@@ -63,6 +77,7 @@ def classify_w_outer_faces(
     labels_comp,
     *,
     tol: float = 1e-3,
+    faces: Iterable[int] | None = None,
 ) -> None:
     """Label the outer +y / -y skin surfaces of a W- or C-section.
 
@@ -78,7 +93,7 @@ def classify_w_outer_faces(
     top_tags: list[int] = []
     bot_tags: list[int] = []
 
-    for _, tag in gmsh.model.getEntities(2):
+    for tag in _tags(2, faces):
         try:
             com = gmsh.model.occ.getCenterOfMass(2, tag)
         except Exception:
@@ -141,6 +156,7 @@ def classify_tee_outer_faces(
     labels_comp,
     *,
     tol: float = 1e-3,
+    faces: Iterable[int] | None = None,
 ) -> None:
     """Label the tee's outer +y flange skin and -y stem-bottom skin.
 
@@ -151,7 +167,7 @@ def classify_tee_outer_faces(
     """
     flange_tags: list[int] = []
     stem_tags: list[int] = []
-    for _, tag in gmsh.model.getEntities(2):
+    for tag in _tags(2, faces):
         try:
             com = gmsh.model.occ.getCenterOfMass(2, tag)
         except Exception:
@@ -171,6 +187,7 @@ def classify_angle_outer_faces(
     labels_comp,
     *,
     tol: float = 1e-3,
+    faces: Iterable[int] | None = None,
 ) -> None:
     """Label the angle's outer-skin faces of each leg.
 
@@ -181,7 +198,7 @@ def classify_angle_outer_faces(
     """
     h_tags: list[int] = []
     v_tags: list[int] = []
-    for _, tag in gmsh.model.getEntities(2):
+    for tag in _tags(2, faces):
         try:
             com = gmsh.model.occ.getCenterOfMass(2, tag)
         except Exception:
@@ -202,6 +219,7 @@ def classify_end_faces(
     labels_comp,
     *,
     tol: float = 1e-3,
+    faces: Iterable[int] | None = None,
 ) -> None:
     """Label the end-cap surfaces at z=0 and z=length.
 
@@ -215,7 +233,7 @@ def classify_end_faces(
     start_tags: list[int] = []
     end_tags: list[int] = []
 
-    for _, tag in gmsh.model.getEntities(2):
+    for tag in _tags(2, faces):
         try:
             com = gmsh.model.occ.getCenterOfMass(2, tag)
         except Exception:
