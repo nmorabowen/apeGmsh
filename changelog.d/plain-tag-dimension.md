@@ -25,9 +25,12 @@ solid 1, `g.model.boolean.cut(1, 2, dim=2)` deleted solid 2, and `g.model.transf
 - **Did you make a point, line or surface with `sync=False`, and give its plain number to a call before
   `g.model.sync()`? Check it.** If the model had another shape with that number, also a line or a point, the call took
   that one, without an error: `extrude(1, ...)` extruded line 1 and not the new surface 1, and `fuse(1, 2, dim=2)` left
-  the two plates apart. `load_step()`, `load_iges()` and `load_brep()` with `fuse=True, sync=False` did not join the plates either. All of
-  these take the new shape now. This is not so for a solid made with `sync=False`, where nothing changes: call
-  `g.model.sync()` first.
+  the two plates apart. `load_step()`, `load_iges()` and `load_brep()` with `fuse=True, sync=False` did not join the
+  plates either. These, the other calls of `g.model.boolean` and `g.model.transforms`, `remove` and `g.model.select` take
+  the new shape now. **Always call `g.model.sync()` before you give a new shape to a mesh call**: on a point made with
+  `sync=False`, `g.mesh.sizing.set_size()` loses the size without an error, as it did for `(0, 9)`, while `boundary`,
+  `adjacencies`, `bounding_box` and `set_transfinite` stop with an error such as "Unknown model face". For a solid made
+  with `sync=False` nothing changes: call `g.model.sync()` first.
 - **Do you give `mass`, `center_of_mass` or `bounding_box` of `g.model.queries` a NumPy integer with `dim=0`, `1` or `2`?
   Check the values.** `g.model.queries.adjacencies()` returns such integers. They gave the value of the solid with that
   number, and now that of the shape of `dim=`. A Python `int` was right before.
