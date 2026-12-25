@@ -1096,6 +1096,7 @@ class ConstraintsComposite:
         normal, tangential, thickness,
         tolerance=1e-6, slave_ndf=None,
         master_entities=None, slave_entities=None,
+        skip_slave_nodes=None,
         name=None,
     ) -> InterfaceDef:
         """Declare an oriented coincident-pair ``zeroLength`` interface
@@ -1143,6 +1144,11 @@ class ConstraintsComposite:
             :class:`~apeGmsh._kernel.defs.constraints.InterfaceDef`.
         master_entities, slave_entities : list of (dim, tag), optional
             Restrict each side to specific Gmsh entities.
+        skip_slave_nodes : sequence of int, optional
+            Slave node tags to drop after entity collection (e.g. feet
+            hosted by a separate invert embed — avoids a double load
+            path when tip nodes share a curve entity with the rest of
+            the wire).
         name : str, optional
             Friendly name (carried onto every resolved record).
 
@@ -1156,9 +1162,12 @@ class ConstraintsComposite:
         from ._compose_errors import raise_if_from_h5_session
         raise_if_from_h5_session(self._parent, "g.constraints.interface()")
         self._refuse_3d_interface()
+        skip = (None if skip_slave_nodes is None
+                else [int(t) for t in skip_slave_nodes])
         defn = InterfaceDef(
             master_label=master, slave_label=slave,
             master_entities=master_entities, slave_entities=slave_entities,
+            skip_slave_nodes=skip,
             normal=normal, tangential=tangential,
             thickness=thickness, tolerance=tolerance,
             slave_ndf=slave_ndf, name=name,
@@ -1245,7 +1254,59 @@ class ConstraintsComposite:
                 m_ents, defn.master_label, kind="interface", role="master")
             slave_nodes = self._collect_node_set(
                 s_ents, defn.slave_label, kind="interface", role="slave")
-            edges = self._collect_master_edges(m_ents, defn.master_label)
+            if defn.skip_slave_nodes:
+                skip = {int(t) for t in defn.skip_slave_nodes}
+                kept = [int(t) for t in slave_nodes if int(t) not in skip]
+                missing = sorted(skip - {int(t) for t in slave_nodes})
+                if missing:
+                    raise ValueError(
+                        f"interface: skip_slave_nodes {missing} are not in "
+                        f"the slave set of label {defn.slave_label!r} — a "
+                        f"skip that matches nothing is almost always a "
+                        f"stale tag (renumber / wrong PG).")
+                if not kept:
+                    raise ValueError(
+                        f"interface: skip_slave_nodes removed every slave "
+                        f"node of label {defn.slave_label!r}.")
+                # Drop the coincident master nodes too, and prune edges that
+                # touched them — otherwise INV-3 reports unpaired masters at
+                # the feet (oracle skip_wire_index + invert embed).
+                import numpy as _np
+                coords = _np.asarray(node_coords, dtype=float).reshape(-1, 3)
+                tags = _np.asarray(node_tags, dtype=int).ravel()
+                xyz = {int(t): coords[i] for i, t in enumerate(tags)}
+                tol = float(defn.tolerance)
+                skip_masters: set[int] = set()
+                m_list = [int(t) for t in master_nodes]
+                for st in skip:
+                    sx = xyz[int(st)]
+                    best_m, best_d = None, 1.0e99
+                    for mt in m_list:
+                        d = float(_np.linalg.norm(xyz[mt] - sx))
+                        if d < best_d:
+                            best_d, best_m = d, mt
+                    if best_m is None or best_d > tol:
+                        raise ValueError(
+                            f"interface: skip_slave_nodes slave {st} has no "
+                            f"coincident master within tolerance={tol} "
+                            f"(best d={best_d}).")
+                    skip_masters.add(int(best_m))
+                master_nodes = [
+                    int(t) for t in master_nodes if int(t) not in skip_masters]
+                edges = self._collect_master_edges(m_ents, defn.master_label)
+                edges = _np.asarray(
+                    [e for e in edges
+                     if int(e[0]) not in skip_masters
+                     and int(e[1]) not in skip_masters],
+                    dtype=int,
+                )
+                if edges.size == 0:
+                    raise ValueError(
+                        f"interface: skip_slave_nodes removed every master "
+                        f"edge of label {defn.master_label!r}.")
+                slave_nodes = kept
+            else:
+                edges = self._collect_master_edges(m_ents, defn.master_label)
 
             recs, next_phantom = resolve_interface_records(
                 node_tags, node_coords,
@@ -1276,7 +1337,15 @@ class ConstraintsComposite:
 
     @staticmethod
     def _collect_master_edges(entities, label) -> np.ndarray:
-        """The master curve's 2-node boundary segments, as ``(n, 2)`` tags."""
+        """The master curve's 2-node boundary segments, as ``(n, 2)`` tags.
+
+        ``line3`` masters (Gmsh type 8: end, end, mid) are expanded into the
+        two half-segments ``(end0, mid)`` and ``(mid, end1)`` — the same rule
+        ``ssi_geometry.face_polyline`` applies — so each mid-side node keeps
+        its own tributary share.  Physically splitting the shared TunnelFace
+        curves to line2 would break continuum traction assembly on the lst
+        lane; the expansion is therefore software-only.
+        """
         import gmsh
         rows: list[list[int]] = []
         for dim, tag in entities:
@@ -1284,15 +1353,20 @@ class ConstraintsComposite:
             for etype, conn in zip(etypes, enodes):
                 _, _, _, npe, *_ = gmsh.model.mesh.getElementProperties(
                     int(etype))
-                if int(npe) != 2:
+                npe = int(npe)
+                arr = np.asarray(conn, dtype=int)
+                if npe == 2:
+                    rows.extend(arr.reshape(-1, 2).tolist())
+                elif npe == 3:
+                    # gmsh line3 connectivity: (end0, end1, mid)
+                    for e0, e1, mid in arr.reshape(-1, 3):
+                        rows.append([int(e0), int(mid)])
+                        rows.append([int(mid), int(e1)])
+                else:
                     raise NotImplementedError(
                         f"interface: master label {label!r} is meshed with "
-                        f"{int(npe)}-node line elements; only linear 2-node "
-                        f"segments are implemented (a higher-order master's "
-                        f"mid-side nodes need their own tributary + normal "
-                        f"model — ADR 0093 D2/D3).")
-                rows.extend(
-                    np.asarray(conn, dtype=int).reshape(-1, 2).tolist())
+                        f"{npe}-node line elements; only line2 / line3 are "
+                        f"supported (ADR 0093 D2/D3).")
         if not rows:
             raise ValueError(
                 f"interface: master label {label!r} resolved to entities "

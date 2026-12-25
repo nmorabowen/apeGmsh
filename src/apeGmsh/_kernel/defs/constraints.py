@@ -1657,6 +1657,15 @@ class InterfaceDef(ConstraintDef):
     master_entities, slave_entities
         Restrict each side to specific Gmsh entities (default = the
         whole label).
+    skip_slave_nodes
+        Node tags to DROP from the slave set after entity collection
+        (default ``None`` = keep every slave node).  Needed when a
+        subset of the slave wire is hosted another way — e.g. arch
+        feet embedded into an invert slab while the walls+crown ride
+        the interface — so those nodes do not also get a ``zeroLength``
+        (the double load path).  Entity-level ``slave_entities`` cannot
+        do this when the tip shares a Gmsh curve with the rest of a
+        leg.
     name
         Friendly name — carried onto every record, and the handle a
         future ``s.interface(name=...)`` stage claim will use (INV-6).
@@ -1665,6 +1674,7 @@ class InterfaceDef(ConstraintDef):
     kind: str = field(init=False, default="interface")
     master_entities: list[tuple[int, int]] | None = None
     slave_entities: list[tuple[int, int]] | None = None
+    skip_slave_nodes: list[int] | None = None
     normal: object | None = None
     tangential: object | None = None
     thickness: float | None = None
@@ -1706,6 +1716,14 @@ class InterfaceDef(ConstraintDef):
                 f"the 2D continuum, direct zeroLength; 3 = beam slave, "
                 f"phantom bridge per ADR 0093 D4), got "
                 f"{self.slave_ndf!r}.")
+        if self.skip_slave_nodes is not None:
+            bad = [t for t in self.skip_slave_nodes
+                   if not isinstance(t, numbers.Integral)
+                   or isinstance(t, bool)]
+            if bad:
+                raise ValueError(
+                    f"InterfaceDef: skip_slave_nodes must be integer node "
+                    f"tags, got {bad[:8]!r}.")
 
 
 # ── Level 2b: Mixed-DOF coupling ────────────────────────────────────
