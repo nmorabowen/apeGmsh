@@ -500,16 +500,17 @@ class _SessionBase:
             return None
         current = gmsh.model.getCurrent()
         holder = next(
-            (m for m in reversed(_OPEN_MODELS) if m.name == current), None)
+            (m for m in reversed(_OPEN_MODELS)
+             if m.name == current and m.exists()), None)
         return None if holder is own else holder
 
     def _model_error(self, call: str) -> str | None:
         """Why *call* must not run now, or ``None`` when it can: Gmsh works
         on the session's model, or on one that the user made current."""
         if self._ended:
-            return (f"{call} was called on {self._said()}, which has ended: "
-                    f"its Gmsh model no longer exists. Call it before the "
-                    f"session ends.")
+            return (f"{call} needs an active session, but {self._said()} has "
+                    f"ended and its Gmsh model no longer exists. Call it "
+                    f"before the session ends.")
         if self._is_current():
             return None
         other = self._other_current_model()
@@ -660,20 +661,21 @@ class _SessionBase:
         """
         if self._active:
             try:
+                writes = self._writes_artifacts
                 try:
                     self._use_own_model()
                 except SessionModelError as exc:
+                    writes = False
                     warnings.warn(
                         f"{exc} The session ends and nothing is written.",
                         SessionModelWarning, stacklevel=2)
-                else:
-                    # Labels held on sync=False entities reach the artifacts
-                    # (or are reported lost).
-                    from .core.Labels import release_held_labels
-                    release_held_labels(self)
-                    if self._writes_artifacts:
-                        self._autosaving = True
-                        self._write_artifacts()
+                # Labels held on sync=False entities reach the artifacts
+                # (or are reported lost).
+                from .core.Labels import release_held_labels
+                release_held_labels(self)
+                if writes:
+                    self._autosaving = True
+                    self._write_artifacts()
             finally:
                 self._autosaving = False
                 # A KeyboardInterrupt during the write must not leak the

@@ -45,6 +45,58 @@ def test_results_demo_classmethod():
     r.close()
 
 
+@pytest.fixture
+def no_gmsh():
+    """The test starts without a gmsh runtime of an earlier test."""
+    import gmsh
+    if gmsh.isInitialized():
+        gmsh.finalize()
+
+
+def test_demo_closes_gmsh(no_gmsh, monkeypatch):
+    """#3542: nobody else has Gmsh open, so it is closed after the demo,
+    also after an error."""
+    import gmsh
+
+    from apeGmsh.mesh._mesh_generation import _Generation
+    from apeGmsh.results import Results
+
+    Results.demo(n_steps=2, n_elements=2).close()
+    assert not gmsh.isInitialized()
+
+    def boom(self, dim):
+        raise RuntimeError("mesh boom")
+
+    monkeypatch.setattr(_Generation, "generate", boom)
+    with pytest.raises(RuntimeError, match="mesh boom"):
+        Results.demo(n_steps=2, n_elements=2)
+    assert not gmsh.isInitialized()
+
+
+def test_demo_leaves_an_open_session_as_it_was(no_gmsh):
+    import gmsh
+
+    from apeGmsh import apeGmsh
+    from apeGmsh.results import Results
+
+    with apeGmsh(model_name="mine", _artifacts=False) as g:
+        g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
+        g.mesh.sizing.set_global_size(1.0)
+        entities = gmsh.model.getEntities()
+        Results.demo(n_steps=2, n_elements=2).close()
+        assert gmsh.model.getCurrent() == "mine"
+        assert gmsh.model.list() == ["", "mine"]
+        assert gmsh.model.getEntities() == entities
+        g.mesh.generation.generate(3)
+        nodes = len(gmsh.model.mesh.getNodes()[0])
+    with apeGmsh(model_name="mine", _artifacts=False) as g:
+        g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
+        g.mesh.sizing.set_global_size(1.0)
+        g.mesh.generation.generate(3)
+        assert len(gmsh.model.mesh.getNodes()[0]) == nodes
+    assert not gmsh.isInitialized()
+
+
 def test_demo_rejects_bad_args():
     from apeGmsh.results import make_demo_results
 

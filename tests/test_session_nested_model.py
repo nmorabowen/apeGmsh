@@ -15,7 +15,6 @@ import pytest
 
 from apeGmsh import Part, apeGmsh, sections
 from apeGmsh import _session as _session_mod
-from apeGmsh._session import SessionModelError, SessionModelWarning
 from apeGmsh.mesh.FEMData import FEMData
 
 W = dict(bf=0.15, tf=0.01, h=0.2, tw=0.007, length=1.0)
@@ -43,6 +42,10 @@ def _clean_gmsh():
 def _open(name: str, **kw) -> apeGmsh:
     kw.setdefault("_artifacts", False)
     return apeGmsh(model_name=name, **kw).begin()
+
+
+def _open_with(name: str) -> apeGmsh:
+    return apeGmsh(model_name=name, _artifacts=False)
 
 
 def _box(session, volume: float, x: float = 0.0, **kw) -> int:
@@ -225,7 +228,7 @@ def test_a_removed_outer_model_is_a_warning():
     _box(part, 2)
     gmsh.model.setCurrent("gone")
     gmsh.model.remove()
-    with pytest.warns(SessionModelWarning, match="'gone'"):
+    with pytest.warns(_session_mod.SessionModelWarning, match="'gone'"):
         part.end()
     assert part.has_file
     g.end()
@@ -250,7 +253,7 @@ def test_sessions_that_end_in_another_order(tmp_path):
     g2.end()
     assert gmsh.model.getCurrent() == "p" and _volumes() == [3]
     with warnings.catch_warnings():
-        warnings.simplefilter("error", SessionModelWarning)
+        warnings.simplefilter("error", _session_mod.SessionModelWarning)
         part.end()
     assert not gmsh.isInitialized()
     for name, length in (("g1", 1.0), ("g2", 2.0)):
@@ -319,7 +322,7 @@ def test_a_kept_geometry_composite_is_refused_while_another_is_current():
     g1 = _open("g1")
     geometry = g1.model.geometry
     with apeGmsh(model_name="g2", _artifacts=False):
-        with pytest.raises(SessionModelError, match="'g1'.*'g2'"):
+        with pytest.raises(_session_mod.SessionModelError, match="'g1'.*'g2'"):
             geometry.add_box(0, 0, 0, 1, 1, 1, label="A")
     geometry.add_box(0, 0, 0, 1, 1, 1, label="A")
     assert _volumes() == [1]
@@ -333,7 +336,7 @@ def test_two_open_sessions_with_one_name():
     _box(g, 1)
     part = Part("twin").begin()
     _box(part, 2)
-    with pytest.raises(SessionModelError) as err:
+    with pytest.raises(_session_mod.SessionModelError) as err:
         _box(g, 3)
     assert "apeGmsh session 'twin'" in str(err.value)
     assert "Part session 'twin'" in str(err.value)
@@ -349,7 +352,7 @@ def test_the_older_of_two_sessions_with_one_name_ends_first(tmp_path):
     _box(g1, 1)
     g2 = _open("twin")
     _box(g2, 2)
-    with pytest.warns(SessionModelWarning, match="nothing is written"):
+    with pytest.warns(_session_mod.SessionModelWarning, match="nothing is written"):
         g1.end()
     assert not (tmp_path / "g1.h5").exists()
     assert _volumes() == [2]
@@ -363,11 +366,186 @@ def test_a_session_whose_model_was_removed_names_both():
     gmsh.model.setCurrent("g1")
     gmsh.model.remove()
     gmsh.model.setCurrent("g2")
-    with pytest.raises(SessionModelError, match="'g1'.*'g2'"):
+    with pytest.raises(_session_mod.SessionModelError, match="'g1'.*'g2'"):
         _box(g1, 1)
-    with pytest.warns(SessionModelWarning, match="nothing is written"):
+    with pytest.warns(_session_mod.SessionModelWarning, match="nothing is written"):
         g1.end()
     g2.end()
+
+
+# ---------------------------------------------------------------------
+# A session that has ended
+# ---------------------------------------------------------------------
+
+def test_a_part_that_has_ended_changes_nothing():
+    g = _open("g")
+    _box(g, 1)
+    with Part("p") as p:
+        _box(p, 2)
+        geometry = p.model.geometry
+    calls = [
+        lambda: _box(p, 5),
+        lambda: _box(p, 5, sync=False),
+        lambda: geometry.add_point(0, 0, 0),
+        lambda: p.model.boolean.fragment([1], [1]),
+        lambda: p.model.transforms.translate([(3, 1)], 1, 0, 0),
+        lambda: p.model.queries.remove([1], dim=3),
+        lambda: p.model.queries.bounding_box(1),
+        lambda: p.model.sync(),
+        lambda: p.labels.add(3, [1], name="A"),
+        lambda: p.physical.add(3, [1], name="A"),
+        lambda: p.edit.translate(1, 0, 0),
+    ]
+    before = gmsh.model.getEntities(), gmsh.model.getBoundingBox(3, 1)
+    for call in calls:
+        with pytest.raises(_session_mod.SessionModelError, match="'p' has ended"):
+            call()
+    gmsh.model.occ.synchronize()
+    assert (gmsh.model.getEntities(), gmsh.model.getBoundingBox(3, 1)) == before
+    assert gmsh.model.getPhysicalGroups() == []
+
+    # What the part left behind is still there, and it can be opened again.
+    assert p.has_file
+    g.parts.add(p, label="a", translate=(5, 0, 0))
+    g.parts.add(p.edit.copy(label="b"), label="b", translate=(10, 0, 0))
+    assert _volumes() == [1, 2, 2]
+    with p:
+        _box(p, 7)
+        assert _volumes() == [7]
+    g.end()
+
+
+def test_what_an_ended_session_holds_can_be_read():
+    g1 = _open("g1")
+    _box(g1, 1, label="A")
+    g1.parts.add(sections.W_solid(**W), label="col", translate=(5, 0, 0))
+    g1.loads.volume("A", force_per_volume=(0, 0, -1))
+    g1.mesh.sizing.set_global_size(1.0)
+    g1.mesh.generation.generate(dim=3)
+    fem = g1.mesh.queries.get_fem_data()
+    g2 = _open("g2")
+    _box(g2, 2)
+    g2.mesh.generation.generate(dim=3)
+    g1.end()
+
+    assert g1.mesh.queries.get_fem_data() is fem
+    assert list(g1.parts.instances) == g1.parts.labels() == ["col"]
+    assert g1.parts.get("col").part_name == "W_solid"
+    assert len(g1.loads.load_defs) == 1
+    # An extraction would read the mesh of g2.
+    for extract in (lambda: g1.mesh.queries.get_fem_data(dim=3),
+                    lambda: FEMData.from_gmsh(dim=3, session=g1)):
+        with pytest.raises(_session_mod.SessionModelError, match="'g1' has ended"):
+            extract()
+    g2.end()
+
+
+# ---------------------------------------------------------------------
+# A composite kept in a variable
+# ---------------------------------------------------------------------
+
+def test_a_kept_composite_is_refused_while_another_session_is_current():
+    g = _open("g")
+    kept = dict(geometry=g.model.geometry, queries=g.model.queries,
+                model=g.model, labels=g.labels, parts=g.parts, mesh=g.mesh,
+                physical=g.physical, inspect=g.inspect)
+    kept["geometry"].add_box(0, 0, 0, 1, 1, 1, label="A")
+    g.parts.register("inst", [(3, 1)])
+    calls = [
+        lambda k: k["queries"].bounding_box(1),
+        lambda k: k["queries"].mass(1),
+        lambda k: k["model"].select(dim=3),
+        lambda k: k["labels"].entities("A", dim=3),
+        lambda k: k["labels"].get_all(),
+        lambda k: k["parts"].fuse_group(["inst"]),
+        lambda k: k["parts"].get("inst"),
+        lambda k: k["physical"].get_all(),
+        lambda k: k["inspect"].get_geometry_info(),
+        lambda k: k["mesh"].queries.get_nodes(),
+        lambda k: k["mesh"].field.box(
+            x_min=0, x_max=1, y_min=0, y_max=1, z_min=0, z_max=1,
+            size_in=1, size_out=1),
+    ]
+    with Part("p") as p:
+        _box(p, 2)
+        edit = p.edit
+        for call in calls:
+            with pytest.raises(_session_mod.SessionModelError, match="'g'.*'p'"):
+                call(kept)
+        with pytest.raises(_session_mod.SessionModelError, match="'g'.*'p'"):
+            kept["geometry"].add_box(0, 0, 0, 3, 1, 1)
+        gmsh.model.occ.synchronize()
+        assert _volumes() == [2]            # no shape was made here
+        assert g.model.queries.mass(1) == pytest.approx(1)
+        with pytest.raises(_session_mod.SessionModelError, match="'p'.*'g'"):
+            edit.translate(1, 0, 0)
+    assert kept["labels"].entities("A", dim=3) == [1]
+    assert kept["queries"].mass(1) == pytest.approx(1)
+    kept["geometry"].add_box(5, 0, 0, 3, 1, 1)
+    assert _volumes() == [1, 3]
+    g.end()
+
+
+def test_a_kept_method_says_that_the_shape_is_there():
+    """``add = g.model.geometry.add_box`` is out of reach until the shape
+    is made: the message says where it is."""
+    g = _open("g")
+    add = g.model.geometry.add_box
+    with Part("p"):
+        with pytest.raises(_session_mod.SessionModelError, match="'g'.*'p'.*remove it there"):
+            add(0, 0, 0, 1, 1, 1)
+        assert _volumes() == [1]
+    g.end()
+
+
+def test_the_classes_stay_as_they_are():
+    """The guard is in a subclass of the composite of a session, so tools
+    that read the API from the classes see the methods."""
+    import inspect
+
+    from apeGmsh.core._model_geometry import _Geometry
+
+    g = _open("g")
+    geometry = g.model.geometry
+    assert isinstance(geometry, _Geometry)
+    assert type(geometry).__qualname__ == "_Geometry"
+    assert inspect.isfunction(vars(_Geometry)["add_box"])
+    assert type(geometry).add_box is _Geometry.add_box
+    assert geometry.add_box.__func__ is _Geometry.add_box
+    assert not hasattr(apeGmsh, "model")
+    g.end()
+
+
+# ---------------------------------------------------------------------
+# FEMData.from_msh
+# ---------------------------------------------------------------------
+
+def test_from_msh_loads_into_a_model_of_its_own(tmp_path):
+    with _open_with("w") as w:
+        _box(w, 1)
+        w.mesh.sizing.set_global_size(1.0)
+        w.mesh.generation.generate(dim=3)
+        n = len(gmsh.model.mesh.getNodes()[0])
+        gmsh.write(str(tmp_path / "w.msh"))
+    (tmp_path / "bad.msh").write_text("$MeshFormat\n4.1 0 8\n$EndMeshFormat\n$Nodes\n1 x")
+
+    g = _open("g")
+    _box(g, 3)
+    entities = gmsh.model.getEntities()
+    fem = FEMData.from_msh(str(tmp_path / "w.msh"), dim=3)
+    assert len(fem.nodes.ids) == n > 0
+    with pytest.raises(Exception):
+        FEMData.from_msh(str(tmp_path / "bad.msh"), dim=3)
+    with pytest.raises(Exception):
+        FEMData.from_msh(str(tmp_path / "none.msh"), dim=3)
+    assert gmsh.model.list() == ["", "g"] and gmsh.model.getCurrent() == "g"
+    assert gmsh.model.getEntities() == entities
+    assert len(gmsh.model.mesh.getNodes()[0]) == 0
+    g.loader.from_msh(str(tmp_path / "w.msh"), dim=3)   # meant for the session
+    assert len(gmsh.model.mesh.getNodes()[0]) == n
+    g.end()
+    assert len(FEMData.from_msh(str(tmp_path / "w.msh"), dim=3).nodes.ids) == n
+    assert not gmsh.isInitialized()
 
 
 # ---------------------------------------------------------------------
@@ -409,3 +587,31 @@ def test_a_raw_model_the_user_makes_current_stays_current():
     p.end()
     assert gmsh.model.getCurrent() == "g"
     g.end()
+
+
+def test_an_inner_model_that_raw_gmsh_removed_costs_the_outer_nothing():
+    """Both have one name: the end of the part must neither remove the
+    model of the session in its place, nor write its shapes."""
+    g = _open("twin")
+    _box(g, 1)
+    part = Part("twin").begin()
+    _box(part, 2)
+    gmsh.model.remove()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        part.end()
+    assert not part.has_file
+    assert gmsh.model.getCurrent() == "twin" and _volumes() == [1]
+    g.end()
+
+
+def test_a_session_that_gmsh_finalize_cut_off_is_refused():
+    g1 = _open("g1")
+    _box(g1, 1)
+    gmsh.finalize()
+    g2 = _open("g2")
+    _box(g2, 2)
+    with pytest.raises(_session_mod.SessionModelError, match="'g1'.*'g2'"):
+        _box(g1, 3)
+    assert _volumes() == [2]
+    g2.end()
