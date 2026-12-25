@@ -960,6 +960,9 @@ C83_FORK_COMMIT = "c83ee812e1fa53d870004687e6b2a26e24e89d1d"
 #: ``True`` is refused (fail closed).  A ``FORK_PIN`` bump adds its row (a
 #: unit lock fails otherwise).
 FORK_BUILD_HAS_C83: dict[str, bool] = {
+    # A local build of fork ladruno 0d9991371 (2026-12-11, ladruno-v20261123b
+    # plus 368 commits): c83ee812e is its ancestor (git merge-base, local).
+    "0d999137163eda7ed636b571a246fc8be45c1873": True,
     # FORK_PIN ladruno-v20261123b (3eb195bbc): c83ee812e is its ancestor
     # (GitHub compare: ahead 588, behind 0). It is 23e0f0002 plus 121 commits: MPM two-phase particles (WP-232l,
     # OpenSees#1116), LadrunoRCConcrete add-ons (WP-241, WP-243), the
@@ -1023,6 +1026,9 @@ FORK_BUILD_HAS_C83: dict[str, bool] = {
     "9aadc76cc2fba68365d3d3d26a751fbb600f0228": True,
     # ladruno-v20261023: c83ee812e is its ancestor.
     "bdb69cea5a9fb17f474cb526e745ac5efb89b0be": True,
+    # A local build of ladruno 9aadc76cc + fork 6aba420db (WP-209
+    # localAxes) cherry-picked: c83ee812e is its ancestor.
+    "39cd512a9c8d51129d3781ccf59647303343850b": True,
     # A build one commit past fork wp/209 (0f2e73c2e), on fork branch
     # build/86893bd: c83ee812e is its ancestor (GitHub compare: ahead 20,
     # behind 0).
@@ -1102,6 +1108,9 @@ MEMBRANE_WP208_FORK_COMMIT = "b6d3e3d212430c85760ec8f8e344c8a7bfbad92f"
 #: every fork build not listed ``True`` is refused (fail closed).  A
 #: ``FORK_PIN`` bump adds its row (a unit lock fails otherwise).
 FORK_BUILD_HAS_MEMBRANE_WP208: dict[str, bool] = {
+    # A local build of fork ladruno 0d9991371 (2026-12-11, ladruno-v20261123b
+    # plus 368 commits): b6d3e3d21 is its ancestor (git merge-base, local).
+    "0d999137163eda7ed636b571a246fc8be45c1873": True,
     # The floor commit itself.
     MEMBRANE_WP208_FORK_COMMIT: True,
     # FORK_PIN ladruno-v20261123b (3eb195bbc): b6d3e3d21 is its ancestor
@@ -1166,6 +1175,9 @@ FORK_BUILD_HAS_MEMBRANE_WP208: dict[str, bool] = {
     "9aadc76cc2fba68365d3d3d26a751fbb600f0228": True,
     # ladruno-v20261023: b6d3e3d21 is its ancestor.
     "bdb69cea5a9fb17f474cb526e745ac5efb89b0be": True,
+    # A local build of ladruno 9aadc76cc + fork 6aba420db (WP-209
+    # localAxes) cherry-picked: b6d3e3d21 is its ancestor.
+    "39cd512a9c8d51129d3781ccf59647303343850b": True,
     # A ladruno build after the floor (compare: ahead 15, behind 0).
     "a8bcc07e901b99bad841357ee0b8a8d1de609aec": True,
     # A local build of fork wp/209 (0f2e73c2e, ahead 17 of the floor).
@@ -1246,6 +1258,9 @@ BEAM3D_PARTIAL_LOAD_FORK_COMMIT = "34df942c75fa8006da7fa930d32645c0fd37b20f"
 #: (fail closed).  A ``FORK_PIN`` bump adds its row (a unit lock fails
 #: otherwise).
 FORK_BUILD_HAS_BEAM3D_PARTIAL_LOAD: dict[str, bool] = {
+    # A local build of fork ladruno 0d9991371 (2026-12-11, ladruno-v20261123b
+    # plus 368 commits): 34df942c7 is its ancestor (git merge-base, local).
+    "0d999137163eda7ed636b571a246fc8be45c1873": True,
     # The floor commit itself.
     BEAM3D_PARTIAL_LOAD_FORK_COMMIT: True,
     # FORK_PIN ladruno-v20261123b (3eb195bbc): 34df942c7 is its ancestor
@@ -1421,6 +1436,9 @@ FORCE_BEAM_PARTIAL_LOAD_STOCK_VERSION: tuple[int, int, int] = (3, 7, 0)
 #: Every fork build not listed ``True`` is refused (fail closed).  A
 #: ``FORK_PIN`` bump adds its row (a unit lock fails otherwise).
 FORK_BUILD_HAS_FORCE_BEAM_PARTIAL_LOAD: dict[str, bool] = {
+    # A local build of fork ladruno 0d9991371 (2026-12-11, ladruno-v20261123b
+    # plus 368 commits): f4c791df6 is its ancestor (git merge-base, local).
+    "0d999137163eda7ed636b571a246fc8be45c1873": True,
     # The 3-D partial-load floor commit (compare: ahead 4045, behind 0).
     BEAM3D_PARTIAL_LOAD_FORK_COMMIT: True,
     # FORK_PIN ladruno-v20261123b (3eb195bbc): f4c791df6 is its ancestor
