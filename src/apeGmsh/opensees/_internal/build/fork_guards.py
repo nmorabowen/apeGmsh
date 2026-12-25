@@ -302,6 +302,12 @@ C83_FORK_COMMIT = "c83ee812e1fa53d870004687e6b2a26e24e89d1d"
 #: ``True`` is refused (fail closed).  A ``FORK_PIN`` bump adds its row (a
 #: unit lock fails otherwise).
 FORK_BUILD_HAS_C83: dict[str, bool] = {
+    # The maintainer's Linux venv build (4b55b87cd): c83ee812e is its ancestor
+    # (GitHub compare: ahead 1633, behind 0). It was built with 4 files
+    # uncommitted: the ELF symbol isolation of the Python modules, later
+    # committed as fork 4a5ea8355 (build files and a test, no source).
+    # tests/opensees/live/test_ladruno_c83_features_live.py passes on it.
+    "4b55b87cdf5c8343968b9de59ab78de460f13389": True,
     # FORK_PIN ladruno-v20261216 (3775e2685): c83ee812e is its ancestor
     # (GitHub compare: ahead 1159, behind 0). It is 3eb195bbc plus 571
     # commits, ending in the WP-306 MPM hardening merge.
@@ -450,6 +456,13 @@ MEMBRANE_WP208_FORK_COMMIT = "b6d3e3d212430c85760ec8f8e344c8a7bfbad92f"
 FORK_BUILD_HAS_MEMBRANE_WP208: dict[str, bool] = {
     # The floor commit itself.
     MEMBRANE_WP208_FORK_COMMIT: True,
+    # The maintainer's Linux venv build (4b55b87cd): b6d3e3d21 is its ancestor
+    # (GitHub compare: ahead 1631, behind 0). It was built with 4 files
+    # uncommitted: the ELF symbol isolation of the Python modules, later
+    # committed as fork 4a5ea8355 (build files and a test, no source).
+    # tests/opensees/live/test_ladruno_membrane_diaphragm_live.py passes
+    # on it.
+    "4b55b87cdf5c8343968b9de59ab78de460f13389": True,
     # FORK_PIN ladruno-v20261216 (3775e2685): b6d3e3d21 is its ancestor
     # (GitHub compare: ahead 1157, behind 0). It is 3eb195bbc plus 571
     # commits, ending in the WP-306 MPM hardening merge.
@@ -598,6 +611,13 @@ BEAM3D_PARTIAL_LOAD_FORK_COMMIT = "34df942c75fa8006da7fa930d32645c0fd37b20f"
 FORK_BUILD_HAS_BEAM3D_PARTIAL_LOAD: dict[str, bool] = {
     # The floor commit itself.
     BEAM3D_PARTIAL_LOAD_FORK_COMMIT: True,
+    # The maintainer's Linux venv build (4b55b87cd): 34df942c7 is its ancestor
+    # (GitHub compare: ahead 1661, behind 0). It was built with 4 files
+    # uncommitted: the ELF symbol isolation of the Python modules, later
+    # committed as fork 4a5ea8355 (build files and a test, no source).
+    # tests/opensees/live/test_beam_uniform_3d_trapezoid_live.py passes
+    # on it.
+    "4b55b87cdf5c8343968b9de59ab78de460f13389": True,
     # FORK_PIN ladruno-v20261216 (3775e2685): 34df942c7 is its ancestor
     # (GitHub compare: ahead 1187, behind 0). It is 3eb195bbc plus 571
     # commits, ending in the WP-306 MPM hardening merge.
@@ -777,6 +797,13 @@ FORCE_BEAM_PARTIAL_LOAD_STOCK_VERSION: tuple[int, int, int] = (3, 7, 0)
 FORK_BUILD_HAS_FORCE_BEAM_PARTIAL_LOAD: dict[str, bool] = {
     # The 3-D partial-load floor commit (compare: ahead 4045, behind 0).
     BEAM3D_PARTIAL_LOAD_FORK_COMMIT: True,
+    # The maintainer's Linux venv build (4b55b87cd): f4c791df6 is its ancestor
+    # (GitHub compare: ahead 5706, behind 0). It was built with 4 files
+    # uncommitted: the ELF symbol isolation of the Python modules, later
+    # committed as fork 4a5ea8355 (build files and a test, no source).
+    # tests/opensees/live/test_beam_uniform_3d_trapezoid_live.py passes
+    # forceBeamColumn on it.
+    "4b55b87cdf5c8343968b9de59ab78de460f13389": True,
     # FORK_PIN ladruno-v20261216 (3775e2685): f4c791df6 is its ancestor
     # (GitHub compare: ahead 5232, behind 0). It is 3eb195bbc plus 571
     # commits, ending in the WP-306 MPM hardening merge.
