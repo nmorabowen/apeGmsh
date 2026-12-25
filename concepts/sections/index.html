@@ -3698,7 +3698,9 @@ meshing at <code>dim=2</code> instead of solids at <code>dim=3</code>.</p>
 (built at the origin, using the same axis–angle convention as
 <code>g.model.transforms.rotate</code>), and <code>lc</code> sets a local target element size on
 the section's points — the default imposes no constraint, so the global size
-governs unless you say otherwise. After placing several members you
+governs unless you say otherwise. A section is the same shape whatever the
+model already holds, and it leaves the other shapes as they are, also where it
+stands on top of them. After placing several members you
 <code>g.parts.fragment_all()</code> for a conformal mesh at the joints, exactly as with
 any other geometry.</p>
 <p>If that sounds close to a Part, it is — both produce labeled geometry — and
