@@ -11,11 +11,11 @@ solid 1, `g.model.boolean.cut(1, 2, dim=2)` deleted solid 2, and `g.model.transf
   `fragment` of `g.model.boolean`; `g.model.select`; `g.model.io.heal_shapes`; `g.mesh.sizing.set_size`;
   `g.mesh.structured.set_transfinite`; and `g.mesh.editing.relocate_nodes`.
 - **These take surfaces without `dim=`, so check them too:** `extrude`, `revolve`, `sweep`, and the cutting surface of
-  `cut_by_surface()` and `cut_by_plane()`. In a model that also has solids they stopped with an error, or took the solid.
+  `cut_by_surface()` and `cut_by_plane()`. In a model that also has solids they stopped with an error.
 - **Do you give `set_size()` the plain number of a solid or a plate? Give `(3, 1)`, or `dim=3`.** A plain number is a
   point there, as its documentation said: `set_size(1, 0.1)` now sizes point 1 and not the eight corners of solid 1.
-- `load_step()` and the other imports with `fuse=True` joined solids instead of the plates that they had read, if the
-  model had solids with the same numbers. `add_absorbing_shell_2d()` with a plain number stopped with an error.
+- **Did you import plates with `load_step()`, `load_iges()` or `load_brep()` and `fuse=True` into a model with solids?
+  Check that the plates are joined.** If solids had the same numbers, the call joined those and not the plates. `add_absorbing_shell_2d()` with a plain number stopped with an error.
 - Nothing changes for names, for `(dim, tag)` pairs, for calls with `dim=3` or without `dim=` where that is the default,
   and for a number that no shape of dimension `dim=` has: it is looked for from solids down to points, as before.
 - `remove()` of a shape that bounds another one, such as the face of a solid, changes nothing: Gmsh does not delete it. It

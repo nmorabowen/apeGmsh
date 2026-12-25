@@ -253,6 +253,26 @@ def test_an_absorbing_shell_takes_the_surface(g):
     assert solids() == {1: (1, (100.5, .5, .5))}
 
 
+def test_an_import_joins_the_plates_that_it_read(g, tmp_path):
+    """``fuse=True`` gives plain numbers and the dimension of the import."""
+    path = str(tmp_path / "plates.step")
+    gmsh.model.add("plates")
+    occ.addRectangle(0, 0, 0, 2, 1)
+    occ.addRectangle(1, 0, 0, 2, 1)
+    occ.synchronize()
+    gmsh.write(path)
+    gmsh.model.remove()
+    for tag in (50, 51):
+        occ.addBox(3 * tag, 0, 0, 1, 1, 1, tag=tag)
+    occ.synchronize()
+    occ.addRectangle(0, 0, 9, 1, 1, tag=49)     # the import starts at 50
+    occ.synchronize()
+    before = solids()
+    read = g.model.io.load_step(path, fuse=True)
+    assert solids() == before
+    assert list(read) == [2] and area(read[2]) == pytest.approx(3)
+
+
 def test_a_tie_between_two_numbers_keeps_the_solids(g):
     """A constraint that is given a number means any shape that has it."""
     g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
