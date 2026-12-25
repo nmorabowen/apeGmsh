@@ -381,7 +381,7 @@ def test_the_older_of_two_sessions_with_one_name_ends_first(tmp_path):
     assert not gmsh.isInitialized()
 
 
-@pytest.mark.filterwarnings("ignore::apeGmsh._session.SessionModelWarning",
+@pytest.mark.filterwarnings("ignore:.* cannot be used now",
                             "ignore:Part .* auto-persist failed:UserWarning")
 @pytest.mark.parametrize("names", [("m", "m"), ("x", "x")])
 def test_two_parts_with_one_name_and_the_older_ends_first(names, tmp_path):
@@ -404,7 +404,7 @@ def test_two_parts_with_one_name_and_the_older_ends_first(names, tmp_path):
     assert np.ptp(fem.nodes.coords, axis=0)[0] == pytest.approx(14)
 
 
-@pytest.mark.filterwarnings("ignore::apeGmsh._session.SessionModelWarning")
+@pytest.mark.filterwarnings("ignore:.* cannot be used now")
 @pytest.mark.parametrize("raw", [None, "a", "b"])
 def test_three_sessions_with_any_names_and_any_order_of_ends(raw):
     """After each end the open session begun last is current, and at the end
