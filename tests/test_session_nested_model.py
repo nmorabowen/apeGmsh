@@ -439,6 +439,43 @@ def test_a_name_that_the_user_has_in_gmsh_is_not_taken():
     assert _volumes("m") == [7] and _volumes("m (2)") == [8]
 
 
+@pytest.mark.parametrize("other", ["session", "raw"])
+@pytest.mark.parametrize("call", ["add_node_scalar", "add_node_vector",
+                                  "add_element_scalar", "add_element_vector"])
+def test_a_view_is_on_the_mesh_of_its_session(call, other):
+    """``gmsh.view.addModelData`` takes the name of a model.  The other model
+    ``m`` has a mesh too, a box of length 1: its values would go there."""
+    if other == "raw":
+        gmsh.initialize()
+        _raw_model("m", 1)
+        gmsh.model.mesh.generate(3)
+        lengths = {_open("m"): 2}
+    else:
+        lengths = {_open("m"): 1, _open("m"): 2}
+    for g, length in lengths.items():
+        _box(g, length)
+        g.mesh.sizing.set_global_size(1.0)
+        g.mesh.generation.generate(dim=3)
+
+    for g, length in lengths.items():
+        assert g.model.queries.mass(1) == pytest.approx(length)     # selects g
+        if "node" in call:                  # the field is x
+            tags, xyz, _ = gmsh.model.mesh.getNodes()
+            values, right = xyz[::3], length - 0.25
+        else:                               # the same in each element
+            tags = gmsh.model.mesh.getElements(3)[1][0]
+            values, right = np.full(len(tags), 5.0), 5.0
+        if "vector" in call:
+            values = np.outer(values, [1, 0, 0])
+        view = getattr(g.view, call)("f", tags, values)
+        assert gmsh.view.option.getNumber(view, "MaxX") == pytest.approx(length)
+        found, _ = gmsh.view.probe(view, length - 0.25, 0.4, 0.3)
+        assert found[:1] == pytest.approx([right])
+        assert repr(g.view) == "View(model='m', n_views=1)"
+    for g in reversed(lengths):
+        g.end()
+
+
 @pytest.mark.parametrize("clear", [gmsh.clear, gmsh.model.remove],
                          ids=["clear", "remove"])
 def test_raw_gmsh_removes_the_model_between_two_sessions_with_one_name(clear):

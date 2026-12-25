@@ -111,7 +111,7 @@ class View(_HasLogging):
 
         v = gmsh.view.add(name)
         gmsh.view.addModelData(
-            v, step, self._parent.name, "ElementData",
+            v, step, self._parent._gmsh_model.name, "ElementData",
             tags, data, time, 1,
         )
         gmsh.view.option.setNumber(v, "IntervalsType", 3)  # continuous map
@@ -145,7 +145,7 @@ class View(_HasLogging):
 
         v = gmsh.view.add(name)
         gmsh.view.addModelData(
-            v, step, self._parent.name, "ElementData",
+            v, step, self._parent._gmsh_model.name, "ElementData",
             tags, data, time, 3,
         )
         self._views[v] = name
@@ -180,7 +180,7 @@ class View(_HasLogging):
 
         v = gmsh.view.add(name)
         gmsh.view.addModelData(
-            v, step, self._parent.name, "NodeData",
+            v, step, self._parent._gmsh_model.name, "NodeData",
             tags, data, time, 1,
         )
         gmsh.view.option.setNumber(v, "IntervalsType", 3)
@@ -221,7 +221,7 @@ class View(_HasLogging):
 
         v = gmsh.view.add(name)
         gmsh.view.addModelData(
-            v, step, self._parent.name, "NodeData",
+            v, step, self._parent._gmsh_model.name, "NodeData",
             tags, data, time, 3,
         )
         gmsh.view.option.setNumber(v, "VectorType", vector_type)
