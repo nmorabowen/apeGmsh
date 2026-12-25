@@ -198,10 +198,8 @@ def sweep_dangling(
     """
     gmsh.model.occ.synchronize()
     if not dry_run:
-        with parts_told(
-                model._parent,
-                [e for e in gmsh.model.getEntities() if e[0] <= max_dim],
-                "the removal of shapes that bound no solid", "remove"):
+        with parts_told(model._parent,
+                        "the removal of shapes that bound no solid"):
             return _sweep(model, max_dim, dry_run)
     return _sweep(model, max_dim, dry_run)
 
@@ -345,8 +343,7 @@ def sweep_cut(
             out.add((d, t))
     gone = sorted(out, reverse=True)
     if gone:
-        with parts_told(model._parent, gone,
-                        "the removal of the cutting surface", "remove"):
+        with parts_told(model._parent, "the removal of the cutting surface"):
             gmsh.model.occ.remove(gone)
             gmsh.model.occ.synchronize()
     _reap_stale(model, gone)

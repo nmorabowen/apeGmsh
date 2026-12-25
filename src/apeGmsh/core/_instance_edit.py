@@ -67,7 +67,7 @@ class InstanceEdit:
         by = f"edit.{verb}() of part {self._inst.label!r}"
         if op == "move":
             return moved(self._registry._parent, dimtags, by)
-        return parts_told(self._registry._parent, dimtags, by, op)
+        return parts_told(self._registry._parent, by)
 
     def _refresh_bbox(self) -> None:
         """Recompute the cached bounding box after a transform."""

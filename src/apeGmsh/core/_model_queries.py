@@ -138,8 +138,7 @@ class _Queries:
         refs = ([tags] if isinstance(tags, _INT) or _is_dimtag_tuple(tags)
                 else list(tags))
         dim_tags = self._model._as_dimtags(refs, dim)
-        with parts_told(self._model._parent, dim_tags,
-                        "g.model.queries.remove()", "remove"):
+        with parts_told(self._model._parent, "g.model.queries.remove()"):
             gmsh.model.occ.remove(dim_tags, recursive=recursive)
             if sync:
                 gmsh.model.occ.synchronize()

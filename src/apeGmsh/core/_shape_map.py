@@ -5,12 +5,17 @@ matter go into the call too:
 
 * :func:`fragment` passes what bounds the inputs, lower shapes first.  The map
   is then exact in every dimension, and the model is the same.
+* :func:`combine` (cut, intersect, fuse) cannot: OCC refuses inputs of mixed
+  dimensions there.  It copies the shapes before, and afterwards has OCC
+  fragment the copies with the result: what a new shape and an old one have in
+  common is what the two maps have in common.
 * :func:`moved` walks what bounds a shape before and after, in the same order.
 
-With nothing named and no parts both only make the call.
+With nothing named and no parts all three only make the call.
 """
 from __future__ import annotations
 
+import itertools
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
@@ -110,6 +115,8 @@ class Became:
     its pieces are of theirs."""
     old: dict[DimTag, set[DimTag]] = field(default_factory=dict)
     new: dict[DimTag, set[DimTag]] = field(default_factory=dict)
+    #: the sides are not in the maps
+    sides_unknown: bool = False
     #: a side between a shape that changed and one that did not: what it is
     #: on the first and on the second.  ``old`` does not have it.
     between: dict[DimTag, tuple[set[DimTag], set[DimTag]]] = field(
@@ -155,6 +162,52 @@ class Became:
             elif not into:
                 gone.append(e)
         return list(out), gone, merged
+
+
+def _point_in(entity: DimTag, form: _Form) -> list[float] | None:
+    """A point in *entity*: its centre, or for a bent one another of its box."""
+    grid = itertools.product((.13, .31, .47, .59, .73, .89), repeat=3)
+    low, size = form.box[:3], form.box[3:] - form.box[:3]
+    for p in itertools.chain([form.centre], (low + size * g for g in grid)):
+        if gmsh.model.isInside(*entity, p.tolist()):
+            return [float(x) for x in p]
+    return None
+
+
+def _correct(shape: _Shape, table: dict[DimTag, list[DimTag]],
+             result: Sequence[DimTag], model: _Entities, op: str) -> None:
+    """Correct the entry of *shape* in the map that Gmsh gave.
+
+    The map of a fragment is right.  The others can name the tag of an
+    input that is gone, because another result has it now, and that of a
+    fuse can be empty.
+    """
+    e, form = shape.entity, shape.form
+    now = model.form(e)
+    if form is None or op not in ("cut", "intersect", "fuse"):
+        return
+    if op != "fuse":
+        if e in table[e] and now is not None and not form.holds(now):
+            table[e].remove(e)
+    elif model.has(shape):
+        table[e] = [e]
+    else:
+        every = [(r, f) for r in dict.fromkeys(
+            (int(d), int(t)) for d, t in result)
+            if r[0] == e[0] and (f := model.form(r))]
+        into = [r for r, f in every if f.holds(form)]
+        if len(into) > 1 and shape.point is not None:
+            gmsh.model.occ.synchronize()
+            into = [r for r in into if gmsh.model.isInside(*r, shape.point)]
+        # surfaces and curves that are fused can stay apart
+        pieces = [(r, f) for r, f in every
+                  if r in table[e] and form.holds(f)]
+        if abs(sum(f.size for _, f in pieces) - form.size
+               ) <= 1e-4 * form.size:
+            into = [r for r, _ in pieces]
+        else:
+            shape.lost = len(into) != 1
+        table[e] = into
 
 
 def closure(shapes: Iterable[DimTag]) -> set[DimTag]:
@@ -439,6 +492,112 @@ def _join(whole: set[DimTag], became: Became, cut: set[DimTag],
     return out
 
 
+def combine(
+    session: Any, op: str, objects: Sequence[DimTag], tools: Sequence[DimTag],
+    by: str, *, remove_object: bool = True, remove_tool: bool = True,
+    sync: bool = True, skip: Callable = tuple,
+) -> tuple[list[DimTag], list[list[DimTag]], Became]:
+    """``occ.cut``, ``occ.intersect`` or ``occ.fuse``, as :func:`fragment`."""
+    occ = gmsh.model.occ
+    given = [(int(d), int(t)) for d, t in (*objects, *tools)]
+    names = _Names(session)
+    if not names:
+        result, images = getattr(occ, op)(
+            objects, tools, removeObject=remove_object, removeTool=remove_tool)
+        if sync:
+            occ.synchronize()
+        return result, images, Became()
+
+    occ.synchronize()
+    reach = closure(given)
+    for e in names.shapes & {
+            *(given[:len(objects)] if remove_object else ()),
+            *(given[len(objects):] if remove_tool else ())}:
+        whole = _above([e]) - set(given)
+        if whole:       # its name would have to be at two places
+            raise ValueError(
+                f"{by}: {e} lies in or on {max(whole)}, which would keep it "
+                f"as it was.  Do this before the two are joined "
+                f"(g.parts.fragment_all(), g.model.boolean.fragment()).")
+    beside = closure(_above(reach))
+    # Not the inputs: a copy of a solid would give other numbers to the new ones
+    ask = (names.shapes & reach) - set(given)
+    of_tools = closure(given[len(objects):]) & ask if op == "cut" else set()
+    if of_tools:
+        ask |= closure(given[:len(objects)]) - set(given)
+    # The pole of a cone is a curve without length, and has no copy.
+    poles = {e: _Form.of(*e).centre for e in ask
+             if e[0] == 1 and occ.getMass(*e) < 1e-9}
+    ask = sorted(ask.difference(poles))
+    shapes = [_Shape(e, form := _Form.of(*e), point=(
+        _point_in(e, form) if op == "fuse" else None)) for e in given]
+    copies = {}
+    for d in range(4):      # of several dimensions it gives the highest only
+        same = [e for e in ask if e[0] == d]
+        copies.update(zip(same, occ.copy(same) if same else (), strict=True))
+    result, images = getattr(occ, op)(
+        objects, tools, removeObject=remove_object, removeTool=remove_tool)
+    if beyond := _above(given):     # they still have the input as it was
+        _read_again(beyond.union(given))
+    occ.synchronize()
+    live = set(gmsh.model.occ.getEntities())
+    became = Became(dict.fromkeys(reach, set()), sides_unknown=True)
+    made = closure(result) if result else set()
+    keep = closure([*(() if remove_object else given[:len(objects)]),
+                    *(() if remove_tool else given[len(objects):])])
+    for d in range(3):
+        olds = [e for e in ask if e[0] == d]
+        news = sorted(e for e in made if e[0] == d)
+        if olds and news:
+            _, common = occ.fragment([copies[e] for e in olds], news,
+                                     removeObject=False, removeTool=False)
+            common = [{(int(k), int(t)) for k, t in m if k == d}
+                      for m in common]
+            became.old.update(zip(olds, common))
+            became.new.update(zip(news, common[len(olds):]))
+    for e, at in poles.items():
+        became.old[e] = {n for n in made if n[0] == 1 and occ.getMass(*n)
+                         < 1e-9 and np.allclose(_Form.of(*n).centre, at)}
+        became.new.update((n, {n}) for n in became.old[e])
+    # A tool gives a cut new sides, and not those that were there before.
+    ours = [became.old[e] for e in ask if e not in of_tools]
+    for e in of_tools:
+        became.old[e] = became.old[e].difference(*ours)
+    scratch = sorted(set(occ.getEntities()) - (live - closure(copies.values())))
+    occ.remove(scratch[::-1])
+    occ.synchronize()
+    table = {e: list(dict.fromkeys(
+        (int(d), int(t)) for d, t in m if d == e[0] and (d, t) in live))
+        for e, m in zip(given, images)}
+    if op == "cut" and remove_tool:     # nothing of a tool is in the result
+        table.update((e, []) for e in given[len(objects):])
+    model = _Entities()
+    for s in shapes:
+        _correct(s, table, result, model, op)
+    for e, new in table.items():
+        became.old[e] = set(new)
+        became.new.update((n, {n}) for n in new)
+    for e in keep & {*ask, *given}:     # an operation can keep its inputs
+        own = became.new.setdefault(e, {e})
+        # the names of a kept tool stay on it, not on the wall that it left
+        became.old[e] = own if e in of_tools else became.old[e] | own
+    # What is there and not in the result: a bar that lay in a solid, which OCC
+    # leaves beside its pieces, or a side of a shape that was not in the call.
+    rest = (reach & live) - made - keep - set(given)
+    pieces = set().union(*(became.new.get(n, ()) for n in made))
+    occ.remove(sorted(e for e in rest - beside if became.old[e] & pieces),
+               recursive=True)
+    occ.synchronize()
+    for e in (rest - beside).intersection(occ.getEntities()):
+        became.old[e] = became.new[e] = {e}
+    became.between = {e: (set(became.of([e])[0]), {e}) for e in rest & beside}
+    for e in became.between:
+        del became.old[e]
+    mapped = [table[e] for e in given]
+    _tell(session, names, became, by, skip)
+    return result, mapped, became
+
+
 def _in_order(shape: DimTag) -> list[tuple[DimTag, int]]:
     """What bounds *shape* and lies in it, as Gmsh lists it, and how many
     sides each has."""
@@ -507,6 +666,14 @@ def same_tags(session: Any) -> Iterator[None]:
     names = _Names(session, parts=False)
     yield
     names.follow(Became(), "the operation")
+
+
+def replaced(session: Any, old: DimTag, new: Sequence[DimTag],
+             by: str) -> None:
+    """Tell the parts that *new* was drawn in the place of *old*."""
+    parts = getattr(session, "parts", None)
+    if parts is not None and parts._instances:
+        parts._follow(Became({old: set(new)}, {n: {n} for n in new}), by)
 
 
 def _tell(session: Any, names: _Names, became: Became, by: str,

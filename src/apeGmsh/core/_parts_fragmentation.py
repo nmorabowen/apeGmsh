@@ -1,17 +1,13 @@
 """Fragmentation mixin for PartsRegistry — fragment_all, fragment_pair, fuse_group."""
 from __future__ import annotations
 
-import itertools
 import warnings
 from contextlib import contextmanager
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Iterable, Iterator, Sequence
+from typing import TYPE_CHECKING, Any, Iterator
 
 import gmsh
-import numpy as np
 
-from ._shape_map import _Entities, _Form, _Shape, fragment
-from .Labels import pg_preserved
+from ._shape_map import _Entities, _Shape, closure, combine, fragment
 from apeGmsh._types import DimTag
 
 if TYPE_CHECKING:
@@ -38,56 +34,24 @@ class PartShapeChangedWarning(UserWarning):
 # What a part is made of
 # ---------------------------------------------------------------------------
 
-@dataclass(eq=False)
-class _Told:
-    """What an operation did: see :func:`parts_told`."""
-    result_map: Sequence[Sequence[DimTag]] | None = None
-    result: Sequence[DimTag] = ()
-    #: what became of entities that bound an input or lie in one, if known
-    sides: dict[DimTag, list[DimTag]] = field(default_factory=dict)
-
-
 @contextmanager
-def parts_told(session: Any, inputs: Iterable[DimTag], by: str,
-               op: str = "fragment") -> Iterator[_Told]:
-    """Tell ``g.parts`` what an operation on *inputs* does to its parts.
-
-    Every operation that replaces, deletes or moves entities runs in one of
-    these.  *by* names it in the messages.  *op* is
-
-    * ``"fragment"``, ``"cut"``, ``"intersect"``, ``"fuse"``: put the map that
-      Gmsh returns in ``told.result_map``, and for a fuse its entities in
-      ``told.result``;
-    * ``"remove"``: a removed shape becomes what is left of its boundary;
-    * ``"move"``: the entities keep their tags.
-
-    Nothing is told if the operation raises, or puts no map.
-    """
-    told = _Told()
+def parts_told(session: Any, by: str) -> Iterator[None]:
+    """Tell ``g.parts`` which of its shapes an operation *by* removes.  Such a
+    shape becomes what is left of its boundary."""
     parts = getattr(session, "parts", None)
     if parts is None or not parts._instances:
-        yield told
+        yield
         return
-    given = [(int(d), int(t)) for d, t in inputs]
-    if op in ("fuse", "remove"):    # these read the model below
-        gmsh.model.occ.synchronize()
-    near = parts._before(given, op)
+    gmsh.model.occ.synchronize()
+    parts._mark_lost()
     sides: dict[DimTag, list[DimTag]] = {}
-    before: set[DimTag] = set()
-    if op == "remove":
-        _read_sides([s.entity for s in near], sides)
-        before = set(gmsh.model.occ.getEntities())
-    yield told
-    if op == "remove":
-        there = set(gmsh.model.occ.getEntities())
-        given = sorted(before - there)
-        told.result_map = [_left_of(e, sides, there) for e in given]
-    elif op == "move":
-        told.result_map = [[e] for e in given]
-    if told.result_map is not None:
-        parts._remap_from_result(
-            [*given, *told.sides], [*told.result_map, *told.sides.values()],
-            result=told.result, by=by, op=op)
+    _read_sides([s.entity for i in parts._instances.values()
+                 for s in i._shapes if not (s.lost or s.replaced_by)], sides)
+    before = set(gmsh.model.occ.getEntities())
+    yield
+    there = set(gmsh.model.occ.getEntities())
+    parts._without(
+        {e: _left_of(e, sides, there) for e in before - there}, by)
 
 
 def _read_sides(entities: list[DimTag],
@@ -106,16 +70,6 @@ def _left_of(entity: DimTag, sides: dict[DimTag, list[DimTag]],
     return list(dict.fromkeys(
         e for side in sides.get(entity, ())
         for e in ([side] if side in there else _left_of(side, sides, there))))
-
-
-def _point_in(entity: DimTag, form: _Form) -> list[float] | None:
-    """A point in *entity*: its centre, or for a bent one another of its box."""
-    grid = itertools.product((.13, .31, .47, .59, .73, .89), repeat=3)
-    low, size = form.box[:3], form.box[3:] - form.box[:3]
-    for p in itertools.chain([form.centre], (low + size * g for g in grid)):
-        if gmsh.model.isInside(*entity, p.tolist()):
-            return [float(x) for x in p]
-    return None
 
 
 def _top_shapes(entities: list[DimTag]) -> list[DimTag]:
@@ -187,163 +141,40 @@ class _PartsFragmentationMixin:
             if not (became.old.keys() | became.between) & set(held):
                 continue
             new, _, _ = became.of(held)
+            tops = [e for e in new if e in {s.entity for s in inst._shapes}]
+            if became.sides_unknown and tops:
+                # one with those of another shape: the sides as they are now
+                outer = gmsh.model.getBoundary(tops, oriented=False)
+                new = [*tops, *closure(outer)]
             for d in inst.entities:
                 inst.entities[d] = sorted(
                     {t for k, t in new if k == d and model.form((k, t))})
 
-    def _before(self, inputs: list[DimTag], op: str) -> list[_Shape]:
-        """The shapes that an operation on *inputs* can change.
-
-        One that is not as recorded was changed by something else before: it is
-        lost, whatever now has its tag.
-        """
-        if op == "remove":
-            from ._model_boolean import _boundary_closure
-            reach = _boundary_closure(inputs)
-        else:
-            reach = set(inputs)
-        top = 0 if op == "remove" else max((d for d, _ in inputs), default=0)
-        near = [s for inst in self._instances.values() for s in inst._shapes
-                if not (s.lost or s.replaced_by)
-                and (s.entity in reach or s.entity[0] < top)]
+    def _without(self, gone: dict[DimTag, list[DimTag]], by: str) -> None:
+        """Take what is gone from every part, and give it what is left."""
         model = _Entities()
-        for s in near:
-            s.lost = not model.has(s)
-        if op == "fuse":
-            for s in near:
-                if s.entity in reach and s.form is not None and not s.lost:
-                    s.point = _point_in(s.entity, s.form)
-        return [s for s in near if not s.lost]
-
-    def _remap_from_result(
-        self,
-        input_ents: list[DimTag],
-        result_map: Sequence[Sequence[DimTag]],
-        *,
-        result: Sequence[DimTag] = (),
-        by: str = "a boolean",
-        op: str = "fragment",
-    ) -> None:
-        """Give every part what an operation made of its entities.
-
-        ``result_map[i]`` is what became of ``input_ents[i]``.  It counts in
-        the same dimension only, so that a surface does not become part of a
-        solid; except after a removal, where the sides of a solid take its
-        place.  This rewrites ``Instance.entities`` and the shapes that the
-        part is made of (``PartsRegistry._made_of``).
-
-        An entity that bounds an input is not in the map.  A part that is such
-        an entity, as the face of a solid, does not know what became of it.
-        """
-        if not input_ents or not result_map:    # Gmsh had nothing to do
-            return
-        model = _Entities()
-        table: dict[DimTag, list[DimTag]] = {
-            (int(d), int(t)): [
-                (int(nd), int(nt)) for nd, nt in new
-                if op == "remove" or int(nd) == int(d)]
-            for (d, t), new in zip(input_ents, result_map)}
-        every = [s for inst in self._instances.values() for s in inst._shapes]
-        for s in every:
-            if s.entity in table and not s.lost and s.form is not None:
-                self._correct(s, table, result, model, op)
-        if op == "fuse":
-            for e, new in table.items():
-                if not new:     # not a shape of a part, or lost
-                    new += dict.fromkeys(r for r in result if r[0] == e[0])
-        top = max(d for d, _ in table)
-        for inst in self._instances.values():
-            self._remap_entities(inst.entities, table, op)
+        for inst in self._instances.values() if gone else ():
+            held = [(d, t) for d, ts in inst.entities.items() for t in ts]
+            inst.entities.clear()
+            for d, t in dict.fromkeys(
+                    n for e in held for n in gone.get(e, [e])):
+                inst.entities.setdefault(d, []).append(t)
             shapes: dict[Any, _Shape] = {}
             for s in inst._shapes:
-                became = [s]
-                if s.lost or s.replaced_by:
-                    pass
-                elif s.entity in table:
-                    # an operation can keep its inputs
-                    kept = [s.entity] if model.has(s) else []
-                    became = [_Shape(e, model.form(e),
-                                     left=s.left or op == "remove")
-                              for e in kept + table[s.entity]]
-                elif (op != "remove" and s.entity[0] < top
-                        and not model.has(s)):
-                    if op == "move" and model.form(s.entity) is not None:
-                        # with the solid that it bounds
-                        s.form = model.form(s.entity)
-                    else:
-                        s.replaced_by = by
-                for new_shape in became:
-                    known = new_shape.lost or new_shape.replaced_by
-                    first = shapes.setdefault(
-                        (new_shape.entity, bool(known)), new_shape)
+                known = not (s.lost or s.replaced_by)
+                for n in ([_Shape(e, model.form(e), left=True)
+                           for e in gone[s.entity]]
+                          if known and s.entity in gone else [s]):
                     # drawn too: a slab on a solid that was removed
-                    first.left = first.left and new_shape.left
-            if op == "remove":
-                # what is left of a solid can bound another one of the part
-                now = [s for s in shapes.values()
-                       if not (s.lost or s.replaced_by)]
-                low = ({s.entity for s in now}
-                       - set(_top_shapes([s.entity for s in now])))
-                shapes = {k: s for k, s in shapes.items()
-                          if s not in now or s.entity not in low}
+                    first = shapes.setdefault((n.entity, known), n)
+                    first.left = first.left and n.left
+            # what is left of a solid can bound another one of the part
+            now = [e for e, known in shapes if known]
+            low = set(now) - set(_top_shapes(now))
             if inst._shapes and not shapes:
                 inst._emptied_by = by
-            inst._shapes = list(shapes.values())
-
-    @staticmethod
-    def _correct(shape: _Shape, table: dict[DimTag, list[DimTag]],
-                 result: Sequence[DimTag], model: _Entities, op: str) -> None:
-        """Correct the entry of *shape* in the map that Gmsh gave.
-
-        The map of a fragment is right.  The others can name the tag of an
-        input that is gone, because another result has it now, and that of a
-        fuse can be empty.
-        """
-        e, form = shape.entity, shape.form
-        now = model.form(e)
-        if form is None or op not in ("cut", "intersect", "fuse"):
-            return
-        if op != "fuse":
-            if e in table[e] and now is not None and not form.holds(now):
-                table[e].remove(e)
-        elif model.has(shape):
-            table[e] = [e]
-        else:
-            every = [(r, f) for r in dict.fromkeys(
-                (int(d), int(t)) for d, t in result)
-                if r[0] == e[0] and (f := model.form(r))]
-            into = [r for r, f in every if f.holds(form)]
-            if len(into) > 1 and shape.point is not None:
-                gmsh.model.occ.synchronize()
-                into = [r for r in into if gmsh.model.isInside(*r, shape.point)]
-            # surfaces and curves that are fused can stay apart
-            pieces = [(r, f) for r, f in every
-                      if r in table[e] and form.holds(f)]
-            if abs(sum(f.size for _, f in pieces) - form.size
-                   ) <= 1e-4 * form.size:
-                into = [r for r, _ in pieces]
-            else:
-                shape.lost = len(into) != 1
-            table[e] = into
-
-    @staticmethod
-    def _remap_entities(entities: dict[int, list[int]],
-                        table: dict[DimTag, list[DimTag]], op: str) -> None:
-        out: dict[int, list[int]] = {}
-        for d in sorted(entities, reverse=True):
-            out.setdefault(d, [])
-            for t in entities[d]:
-                for nd, nt in table.get((d, t), [(d, t)]):
-                    # what a removal leaves can be in the list already
-                    if nd == d or nt not in out.setdefault(nd, []):
-                        out[nd].append(nt)
-        if op == "remove":
-            out = {d: list(dict.fromkeys(ts)) for d, ts in out.items() if ts}
-        # A part that remove() left nothing of keeps its list, as a name that
-        # the verbs know.  They raise then: see _refuse_emptied().
-        if out or op != "remove":
-            entities.clear()
-            entities.update(out)
+            inst._shapes = [s for (e, known), s in shapes.items()
+                            if not (known and e in low)]
 
     def _refuse_emptied(self, *instances: "Instance") -> None:
         """Raise for a part that an operation left nothing of, or made one
@@ -664,17 +495,10 @@ class _PartsFragmentationMixin:
             )
 
         # ── OCC fuse ────────────────────────────────────────────────
-        input_ents = obj + tool_dt
-
-        with pg_preserved() as pg, parts_told(
-                self._parent, input_ents, "g.parts.fuse_group()",
-                "fuse") as told:
-            result, result_map = gmsh.model.occ.fuse(
-                obj, tool_dt, removeObject=True, removeTool=True,
-            )
-            gmsh.model.occ.synchronize()
-            pg.set_result(input_ents, result_map, absorbed_into_result=True)
-            told.result_map, told.result = result_map, result
+        result, _, _ = combine(
+            self._parent, "fuse", obj, tool_dt, "g.parts.fuse_group()")
+        self._reap_consumed_metadata([*obj, *tool_dt])
+        dims = {d for inst in instances for d, ts in inst.entities.items() if ts}
 
         # ── Drop old instances from registry ────────────────────────
         for lbl in labels:
@@ -682,8 +506,9 @@ class _PartsFragmentationMixin:
 
         # ── Build new instance ──────────────────────────────────────
         new_entities: dict[int, list[int]] = {}
-        for d, t in result:
-            new_entities.setdefault(d, []).append(t)
+        for d, t in sorted(closure(result), reverse=True):
+            if d in dims:
+                new_entities.setdefault(d, []).append(t)
 
         new_props = (
             dict(properties) if properties is not None

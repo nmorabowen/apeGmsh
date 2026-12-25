@@ -10,7 +10,7 @@ from ._geometry_topology import (
     only_a_tool, others, own_entities, sweep_cut,
     sweep_dangling)
 from ._helpers import DimTag, EntityRef, Tag
-from ._shape_map import Became, closure, fragment
+from ._shape_map import Became, closure, fragment, replaced
 from ._parts_fragmentation import parts_told
 
 if TYPE_CHECKING:
@@ -519,34 +519,34 @@ class _Geometry:
             gmsh.model.removePhysicalGroups(
                 [(1, pg_tag) for (pg_tag, _n, _o) in old_pgs])
 
-        with parts_told(self._model._parent, [(1, line_tag)],
-                        "g.model.geometry.replace_line()") as told:
-            # Delete the line itself (recursive=False keeps the endpoints).
-            gmsh.model.occ.remove([(1, line_tag)], recursive=False)
-            gmsh.model.occ.synchronize()
+        # Delete the line itself (recursive=False keeps the endpoints).
+        gmsh.model.occ.remove([(1, line_tag)], recursive=False)
+        gmsh.model.occ.synchronize()
 
-            # Drop the old line from model metadata.
-            self._model._metadata.pop((1, line_tag), None)
+        # Drop the old line from model metadata.
+        self._model._metadata.pop((1, line_tag), None)
 
-            # 5. Build the new polyline. Pass ``label=None`` so no label
-            # PGs are auto-created — we re-create the captured PGs
-            # (including the ``_label:…`` one if present) below in a
-            # single pass. ``sync=True`` is important: the new line tags
-            # must be committed into Gmsh's model state before we add
-            # physical groups referencing them, otherwise Gmsh accepts
-            # the PG at the model level but warns about "Unknown entity"
-            # on the next OCC synchronise.
-            new_tags = self.add_imperfect_line(
-                start_tag, end_tag,
-                magnitude=magnitude,
-                direction=direction,
-                shape=shape,
-                n_segments=n_segments,
-                modes=modes,
-                label=None,
-                sync=True,
-            )
-            told.result_map = [[(1, int(t)) for t in new_tags]]
+        # 5. Build the new polyline. Pass ``label=None`` so no label
+        # PGs are auto-created — we re-create the captured PGs
+        # (including the ``_label:…`` one if present) below in a
+        # single pass. ``sync=True`` is important: the new line tags
+        # must be committed into Gmsh's model state before we add
+        # physical groups referencing them, otherwise Gmsh accepts
+        # the PG at the model level but warns about "Unknown entity"
+        # on the next OCC synchronise.
+        new_tags = self.add_imperfect_line(
+            start_tag, end_tag,
+            magnitude=magnitude,
+            direction=direction,
+            shape=shape,
+            n_segments=n_segments,
+            modes=modes,
+            label=None,
+            sync=True,
+        )
+        replaced(self._model._parent, (1, line_tag),
+                 [(1, int(t)) for t in new_tags],
+                 "g.model.geometry.replace_line()")
 
         # 6. Re-create every captured PG with (other_ents ∪ new_tags)
         # and the original name. We pass ``name=`` to ``addPhysicalGroup``
@@ -706,8 +706,7 @@ class _Geometry:
         if cleanup:
             profile = [(2, int(profile_face))]
             path = [(1, int(t)) for t in path_curves]
-            with parts_told(self._model._parent, profile + path,
-                            "g.model.geometry.sweep()", "remove"):
+            with parts_told(self._model._parent, "g.model.geometry.sweep()"):
                 try:
                     gmsh.model.occ.remove(profile, recursive=True)
                 except Exception:
