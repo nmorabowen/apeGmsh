@@ -24,6 +24,7 @@ from ...material.nd import (
     LadrunoJ2Finite,
     LadrunoRCConcrete,
     LadrunoRCFiniteStrain,
+    LadrunoSANISAND,
     LogStrain,
     ManzariDafalias,
     MohrCoulombSoil as _build_mohr_coulomb_soil,
@@ -182,6 +183,83 @@ class _NDMaterialNS(_BridgeNamespace):
                 jaco_type=jaco_type,
                 tol_f=tol_f,
                 tol_r=tol_r,
+            ),
+            name=name,
+        )
+
+    def LadrunoSANISAND(
+        self,
+        *,
+        G0: float,
+        nu: float,
+        e_init: float,
+        Mc: float,
+        c: float,
+        lambda_c: float,
+        e0: float,
+        ksi: float,
+        P_atm: float,
+        m: float,
+        h0: float,
+        Ch: float,
+        nb: float,
+        A0: float,
+        nd: float,
+        z_max: float,
+        cz: float,
+        rho: float,
+        int_scheme: int = 1,
+        tan_type: int = 0,
+        jaco_type: int = 1,
+        tol_f: float = 1e-7,
+        tol_r: float = 1e-7,
+        p_residual: float = 0.0,
+        p_min: float | None = None,
+        name: str | None = None,
+    ) -> LadrunoSANISAND:
+        """Register a :class:`LadrunoSANISAND` sand material (fork ADR 86).
+
+        A Ladruno subclass of :class:`ManzariDafalias` with the same 18
+        required doubles and the same all-or-nothing integration tail;
+        the two low-stress constants become settable and, unlike
+        vanilla, are carried on the wire — so ``OpenSeesMP`` workers and
+        database-restored models do not diverge from their serial twin.
+        Prefer it for any MP or database-restore workflow in this family.
+
+        ``p_residual`` (``-Presidual``, default ``0.0``) and ``p_min``
+        (``-Pmin``, default ``None`` → ``1e-3 * P_atm``) are **always**
+        emitted, even at their defaults: the fork default for ``p_min``
+        is ten times vanilla ``ManzariDafalias``'s ``1e-4 * P_atm``, so
+        an implicit deck hides a factor of ten between two commands that
+        otherwise look identical.
+        """
+        return self._bridge._register(
+            LadrunoSANISAND(
+                G0=G0,
+                nu=nu,
+                e_init=e_init,
+                Mc=Mc,
+                c=c,
+                lambda_c=lambda_c,
+                e0=e0,
+                ksi=ksi,
+                P_atm=P_atm,
+                m=m,
+                h0=h0,
+                Ch=Ch,
+                nb=nb,
+                A0=A0,
+                nd=nd,
+                z_max=z_max,
+                cz=cz,
+                rho=rho,
+                int_scheme=int_scheme,
+                tan_type=tan_type,
+                jaco_type=jaco_type,
+                tol_f=tol_f,
+                tol_r=tol_r,
+                p_residual=p_residual,
+                p_min=p_min,
             ),
             name=name,
         )

@@ -727,7 +727,11 @@ validator (V7) for the Domain-liveness gotcha. See
 for the full design; documented for users in
 `internal_docs/guide_opensees.md` §2.1.
 
+`LadrunoSANISAND` joined the family via ADR 0101 Amendment 1 — the
+one-line `STAGED_MATERIAL_CLASSES` addition the extension point was
+designed for.
+
 The `PressureIndepMultiYield` / `PM4Sand` family remains deferred —
 still held pending an OpenSees-expert sign-off, raw-`ops` only.
 `STAGED_MATERIAL_CLASSES` in `apesees.py` is the named extension
-point for adding it (and a future `LadrunoSANISAND`) once typed.
+point for adding it once typed.

@@ -1090,10 +1090,14 @@ SIGMA_ZZ_MATERIAL_CLASSES: frozenset[str] = frozenset({
 #: ``SAniSandMS`` is a separate implementation, not a subclass, but its own
 #: ``initialize()`` (``SAniSandMS.cpp:1010-1013``) hard-codes the same
 #: ``p = P_atm`` reference, so the pairing is unsafe there too.
+#: ``LadrunoSANISAND`` shadows ``initialize()`` only to re-assert its own
+#: ``p_residual`` / ``p_min`` after calling ``ManzariDafalias::initialize()``
+#: (``LadrunoSANISAND.cpp:414-418``), so it inherits the same wrong reference.
 #: Known upstream ``ssp``
 #: defect; fix deferred (TIMs report item 9), so the pairing only warns.
 SSP_UNSAFE_MATERIAL_CLASSES: frozenset[str] = frozenset({
     "ManzariDafalias",
+    "LadrunoSANISAND",
     "SAniSandMS",
 })
 

@@ -1389,7 +1389,21 @@ class H5Model:
 
         Mirrors the inverse of :func:`apeGmsh.opensees.emitter.h5._write_param_array`:
         slot ``i`` is the string from ``{key}_str[i]`` when non-empty,
-        otherwise the float from ``{key}[i]``.
+        otherwise the number from ``{key}[i]``, typed by
+        ``{key}_is_int[i]``.
+
+        Two numeric paths, and which one runs is decided by the file:
+
+        * **``{key}_is_int`` present** (schema 2.22.0+, and only when
+          the file needed it) — the mask is authoritative for every
+          slot. ``P_atm=101.0`` replays as ``101.0``; ``-matrixType 2``
+          replays as ``2``.
+        * **absent** — either a pre-2.22.0 file or a 2.22.0+ file with
+          no ambiguous slot. Fall back to the original guess: a whole
+          value is an ``int``. On a 2.22.0+ file that guess is exactly
+          right by construction (the writer omits the mask precisely
+          when it cannot be wrong); on a 2.21.x file it is the same
+          behaviour that reader always had.
         """
         import numpy as np
 
@@ -1405,20 +1419,21 @@ class H5Model:
                     strs.append(item.decode("utf-8", "replace"))
                 else:
                     strs.append(str(item))
+        int_mask_key = f"{key}_is_int"
+        int_mask: list[bool] | None = None
+        if int_mask_key in g.attrs:
+            int_mask = [bool(v) for v in np.asarray(g.attrs[int_mask_key])]
         out: list[int | float | str] = []
         for i, num in enumerate(nums):
             if i < len(strs) and strs[i] != "":
                 out.append(strs[i])
+            elif int_mask is not None:
+                is_int = i < len(int_mask) and int_mask[i]
+                out.append(int(num) if is_int else float(num))
+            elif num.is_integer():
+                out.append(int(num))
             else:
-                # Recover int from a float when the value is whole;
-                # the writer collapsed both via ``float(v)``, so
-                # ``_decode_patch`` etc. cast back to int.  Preserve
-                # int-ness here so the replayed args are byte-stable
-                # for integer-valued slots.
-                if num.is_integer():
-                    out.append(int(num))
-                else:
-                    out.append(float(num))
+                out.append(float(num))
         return tuple(out)
 
     def _material_tag_from_ref(self, ref: str) -> int:

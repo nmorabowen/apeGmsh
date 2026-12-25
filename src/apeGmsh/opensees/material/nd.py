@@ -54,6 +54,7 @@ __all__ = [
     "J2Plasticity",
     "DruckerPrager",
     "ManzariDafalias",
+    "LadrunoSANISAND",
     "SAniSandMS",
     "SanisandIntegrationWarning",
     "ASDPlasticMaterial3D",
@@ -465,8 +466,11 @@ class ManzariDafalias(NDMaterial):
     tol_r: float = 1e-7
 
     def __post_init__(self) -> None:
+        # ``type(self).__name__`` rather than a literal so the LadrunoSANISAND
+        # subclass reports its own name in every message.
+        cls_name = type(self).__name__
         _validate_sanisand_bounds(
-            "ManzariDafalias",
+            cls_name,
             G0=self.G0,
             nu=self.nu,
             e_init=self.e_init,
@@ -479,7 +483,7 @@ class ManzariDafalias(NDMaterial):
         )
         if self.int_scheme not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 45):
             raise ValueError(
-                "ManzariDafalias: int_scheme must be one of "
+                f"{cls_name}: int_scheme must be one of "
                 f"(0..9, 45), got {self.int_scheme!r}"
             )
         # Schemes 3 (RungeKutta4) and 5 (ForwardEuler) reach the integrator
@@ -487,7 +491,7 @@ class ManzariDafalias(NDMaterial):
         # correction commented out — they run, but with no error control.
         if self.int_scheme in (3, 5):
             warnings.warn(
-                f"ManzariDafalias: int_scheme={self.int_scheme} has dead "
+                f"{cls_name}: int_scheme={self.int_scheme} has dead "
                 "adaptive-substep code and no yield-drift correction, so it "
                 "integrates with no error control (a reported triaxial "
                 "characterisation came out 31-46% too strong on scheme 3). "
@@ -512,6 +516,129 @@ class ManzariDafalias(NDMaterial):
         emitter.nDMaterial("ManzariDafalias", tag, *args)
 
     def dependencies(self) -> tuple[Primitive, ...]:
+        return ()
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class LadrunoSANISAND(ManzariDafalias):
+    r"""``nDMaterial LadrunoSANISAND`` — Manzari with settable low-stress constants.
+
+    Tcl signature::
+
+        nDMaterial LadrunoSANISAND $tag $G0 $nu $e_init $Mc $c $lambda_c \
+            $e0 $ksi $P_atm $m $h0 $ch $nb $A0 $nd $z_max $cz $Rho \
+            <$IntScheme $TanType $JacoType $TolF $TolR> \
+            <-Presidual $pr> <-Pmin $pmin>
+
+    A Ladruno-fork subclass of :class:`ManzariDafalias` (fork ADR 86,
+    PR #767/#768). The constitutive model is unchanged; the only
+    difference is that the two low-stress constants ``m_Presidual`` and
+    ``m_Pmin`` — hardcoded upstream, not settable and **not on the
+    wire** — become optional deck arguments, are carried across
+    ``sendSelf``/``recvSelf``, and are echoed at construction.
+
+    The first 18 positional doubles and the 5-slot integration tail are
+    byte-identical to :class:`ManzariDafalias`, so a deck migrates by
+    renaming the command.
+
+    Why it exists, in one measurement: vanilla ``ManzariDafalias``'s wire
+    format has no slot for ``m_Presidual``, so an ``OpenSeesMP`` worker —
+    or any model restored from a ``FileDatastore`` — runs at ``p_r = 0``
+    while the serial process beside it runs at ``1.01`` kPa. A restored
+    vanilla material was measured to change its stress **5.5 %** the
+    instant it was restored. ``LadrunoSANISAND`` carries the constant on
+    the wire and does not diverge. **Prefer this class for any MP or
+    database-restore workflow in the Manzari family.**
+
+    Parameters
+    ----------
+    p_residual
+        Residual mean stress (fork ``-Presidual``), default ``0.0`` — a
+        cohesionless sand has no cohesion. Physically an apparent
+        cohesion ``c = p_r * tan(phi)``. Must be ``>= 0``; the fork
+        parser rejects a negative outright.
+    p_min
+        Low-stress clamp (fork ``-Pmin``), default ``None`` → the fork
+        default ``1.0e-3 * P_atm``. Must be ``> 0`` when given; the fork
+        parser rejects ``<= 0``.
+
+        .. warning::
+
+           The fork default is ``1.0e-3 * P_atm`` — **ten times**
+           vanilla :class:`ManzariDafalias`'s ``1.0e-4 * P_atm``. Any
+           A/B comparison between the two materials that does not pin
+           ``p_min`` in *both* legs is moving two variables, not one.
+
+    Every other parameter is inherited unchanged from
+    :class:`ManzariDafalias` — see that class for the full table, the
+    ``int_scheme`` restrictions, and the
+    :class:`SanisandIntegrationWarning` on schemes ``3`` and ``5``.
+
+    Notes
+    -----
+    Both flags are **always emitted**, even at their defaults. The
+    material echoes what it is running at construction, so an explicit
+    deck makes the log self-documenting — and, more to the point, the
+    ``-Pmin`` default differs from vanilla's, so an implicit deck hides
+    a factor-of-ten difference between two commands that otherwise look
+    identical.
+
+    Emission order is ``tag``, the 18 doubles, the (all-or-nothing)
+    5-slot tail, then the flags. The fork parser makes a positional
+    argument *after* a ``-flag`` a hard parse error, by design.
+
+    ``-honorTolR`` is not exposed: the fork parser accepts only the
+    value ``0`` (the base flag seam exists as of PR-2, but nothing
+    wires it yet, so ``-honorTolR 1`` is a hard parse error rather than
+    a silent no-op). Omitting the flag is equivalent to ``0``.
+    """
+
+    p_residual: float = 0.0
+    p_min: float | None = None
+
+    def __post_init__(self) -> None:
+        # Explicit base call, not ``super()``: ``@dataclass(slots=True)``
+        # rebuilds the class object, so the zero-argument ``super()`` closure
+        # cell points at the pre-decoration class and raises ``TypeError``.
+        ManzariDafalias.__post_init__(self)
+        if self.p_residual < 0.0:
+            raise ValueError(
+                "LadrunoSANISAND: p_residual must be >= 0 (it is an apparent "
+                f"cohesion c = p_r*tan(phi)), got {self.p_residual!r}"
+            )
+        if self.p_min is not None and self.p_min <= 0.0:
+            raise ValueError(
+                "LadrunoSANISAND: p_min must be > 0, got "
+                f"{self.p_min!r}. Pass p_min=None for the fork default "
+                "1.0e-3*P_atm."
+            )
+
+    @property
+    def resolved_p_min(self) -> float:
+        """The ``-Pmin`` value actually emitted (``1e-3 * P_atm`` if unset)."""
+        return 1.0e-3 * self.P_atm if self.p_min is None else self.p_min
+
+    def _emit(self, emitter: Emitter, tag: int) -> None:
+        args: list[float | int | str] = [
+            self.G0, self.nu, self.e_init, self.Mc, self.c, self.lambda_c,
+            self.e0, self.ksi, self.P_atm, self.m, self.h0, self.Ch, self.nb,
+            self.A0, self.nd, self.z_max, self.cz, self.rho,
+        ]
+        tail = (
+            self.int_scheme, self.tan_type, self.jaco_type,
+            self.tol_f, self.tol_r,
+        )
+        if tail != _MANZARI_TAIL_DEFAULTS:
+            args += tail
+        # Flags last, and always both -- a positional after a flag is a hard
+        # parse error in the fork, and an implicit -Pmin hides the
+        # factor-of-ten difference from vanilla ManzariDafalias.
+        args += ["-Presidual", self.p_residual, "-Pmin", self.resolved_p_min]
+        emitter.nDMaterial("LadrunoSANISAND", tag, *args)
+
+    def dependencies(self) -> tuple[Primitive, ...]:
+        # Re-declared, not inherited: the Primitive contract test asserts
+        # ``"dependencies" in cls.__dict__`` for every concrete primitive.
         return ()
 
 

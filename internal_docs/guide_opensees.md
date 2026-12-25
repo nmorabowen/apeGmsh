@@ -151,8 +151,8 @@ The returned `conc` handle is passed later as
 *is* the OpenSees nDMaterial type -- `ElasticIsotropic`,
 `J2Plasticity`, `DruckerPrager`, etc.
 
-> **Staged soil plasticity (`ManzariDafalias`, `SAniSandMS`).** Both
-> SANISAND models are typed:
+> **Staged soil plasticity (`ManzariDafalias`, `LadrunoSANISAND`,
+> `SAniSandMS`).** All three SANISAND models are typed:
 >
 > ```python
 > soil = ops.nDMaterial.ManzariDafalias(
@@ -173,9 +173,63 @@ The returned `conc` handle is passed later as
 >     ...                                    # seismic / pushover
 > ```
 >
+> On a **Ladruno engine** prefer `ops.nDMaterial.LadrunoSANISAND` --
+> same 18 required doubles, same integration tail, plus two settable
+> low-stress constants that vanilla hardcodes:
+>
+> ```python
+> soil = ops.nDMaterial.LadrunoSANISAND(
+>     **manzari_kwargs,          # identical parameter surface
+>     p_residual=0.0,            # -Presidual, always emitted
+>     p_min=None,                # -Pmin, None -> 1e-3 * P_atm
+> )
+> ```
+>
+> Vanilla `ManzariDafalias`'s wire format has **no slot for
+> `m_Presidual`**, so an `OpenSeesMP` worker -- or any model restored
+> from a `FileDatastore` -- runs at `p_r = 0` while the serial process
+> beside it runs at 1.01 kPa; a restored vanilla material was measured
+> to change its stress **5.5 %** the instant it was restored.
+> `LadrunoSANISAND` carries both constants on the wire, so **any MP or
+> database-restore workflow in this family should use it.** Both flags
+> are always emitted, even at their defaults, because the fork's
+> `-Pmin` default is `1e-3 * P_atm` -- ten times vanilla's
+> `1e-4 * P_atm`. An A/B between the two materials that does not pin
+> `p_min` in *both* legs is moving two variables, not one.
+>
+> **Three deck rules for any Manzari-family material** (they apply to
+> vanilla `ManzariDafalias` just as much):
+>
+> 1. **Do not shear during the elastic stage.** If the stress ratio
+>    `eta = q/p` is already above `M_c` when the deck flips to stage 1,
+>    `Elastic2Plastic` *silently raises* `M_c` to accommodate it --
+>    measured on the fork's own deck at 1.3309 -> 1.99878, a 50 %
+>    inflation, once per Gauss point. From then on the material runs
+>    against a bounding surface nobody calibrated, and nothing in the
+>    output says so. Ordinary `K0` gravity is safe (`K0 = 0.5` gives
+>    `eta = 0.75` against `M_c = 1.331`); a deviatoric *strain* ramp
+>    under stage 0 is not.
+> 2. **Confine first, then flip, then shear.** Reach the target
+>    confinement under stage 0 isotropically or at `K0`, run to
+>    equilibrium, `update_material_stage(..., stage=1)`, and only then
+>    apply the deviatoric history. This ordering also defuses rule 3.
+> 3. **A proportional strain ramp with `p_residual = 0` never yields.**
+>    Every elastic step re-sets the back-stress ratio to `s/(p + p_r)`;
+>    on a perfectly proportional path the stress path is radial, so with
+>    `p_r = 0` that ratio is constant along the ray, the yield surface
+>    is welded to the stress, and the yield function stays negative
+>    forever -- zero plastic strain, on every integration scheme, with
+>    the analysis converging and reporting success throughout. This is a
+>    property of *proportional* decks, not of `p_r = 0` itself, and it is
+>    exactly the shape a naive single-element calibration deck takes.
+>    Confining hydrostatically first leaves `alpha = 0` at the flip and
+>    the material yields normally.
+>
 > `ManzariDafalias::mElastFlag` is a `static` field -- one stage flag
 > shared by every SANISAND instance in the process, reset by any
-> constructor call. Two SANISAND materials can never sit at different
+> constructor call. `LadrunoSANISAND` *subclasses* `ManzariDafalias`,
+> so it shares that very same flag -- a mixed model is still one flag.
+> Two SANISAND materials can never sit at different
 > stages: `materials=` takes a sequence, and the enforced practice is
 > to list **every** SANISAND material that needs plasticity in the
 > **same** call, every time. The flip only reaches materials whose

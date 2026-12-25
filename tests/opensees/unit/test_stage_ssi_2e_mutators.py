@@ -692,6 +692,25 @@ def test_s_update_material_stage_populates_stage_record() -> None:
     assert rec.mat_tags == (ops.tag_for(sand_a), ops.tag_for(sand_b))
 
 
+def test_update_material_stage_accepts_LadrunoSANISAND() -> None:
+    # LadrunoSANISAND subclasses ManzariDafalias and so shares the very same
+    # ``static mElastFlag`` - it belongs in STAGED_MATERIAL_CLASSES, and a
+    # mixed call is the enforced idiom, not two separate ones.
+    fem = _make_two_pg_fem()
+    ops = apeSees(fem, default_orientation=None)
+    ops.model(ndm=2, ndf=2)
+    vanilla = ops.nDMaterial.ManzariDafalias(**_MD_KW)
+    fork = ops.nDMaterial.LadrunoSANISAND(**_MD_KW, p_residual=1.01)
+    ops.element.FourNodeQuad(pg="rock", thickness=1.0, material=vanilla)
+    ops.element.FourNodeQuad(pg="cimbra", thickness=1.0, material=fork)
+    with ops.stage(name="push") as s:
+        s.update_material_stage(materials=[vanilla, fork], stage=1)
+        s.analysis(**_full_chain(ops))
+        s.run(n_increments=1)
+    (rec,) = ops._stage_records[0].update_material_stage_records
+    assert rec.mat_tags == (ops.tag_for(vanilla), ops.tag_for(fork))
+
+
 def test_stage_without_flip_leaves_the_pool_empty() -> None:
     ops, _a, _b = _sanisand_ops()
     with ops.stage(name="gravity") as s:

@@ -889,7 +889,7 @@ call `validate_zone_version(...)` for each zone before reading it.
 | Zone | `/meta` key | Root paths | Writer constant (source of truth) | Current |
 |---|---|---|---|---|
 | neutral (broker) | `neutral_schema_version` | `/nodes`, `/elements`, `/physical_groups`, `/labels`, `/mesh_selections`, `/partitions`, `/parts`, `/constraints`, `/reinforce_ties`, `/embed_ties`, `/rebar_elements`, `/contacts`, `/contact_planes`, `/interfaces`, `/loads`, `/masses`, `/composed_from` | [`mesh/_femdata_h5_io.py`](../../mesh/_femdata_h5_io.py) `NEUTRAL_SCHEMA_VERSION` | **2.31.0** |
-| opensees (bridge) | `opensees_schema_version` | `/opensees/*` | [`opensees/emitter/h5.py`](../emitter/h5.py) `SCHEMA_VERSION` | **2.21.0** |
+| opensees (bridge) | `opensees_schema_version` | `/opensees/*` | [`opensees/emitter/h5.py`](../emitter/h5.py) `SCHEMA_VERSION` | **2.22.0** |
 | results | `results_schema_version` | `/stages/*` (composed `results.h5`, at file root) | [`results/schema/_versions.py`](../../results/schema/_versions.py) `RESULTS_SCHEMA_VERSION` | **1.1.0** |
 | cuts (sub-zone of opensees) | — (no own key; rides the opensees zone) | `/opensees/cuts`, `/opensees/sweeps` | [`cuts/_h5_io.py`](../../cuts/_h5_io.py) `V4_SCHEMA_VERSION` | 2.5.0 |
 
@@ -1171,6 +1171,21 @@ detail lives in the `SCHEMA_VERSION` docstring in
   model state, not provenance → folds into `model_hash`. Standard
   additive-minor window semantics (a 2.21 reader opens 2.20 and 2.21
   files; a 2.20.x reader refuses a 2.21.x file).
+- `2.22.0` — param-array int/float fidelity: additive — every `{key}`
+  param attr written by `_write_param_array` (materials, sections,
+  beam integrations, time series, patterns, regions, dampings,
+  recorders) may now carry a companion uint8 `{key}_is_int` mask
+  naming the slots authored as ints. `float64` cannot tell `101` from
+  `101.0`, and the pre-2.22.0 reader guessed whole-value-means-int —
+  right for a slot that *was* an int (`-matrixType 2` must not replay
+  as `2.0`), wrong for a whole-valued float (a `ManzariDafalias` at
+  `P_atm=101.0` replayed as `101`). The mask is written **only** when
+  at least one slot is ambiguous, so a file with no such slot stays
+  byte-identical to 2.21.x and its `model_hash` is unperturbed.
+  Authored model state → folds into `model_hash`. Standard
+  additive-minor window semantics (a 2.22 reader opens 2.21 and 2.22
+  files, falling back to the old guess on the former; a 2.21.x reader
+  refuses a 2.22.x file).
 
 This is the **current** opensees-zone version (`SCHEMA_VERSION` in
 [`opensees/emitter/h5.py`](../emitter/h5.py)); check that constant

@@ -2,6 +2,76 @@
 
 ## Unreleased — shell-on-solid conformity (S1a + S1b + S2 + S5) · Phase SSI-2.D stage-bound BCs and recorders · embedded-element pipeline hardening (#329 / #331) · ASDEmbeddedNodeElement option exposure (ADR 0035) · stage-bound constraints + `s.initial_stress` PUSH (Phase SSI-2.D extension) · **Phase SSI-2.E between-stage Domain mutators** · topology safety nets (P1/P3) + arc-line wire docs · embedded-host decomposition (ADR 0036) · **higher-order line broker split (ADR 0037)** · RecorderDeclaration element fan-out fix · **orphan-geometry sweep unification + `g.model.geometry` validation API** · **split-sweep auto-validation (closed-world / open-world)** · **raw-PG channel for `_user_intentional`** · **`g.model.geometry.add_arch` (apex-as-vertex two-arc arch)** · **damping definition `ops.damping` / `s.damping` (ADR 0053, D1–D5)** · **Ladruno J2 plasticity materials (`LadrunoJ2` / `LadrunoUniaxialJ2` / `LadrunoJ2Finite`)** · **Ladruno material wrappers (`LogStrain` / `InitDefGrad` / `StagedStrain` / `LadrunoRebarBuckling`)** · **Ladruno live Monitor recorder (`ops.recorder.Monitor` + `read_monitor` / `tail_monitor`)** · **`LadrunoBrick` fail-loud on a finite-strain material under `geom != "finite"`** · **`add_rectangle(plane=…)` canonical-plane rectangles** · **`ops.ndf` for element-less decoupled nodes + per-node ndf gates G1–G3 (ADR 0049 DOF half)** · **node-pair `ops.element.ZeroLength/CoupledZeroLength/TwoNodeLink(nodes=…)` springs to a decoupled ground (ADR 0049)** · **`g.parts.add_plane_wave_box` — soil box + ASDAbsorbingBoundary skin (ADR 0054, AB-1a)** · **`ASDAbsorbingBoundary3D` bridge element + `ops.element.absorbing_boundary` (ADR 0054, AB-2)** · **`s.activate_absorbing()` staged absorbing-boundary flip (ADR 0054, AB-3)** · **plane-wave SSI worked example (ADR 0054, AB-4)** · **`g.parts.add_absorbing_shell` — bring-your-own-box absorbing skin (ADR 0054, AB-1b)** · **loads / masses fit the per-node `ndf` not the model envelope (mixed-`ndf` `from_model` silent-drop fix)** · **layered (stratified) absorbing boxes + per-layer material (ADR 0054, AB-1c layered slice)** · **absorbing-skin aspect-ratio warning + centred-box mesh fix; rotation documented as unsupported (ADR 0054, AB-1c close-out)** · **staged-model H5 archival — write + read (ADR 0055 Phase 2, P2.1 + P2.2, schema 2.18.0)** · **results-viewer event/state Phase 1 — composition gate revived for backend-routed diagrams + outline eye-toggle dispatcher routing + deformed-ghost runtime state** · **REMOVED — deprecated standalone `apeGmshViewer/` app** · **viewer state-contract V1 — dispatcher-always + owner-fired events + `gesture_batch` (ADR 0056)** · **ActiveObjects initial-state seed + `qt`-marked window tests runnable per-file** · **viewer state-contract V2 — AST guard `test_viewer_state_contract.py` (ADR 0056 INV-5)** · **viewer state-contract V3 — mesh viewer joins the dispatcher (owner-fired VisibilityManager/OverlayVisibilityModel + owned overlay scales + widened guard)** · **viewer state-contract V4 — model viewer joins (double-render retired; ActiveObjects kept as focus-state owner, OQ3 resolved)** · **viewer state-contract V5 — projection audit (Session tab rebuilds from owners; never-worked "Load arrows" scale slider fixed); ADR 0056 Accepted (runway V0–V5 complete)** · **`LadrunoQuad` fork plane element (`ops.element.LadrunoQuad`, tag 33007)** · **`LadrunoCST` fork plane triangle (`ops.element.LadrunoCST`, tag 33008)** · **solution-strategy ladder + established profiles (ADR 0057 Phase A)** · **partitioned-H5 baseline fixes — capture dedupe + partitions restore + INV-5 fallback round-trip (ADR 0055 Phase 5 / P5.0)** · **fiber diagrams sit at the beam's TRUE integration stations (`FiberSlab.station_natural_coord` from MPCO GP_X / .ladruno GP_PARAM / live integrationPoints)** · **`g.constraints.kinematic_coupling` now emits the fork `LadrunoKinematicCoupling` (RBE2, tag 33012) — BREAKING, replaces the `equalDOF` expansion** · **`g.constraints.distributing_coupling` (RBE3) ships — emits the fork `LadrunoDistributingCoupling` (tag 33011), replacing the `NotImplementedError` stub** · **degraded GP world-coordinate reconstructions are loud (`WarnGaussCoordsApproximate`)** · **diagram scalar-state consolidation — `ScalarColorSupport` mixin + base `_scoped_results` (a `set_fmt` now survives colormap changes on every diagram)** · **viewers consume the remaining recorder channels — diagrams orient from `.ladruno` LOCAL_AXES + `plot.energy` / `plot.node_envelope` + dim-based plot facets** · **static gauss contours (`plot.contour(topology="gauss", averaging="averaged"|"discrete")`) + `plot.fibers` dot cloud** · **local-axes overlay triads resolve recorder-first (parity with the diagram frames)** · **partitioned-deck `getPID` shim guards with `info commands` (every MPI rank built rank 0's submodel)** · **partitioned emit: shared-node `mass` / pattern `load` lines dedup to the node's primary rank (OpenSeesMP sums them — interface nodes carried 2–3× mass)** · **Ladruno recorder whole-model energy channel (`ops.recorder.Ladruno(energy=True)` → `-G energy`, emitted last)** · **deform-follow regression fixed — contour / fiber-section / layer-stack / spring-force diagrams ride the deformed substrate again (dead `_sync_layer_grids` walk removed)** · **declarative diagram-kind registry (ADR 0058 S0) — four drifting per-kind tables collapse into `@register_diagram_kind`; loads/reactions survive session restore + presets; reactions catalog options un-shadowed** · **geometry→scene resolution seam (ADR 0058 S1) — `director.scene_for(geometry)` + registry `scene_resolver`, per-geometry DEFORM pump + scoped fan-out, `reference_points` moves onto `FEMSceneData`; copy cost measured (~7 MB / 2 ms at 124k cells → plain copies for S2, no COW)** · **absorbing-boundary guide (`internal_docs/guide_absorbing_boundary.md`)** · **remote HPC job submission (`apeGmsh.hpc` — `Cluster.submit`/`Job` over SSH + SLURM, ADR 0060)** · **`ops.run_remote` one-call remote analysis + `Job.wait` (ADR 0060 sugar)** · **coupling control knobs — `g.constraints.kinematic_coupling` / `distributing_coupling` accept `k` / `kr` / `enforce` / `bipenalty_dtcr` / `absolute` (`CouplingControl`, neutral schema 2.12.0)** · **coupling-knob H5 schema completion — `sr_cpl_*` mirror lane on `surface_coupling` + dtype/parity test reconciliation (post-#630 main fix)** · **partitioned staged H5 archival — last staged guard lifted, rank-agnostic stage capture (ADR 0055 Phase 5 / P5.1, schema 2.19.0)** · **staged `domainChange` is unconditional — pure-loading stages no longer merge into the previous `MODEL_STAGE` in the MPCO/Ladruno recorders (+ numeric stage-stamp ordering in the readers + viewer positional stage pairing)** · **RBE3 tributary-area weighting — `distributing_coupling(weighting="area")` computes per-independent areas and emits `-w`** · **RBE2 partitioned (OpenSeesMP) emit — single-canonical-rank routing for `kinematic_coupling` (was fail-loud)** · **docs: `guide_constraints.md` coupling sections reconciled (fork RBE2/RBE3 emit targets, knobs, area weighting, mortar refusal)** · **per-rank Tcl deck emission — driver + `ranks/rank<K>_<seq>.tcl` sourced fragments (`apeSees.tcl(per_rank=True)`, ADR 0061)** · **ADR 0055 ACCEPTED — compose filtered-audit (`compose_inspect`['filtered']) + real-staged-archive FILTER verification (Phase 3); staged-H5 runway complete** · **partitioned staged flat replay + domain-capture gate retired (ADR 0055 Phase 5 / P5.2 + P5.3)** · **coupling host auto-scalers (`k="auto"` / `k_alpha` / `host` / `bipenalty_wcap`)** · **concurrent geometry rendering — per-geometry `visible` flag (ADR 0058 S2b)**
 
+### FIXED — whole-valued floats came back from H5 as ints (opensees schema 2.22.0)
+
+`_write_param_array` stores every numeric param slot in one float64
+array, which cannot tell `101` from `101.0`. The reader guessed from the
+value — whole means `int` — a guess that is right for a slot that *was*
+an `int` (`system Pardiso -matrixType 2` must not replay as `2.0`; the
+fork reads it with `OPS_GetIntInput`) and wrong for a whole-valued
+`float`. A `ManzariDafalias` declared at `P_atm=101.0, z_max=4.0,
+cz=600.0, rho=2.0` emitted those slots correctly to `.tcl` but replayed
+from `ops.h5(...)` + `OpenSeesModel.from_h5(...).build("tcl")` as
+`101 4 600 2`. Every material, section, beam integration, time series,
+pattern, region, damping and recorder on that code path was affected —
+byte-exact deck equality across an H5 round trip did not hold.
+
+Fixed with an additive companion attribute: `{key}_is_int`, a uint8 mask
+naming the slots that were authored as ints, written alongside the
+existing `{key}` / `{key}_str` pair. When present it is authoritative
+for every slot; when absent the reader falls back to the old guess, so
+files written at the previous minor still read exactly as they always
+did (ADR 0023's two-version window).
+
+The mask is written **only** when at least one slot is ambiguous — a
+non-integral value whose float happens to be whole. A file with no such
+slot stays byte-identical to schema 2.21.x and its `model_hash` is
+unperturbed; a file that gains the mask is one that was replaying wrong
+before, so its hash moves for a reason.
+
+**Opensees zone schema 2.21.0 → 2.22.0.** A 2.22 reader opens 2.21 and
+2.22 files; a 2.21.x reader refuses a 2.22.x file (INV-4). Test fixtures
+now source both the current and prior minor from
+`tests/fixtures/schema.py`, so the next bump stays a one-file edit.
+
+### ADDED — `ops.nDMaterial.LadrunoSANISAND` (ADR 0101 Amendment 1)
+
+The fork's Manzari subclass with settable, wire-carried low-stress
+constants (fork ADR 86, PRs #767/#768) is now a typed primitive. Same 18
+required doubles and same all-or-nothing 5-slot integration tail as
+`ManzariDafalias` — it subclasses it — plus `p_residual` (`-Presidual`,
+default `0.0`) and `p_min` (`-Pmin`, default `None` → `1e-3 * P_atm`).
+
+Why prefer it: vanilla `ManzariDafalias`'s wire format has **no slot for
+`m_Presidual`**, so an `OpenSeesMP` worker — or any model restored from a
+`FileDatastore` — runs at `p_r = 0` while the serial process beside it runs
+at 1.01 kPa. A restored vanilla material changes its stress **5.5 %** the
+instant it is restored. **Use `LadrunoSANISAND` for any MP or
+database-restore workflow in this family.**
+
+Both flags are **always** emitted, even at their defaults, and always
+**after** the positional block — a positional optional following a `-flag`
+is a hard parse error in the fork parser, by design. The always-on `-Pmin`
+matters beyond self-documentation: the fork default is `1e-3 * P_atm`, ten
+times vanilla's `1e-4 * P_atm`, so an A/B between the two materials that
+does not pin `p_min` in both legs is moving two variables.
+
+`LadrunoSANISAND` joins **both** frozensets: `STAGED_MATERIAL_CLASSES` (it
+shares `ManzariDafalias`'s `static mElastFlag`, so a mixed deck still has
+one flag and every tag goes in the same `s.update_material_stage` call) and
+`SSP_UNSAFE_MATERIAL_CLASSES` (its `initialize()` still routes through
+`ManzariDafalias::initialize()`'s hard-coded `p = P_atm` reference). SANISAND
+validation errors and warnings now name the actual class rather than always
+saying `ManzariDafalias`. `-honorTolR` is not exposed — the parser accepts
+only `0` until fork PR-3 wires the seam. No H5 schema change.
+
+Three deck rules for *any* Manzari-family material are documented in
+`internal_docs/guide_opensees.md` §2.1: do not shear during the elastic
+stage (`Elastic2Plastic` silently inflates `M_c` — measured 1.3309 →
+1.99878 — if `eta > M_c` at the flip), confine first / flip / then shear,
+and a proportional strain ramp with `p_residual = 0` never yields (zero
+plastic strain while the analysis reports success throughout).
+
 ### FIXED — Studio habitats bound to `$HOME` / cwd instead of their own root (ADR 0095 Amendment 12)
 
 `resolve_root` read only `APEGMSH_ROOT`, but the habitat template

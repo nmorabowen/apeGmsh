@@ -306,8 +306,11 @@ _ANALYSIS_CHAIN_BASES: tuple[type[Primitive], ...] = (
 # import the material classes.  Flipping anything else is a silent no-op
 # in OpenSees, so ``s.update_material_stage`` refuses it instead.  This
 # set grows when the PressureIndepMultiYield / PM4Sand family gets typed.
+# ``LadrunoSANISAND`` subclasses ``ManzariDafalias`` and so shares the very
+# same ``static mElastFlag`` — it must be listed in the same call as any
+# vanilla Manzari that needs the flip, not a separate one.
 STAGED_MATERIAL_CLASSES: frozenset[str] = frozenset(
-    {"ManzariDafalias", "SAniSandMS"},
+    {"ManzariDafalias", "LadrunoSANISAND", "SAniSandMS"},
 )
 
 

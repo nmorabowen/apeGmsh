@@ -257,3 +257,145 @@ per ADR 0023.
 - [`_DEFERRED.md`](../_DEFERRED.md) — the `updateMaterialStage` entry
   this ADR closes, and the still-open `PressureIndepMultiYield` /
   `PM4Sand` entry it does not.
+
+---
+
+## Amendment 1 — 2026-08-27 — `LadrunoSANISAND` joins the family
+
+**Status:** Accepted. Adds `ops.nDMaterial.LadrunoSANISAND` in
+[`material/nd.py`](../../material/nd.py) and registers it in both
+`STAGED_MATERIAL_CLASSES` and `SSP_UNSAFE_MATERIAL_CLASSES`. **No H5
+schema change** — the material rides the existing `nd` material record,
+whose `params` tuple already carries mixed strings and numbers.
+
+This is the one-line extension the ADR above said `STAGED_MATERIAL_CLASSES`
+existed for. It closes the fork's apeGmsh request note
+`86_ladruno_sanisand_apegmsh_emitter_guide.md` (fork ADR 86, PRs #767
+and #768, merged).
+
+### The material
+
+`nDMaterial LadrunoSANISAND` is a fork subclass of `ManzariDafalias`
+whose constitutive model is unchanged. Its only difference is that the
+two low-stress constants `m_Presidual` and `m_Pmin` — hardcoded
+upstream, not settable and **not on the wire** — become optional deck
+arguments, are carried across `sendSelf`/`recvSelf`, and are echoed at
+construction. The primitive subclasses `ManzariDafalias` in Python for
+the same reason the C++ does: the 18 required doubles and the 5-slot
+integration tail are byte-identical, so a deck migrates by renaming the
+command.
+
+```
+nDMaterial LadrunoSANISAND $tag <18 doubles> \
+    <$IntScheme $TanType $JacoType $TolF $TolR> \
+    <-Presidual $pr> <-Pmin $pmin>
+```
+
+The measured reason to prefer it: vanilla `ManzariDafalias`'s wire
+format has no slot for `m_Presidual`, so an `OpenSeesMP` worker — or any
+model restored from a `FileDatastore` — runs at `p_r = 0` while the
+serial process beside it runs at 1.01 kPa. A restored vanilla material
+changes its stress **5.5 %** the instant it is restored.
+`LadrunoSANISAND` does not diverge.
+
+### Both flags are always emitted, and they come last
+
+The fork parser (`OPS_LadrunoSANISAND`) deliberately does *not* compute
+`numArgs - k` to decide how many optionals to read — it consumes each
+remaining token and classifies it, which is how it avoids the
+off-by-one that silently drops `TolF`/`TolR` in `SAniSandMS.cpp:134`.
+The cost of that design is an ordering rule: a positional optional
+**after** a `-flag` is a hard parse error. So `_emit` puts `tag`, the 18
+doubles and the (still all-or-nothing) tail first, then the flags —
+never letting field or dict order decide it.
+
+`-Presidual` and `-Pmin` are emitted even at their defaults. Two
+reasons, and the second is the load-bearing one:
+
+- the material echoes what it is running at construction, so an explicit
+  deck makes the log self-documenting;
+- **the fork's `-Pmin` default is `1e-3 * P_atm`, ten times vanilla
+  `ManzariDafalias`'s `1e-4 * P_atm`.** An A/B between the two materials
+  that does not pin `p_min` in both legs is moving two variables, not
+  one. `p_min=None` resolves to `1e-3 * P_atm` in `resolved_p_min` and
+  is emitted as a number, so the deck states the value rather than
+  implying it.
+
+The all-or-nothing tail is kept even though this parser would accept a
+partial one (19..24 args are all legal here). It costs nothing, matches
+the sibling primitive exactly, and is always valid.
+
+### `-honorTolR` is not exposed
+
+The parser accepts the flag but **only the value `0`**: PR-2 opened the
+base flag seam (`ManzariDafalias mHonorTolRInME`, read in ModifiedEuler)
+but nothing wires it yet, so `-honorTolR 1` is a hard parse error rather
+than a silent no-op. A typed keyword with exactly one legal value is
+surface without a decision behind it; omitting the flag is equivalent to
+`0`. This departs from the `SAniSandMS.tol_r` precedent above — there
+the keyword names a real parser slot a future fix would populate, here
+it names a flag whose only accepted value is its own absence. When PR-3
+wires it, adding `honor_tol_r` is a one-line addition, same as this
+amendment was.
+
+### Both frozensets, for measured reasons
+
+- **`STAGED_MATERIAL_CLASSES`.** `LadrunoSANISAND` subclasses
+  `ManzariDafalias` and therefore shares the very same `static
+  mElastFlag`. A deck mixing the two materials still has **one** stage
+  flag: every material that needs the flip goes in the same
+  `s.update_material_stage(materials=[...])` call, mixed classes
+  included. Matching is by `type(...).__name__`, so the subclass had to
+  be listed explicitly — it was never picked up by inheritance.
+- **`SSP_UNSAFE_MATERIAL_CLASSES`.** `LadrunoSANISAND::initialize()`
+  (`LadrunoSANISAND.cpp:414-418`) shadows the base only to re-assert its
+  own constants *after* calling `ManzariDafalias::initialize()`, so the
+  `ssp` stabilization stiffness is still derived from a tangent
+  evaluated at the hard-coded reference `p = P_atm`. The pairing warns,
+  same as the other two.
+
+Validation errors and the `SanisandIntegrationWarning` now report
+`type(self).__name__` rather than a hardcoded `"ManzariDafalias"`, so
+the subclass names itself in its own messages.
+
+### What this amendment does *not* touch
+
+Per the fork's request note: no `g.loads` / `g.constraints` / `g.masses`
+change, no FEMData broker change, no new ndf handling (the `3D` and
+`PlaneStrain` subclasses are requested through the ordinary
+`getCopy("ThreeDimensional")` / `"PlaneStrain"` strings), and no
+parallel-specific wiring — the class is in the object broker, so MP and
+database restore work through the normal path.
+
+Two further items in the fork's note need nothing here:
+
+- **RK45 golden files.** PR-2 repaired a void-ratio interpolant, shifting
+  `IntScheme 45` results by ~0.6 %. apeGmsh holds no engine-run golden
+  files for this family — its SANISAND tests assert *emitted decks*, not
+  integrated stress paths — so nothing needs regenerating.
+- **The three deck rules** (do not shear during stage 0, flip explicitly
+  per tag at every boundary, and a proportional strain ramp with
+  `p_r = 0` never yields) are consumer discipline that apeGmsh cannot
+  check — it has no view of the stress path. They are documented in
+  [`guide_opensees.md`](../../../../../internal_docs/guide_opensees.md)
+  §2.1. Rule 2 was already the ADR's design: `materials=` is a sequence
+  precisely so a deck lists every tag at every boundary.
+
+### An adjacent quirk this amendment surfaced, now fixed
+
+Writing the round-trip test exposed a defect older than this material:
+`H5Reader._read_param_array` collapsed a whole-valued float back to
+`int` when decoding any `params` attr, so `P_atm=101.0` replayed from
+H5 as `101` — for vanilla `ManzariDafalias` just as much, and for every
+section, time series, pattern, region, damping and recorder on that
+code path. It was harmless for this command (every slot is read with
+`OPS_GetDoubleInput`) but it broke byte-exact deck equality across an
+H5 round trip.
+
+That is fixed in the same change, as **opensees schema 2.22.0**: an
+additive `{key}_is_int` uint8 mask alongside the float64 `{key}` array,
+written only when some slot is ambiguous, so files that were never
+mis-read keep their bytes and their `model_hash`. This material's
+round-trip test therefore asserts byte equality rather than working
+around the drift. See `h5-schema.md`'s opensees-zone log for the full
+note.

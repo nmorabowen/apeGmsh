@@ -72,6 +72,7 @@ the dependency into import time for users who never call ``ops.h5()``.
 """
 from __future__ import annotations
 
+import numbers
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Iterable, Literal, Sequence
@@ -430,7 +431,25 @@ H5ReinforceDeviationWarning = H5FeatureDeferredWarning
 #:     → folds into ``model_hash``.  Standard additive-minor window
 #:     semantics: a 2.21 reader opens 2.20 and 2.21 files; a 2.20.x
 #:     reader REFUSES a 2.21.x file (INV-4 — no forward tolerance).
-SCHEMA_VERSION: str = "2.21.0"
+#:   * 2.22.0 — param-array int/float fidelity: additive — every
+#:     ``{key}`` param attr written by ``_write_param_array``
+#:     (materials, sections, beam integrations, time series, patterns,
+#:     regions, dampings, recorders) may now carry a companion uint8
+#:     ``{key}_is_int`` mask naming the slots that were authored as
+#:     ints.  ``float64`` cannot tell ``101`` from ``101.0``, and the
+#:     reader's old whole-value-means-int guess was right for a slot
+#:     that WAS an int and wrong for a whole-valued float — a
+#:     ``ManzariDafalias`` at ``P_atm=101.0`` replayed as ``101``.
+#:     The mask is written ONLY when at least one slot is ambiguous
+#:     (a non-integral value whose float is whole), so a file with no
+#:     such slot stays byte-identical to 2.21.x and its ``model_hash``
+#:     is unperturbed; a file that gains the mask was replaying wrong
+#:     before, so its hash moves for a reason.  Authored model state →
+#:     folds into ``model_hash``.  Standard additive-minor window
+#:     semantics: a 2.22 reader opens 2.21 and 2.22 files (and falls
+#:     back to the pre-2.22 guess on the former); a 2.21.x reader
+#:     REFUSES a 2.22.x file (INV-4 — no forward tolerance).
+SCHEMA_VERSION: str = "2.22.0"
 
 
 # Map known time-series type tokens to "is path-bearing": for a Path
@@ -552,24 +571,55 @@ def _scan_flag(
     return None
 
 
+def _is_int_slot(value: Any) -> bool:
+    """True iff a param slot must replay as a Python ``int``.
+
+    ``numbers.Integral`` rather than ``isinstance(value, int)`` so a
+    numpy integer scalar (``np.int64``, which is *not* an ``int``
+    subclass) is classified with the Python ints. ``bool`` is
+    ``Integral`` and lands here deliberately — OpenSees wants ``1``,
+    not ``True`` or ``1.0``.
+    """
+    return isinstance(value, numbers.Integral)
+
+
 def _write_param_array(
     target: Any, key: str, params: tuple[float | str | int, ...],
 ) -> None:
-    """Write a positional ``*args`` tuple as one or two attributes.
+    """Write a positional ``*args`` tuple as one to three attributes.
 
     OpenSees parameter lists are positional: ``Steel02 1 fy E b R0 cR1
     cR2`` is all numeric, but ``forceBeamColumn 1 i j tt it -mass m
     -iter mx tol`` interleaves numerics and flag-string tokens. To
-    stay HDF5-native (no JSON blobs), we split into two parallel
-    arrays:
+    stay HDF5-native (no JSON blobs), we split into parallel arrays:
 
     * ``{key}`` — float64 array, ``NaN`` in slots that hold a string.
     * ``{key}_str`` — UTF-8 vlen string array, empty string in slots
       that hold a numeric value. Written ONLY if at least one slot is
       a string (pure-numeric param lists skip ``{key}_str`` entirely).
+    * ``{key}_is_int`` — uint8 mask, ``1`` in slots whose value was an
+      ``int``. Written ONLY when the mask is load-bearing; see below.
 
     Slot ``i`` of the original ``*args`` is reconstructible by reading
-    whichever of the two arrays has a non-sentinel value.
+    whichever of the two value arrays has a non-sentinel value.
+
+    **Why the int mask** (schema 2.22.0). ``float64`` cannot tell
+    ``101`` from ``101.0``, but the distinction is real on the wire:
+    a slot the C++ reads with ``OPS_GetIntInput`` (``-matrixType 2``)
+    fails the parse if it replays as ``2.0``, and one read with
+    ``OPS_GetDoubleInput`` should replay as it was authored so the
+    deck is byte-stable. Before 2.22.0 the reader guessed from the
+    value — whole ⇒ ``int`` — which is right for a slot that *was* an
+    ``int`` and wrong for a whole-valued ``float`` (a
+    ``ManzariDafalias`` declared at ``P_atm=101.0`` replayed as
+    ``101``).
+
+    The mask is written only when at least one slot is ambiguous —
+    a non-integral value whose float happens to be whole. When no slot
+    is ambiguous the pre-2.22.0 guess reproduces every type exactly, so
+    those files stay **byte-identical** to schema 2.21.x and their
+    ``model_hash`` is unperturbed. When the mask *is* written it covers
+    every slot, so the reader never has to guess again.
     """
     import h5py
     import numpy as np
@@ -587,11 +637,24 @@ def _write_param_array(
         else:
             nums[i] = float(v)
             strs.append("")
+    # Ambiguous == a numeric slot the pre-2.22.0 reader would guess
+    # wrong: not an int, but stored as a whole float.
+    needs_int_mask = any(
+        not isinstance(v, str)
+        and not _is_int_slot(v)
+        and float(v).is_integer()
+        for v in params
+    )
     target.attrs.create(key, nums)
     if has_str:
         target.attrs.create(
             f"{key}_str", strs,
             dtype=h5py.string_dtype(encoding="utf-8"),
+        )
+    if needs_int_mask:
+        target.attrs.create(
+            f"{key}_is_int",
+            np.array([_is_int_slot(v) for v in params], dtype=np.uint8),
         )
 
 

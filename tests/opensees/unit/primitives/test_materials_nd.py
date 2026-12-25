@@ -28,6 +28,7 @@ from apeGmsh.opensees.material.nd import (
     LadrunoJ2Finite,
     LadrunoRCConcrete,
     LadrunoRCFiniteStrain,
+    LadrunoSANISAND,
     LogStrain,
     ManzariDafalias,
     SAniSandMS,
@@ -1010,6 +1011,107 @@ class TestManzariDafalias:
         assert ManzariDafalias(**_MD_KWARGS).dependencies() == ()
 
 
+#: Gorini's calibrated set, from the fork's ADR 86 verification decks (kPa).
+_LS_KWARGS = {
+    "G0": 264.32, "nu": 0.3129, "e_init": 0.6944, "Mc": 1.33090, "c": 0.71,
+    "lambda_c": 0.027, "e0": 0.83, "ksi": 0.45, "P_atm": 101.0, "m": 0.005,
+    "h0": 1.3, "Ch": 0.968, "nb": 3.5, "A0": 0.05, "nd": 5.75,
+    "z_max": 12.5, "cz": 1100.0, "rho": 2.0,
+}
+
+_LS_REQUIRED = (
+    264.32, 0.3129, 0.6944, 1.33090, 0.71, 0.027, 0.83, 0.45, 101.0, 0.005,
+    1.3, 0.968, 3.5, 0.05, 5.75, 12.5, 1100.0, 2.0,
+)
+
+#: The flags LadrunoSANISAND always emits at its defaults, for ``P_atm=101.0``.
+_LS_DEFAULT_FLAGS = ("-Presidual", 0.0, "-Pmin", 0.101)
+
+
+class TestLadrunoSANISAND:
+    def test_shares_the_manzari_parameter_surface(self) -> None:
+        m = LadrunoSANISAND(**_LS_KWARGS)
+        assert isinstance(m, ManzariDafalias)
+        assert (m.int_scheme, m.tan_type, m.jaco_type) == (1, 0, 1)
+        assert (m.tol_f, m.tol_r) == (1e-7, 1e-7)
+        assert (m.p_residual, m.p_min) == (0.0, None)
+
+    def test_emit_bare_still_carries_both_flags(self) -> None:
+        # Both flags are ALWAYS emitted: the fork's -Pmin default is
+        # 1e-3*P_atm, ten times vanilla's 1e-4*P_atm, so an implicit deck
+        # hides a factor of ten between two otherwise identical commands.
+        rec = RecordingEmitter()
+        LadrunoSANISAND(**_LS_KWARGS)._emit(rec, tag=7)
+        assert rec.calls == [(
+            "nDMaterial",
+            ("LadrunoSANISAND", 7) + _LS_REQUIRED + _LS_DEFAULT_FLAGS,
+            {},
+        )]
+
+    def test_flags_follow_the_positional_tail(self) -> None:
+        # A positional optional AFTER a -flag is a hard parse error in the
+        # fork parser, by design (LadrunoSANISAND.cpp, the seenFlag branch).
+        rec = RecordingEmitter()
+        LadrunoSANISAND(
+            **_LS_KWARGS,
+            int_scheme=45, tan_type=1, jaco_type=0, tol_f=1e-8, tol_r=1e-9,
+            p_residual=1.01, p_min=0.5,
+        )._emit(rec, tag=2)
+        assert rec.calls[0][1] == (
+            ("LadrunoSANISAND", 2) + _LS_REQUIRED + (45, 1, 0, 1e-8, 1e-9)
+            + ("-Presidual", 1.01, "-Pmin", 0.5)
+        )
+
+    def test_one_changed_optional_emits_all_five(self) -> None:
+        rec = RecordingEmitter()
+        LadrunoSANISAND(**_LS_KWARGS, tol_f=1e-9)._emit(rec, tag=3)
+        assert rec.calls[0][1] == (
+            ("LadrunoSANISAND", 3) + _LS_REQUIRED + (1, 0, 1, 1e-9, 1e-7)
+            + _LS_DEFAULT_FLAGS
+        )
+
+    def test_p_min_none_resolves_to_the_fork_default(self) -> None:
+        m = LadrunoSANISAND(**_LS_KWARGS)
+        assert m.resolved_p_min == pytest.approx(1.0e-3 * 101.0)
+
+    def test_explicit_p_min_wins(self) -> None:
+        m = LadrunoSANISAND(**_LS_KWARGS, p_min=0.25)
+        assert m.resolved_p_min == 0.25
+
+    def test_pmin_default_is_ten_times_vanillas(self) -> None:
+        # The reason both flags are always emitted; guards the constant.
+        m = LadrunoSANISAND(**_LS_KWARGS)
+        assert m.resolved_p_min == pytest.approx(10.0 * 1.0e-4 * m.P_atm)
+
+    @pytest.mark.parametrize("bad", [0.0, -1.0])
+    def test_rejects_non_positive_p_min(self, bad: float) -> None:
+        with pytest.raises(ValueError, match="p_min must be > 0"):
+            LadrunoSANISAND(**_LS_KWARGS, p_min=bad)
+
+    def test_rejects_negative_p_residual(self) -> None:
+        with pytest.raises(ValueError, match="p_residual must be >= 0"):
+            LadrunoSANISAND(**_LS_KWARGS, p_residual=-0.1)
+
+    def test_accepts_zero_p_residual(self) -> None:
+        assert LadrunoSANISAND(**_LS_KWARGS, p_residual=0.0).p_residual == 0.0
+
+    @pytest.mark.parametrize("scheme", [3, 5])
+    def test_inherits_the_uncontrolled_scheme_warning(self, scheme: int) -> None:
+        with pytest.warns(SanisandIntegrationWarning, match="error control"):
+            LadrunoSANISAND(**_LS_KWARGS, int_scheme=scheme)
+
+    def test_validation_messages_name_the_subclass(self) -> None:
+        with pytest.raises(ValueError, match="LadrunoSANISAND: G0 must be > 0"):
+            LadrunoSANISAND(**{**_LS_KWARGS, "G0": 0.0})
+
+    def test_rejects_unknown_int_scheme(self) -> None:
+        with pytest.raises(ValueError, match="int_scheme must be one of"):
+            LadrunoSANISAND(**_LS_KWARGS, int_scheme=10)
+
+    def test_dependencies_is_empty(self) -> None:
+        assert LadrunoSANISAND(**_LS_KWARGS).dependencies() == ()
+
+
 class TestSAniSandMS:
     def test_defaults(self) -> None:
         m = SAniSandMS(**_MS_KWARGS)
@@ -1106,6 +1208,17 @@ class TestSanisandSspPairing:
                 formulation="std",
             )
 
+    def test_brick_ssp_warns_for_LadrunoSANISAND(self) -> None:
+        # LadrunoSANISAND::initialize() calls ManzariDafalias::initialize()
+        # before re-asserting its own constants, so it inherits the same
+        # hard-coded p = P_atm stabilization reference.
+        with pytest.warns(SanisandIntegrationWarning, match="p = P_atm"):
+            LadrunoBrick(
+                pg="soil",
+                material=LadrunoSANISAND(**_LS_KWARGS),
+                formulation="ssp",
+            )
+
     def test_ssp_with_a_non_sanisand_material_does_not_warn(self) -> None:
         with warnings.catch_warnings():
             warnings.simplefilter("error", SanisandIntegrationWarning)
@@ -1122,6 +1235,13 @@ class TestSanisandNamespace:
         ops = _stub_bridge()
         m = ops.nDMaterial.ManzariDafalias(**_MD_KWARGS)
         assert isinstance(m, ManzariDafalias)
+        assert ops.tag_for(m) == 1
+
+    def test_LadrunoSANISAND_via_namespace(self) -> None:
+        ops = _stub_bridge()
+        m = ops.nDMaterial.LadrunoSANISAND(**_LS_KWARGS, p_residual=1.01)
+        assert isinstance(m, LadrunoSANISAND)
+        assert m.p_residual == 1.01
         assert ops.tag_for(m) == 1
 
     def test_SAniSandMS_via_namespace(self) -> None:

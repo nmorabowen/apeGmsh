@@ -23,6 +23,7 @@ from apeGmsh.opensees.material.nd import (
     J2Plasticity,
     LadrunoJ2,
     LadrunoJ2Finite,
+    LadrunoSANISAND,
     ManzariDafalias,
     SAniSandMS,
 )
@@ -34,6 +35,7 @@ ALL_ND: list[type[NDMaterial]] = [
     DruckerPrager,
     LadrunoJ2,
     LadrunoJ2Finite,
+    LadrunoSANISAND,
     ManzariDafalias,
     SAniSandMS,
 ]
@@ -89,6 +91,27 @@ _MINIMAL_KWARGS: dict[type[NDMaterial], Callable[[], dict[str, Any]]] = {
         "z_max": 4.0,
         "cz": 600.0,
         "rho": 1.6,
+    },
+    # Gorini's calibrated set, from the fork's ADR 86 verification decks.
+    LadrunoSANISAND: lambda: {
+        "G0": 264.32,
+        "nu": 0.3129,
+        "e_init": 0.6944,
+        "Mc": 1.33090,
+        "c": 0.71,
+        "lambda_c": 0.027,
+        "e0": 0.83,
+        "ksi": 0.45,
+        "P_atm": 101.0,
+        "m": 0.005,
+        "h0": 1.3,
+        "Ch": 0.968,
+        "nb": 3.5,
+        "A0": 0.05,
+        "nd": 5.75,
+        "z_max": 12.5,
+        "cz": 1100.0,
+        "rho": 2.0,
     },
     # Same Toyoura base set; the fabric pair replaced by the memory-surface
     # trio (Liu, Yang & Kong 2019).
