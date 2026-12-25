@@ -38,19 +38,23 @@ class _Joint:
     cut: set[DimTag]            #: its pieces, on the shape that was cut
     rest: set[DimTag]           #: what it is on the other one
     #: the shapes that it was a side of, and all sides that each of these had
-    #: in the dimension of this one: of those cut, and of the others
-    cut_shapes: dict[DimTag, set[DimTag]]
-    rest_shapes: dict[DimTag, set[DimTag]]
+    #: in the dimension of this one
+    shapes: dict[DimTag, set[DimTag]]
+    cut_shapes: set[DimTag]     #: those of them that were cut
+    rest_shapes: set[DimTag]    #: those that were not.  The others are joints.
 
-    def of(self, name: set[DimTag]) -> set[DimTag]:
-        """What a name has of it: the one on the shape that the name has too,
-        as a part does, or has most of the sides of.  If that does not tell,
-        the one that did not change."""
-        def share(shapes: dict[DimTag, set[DimTag]]) -> float:
-            return max((1. if e in name else len(sides & name) / len(sides)
-                        for e, sides in shapes.items()), default=0.)
-        return (self.cut if share(self.cut_shapes) > share(self.rest_shapes)
-                else self.rest)
+    def takes_cut(self, name: set[DimTag],
+                  taken: dict[DimTag, bool]) -> bool:
+        """Whether a name has the pieces: if they are on the shape that the
+        name has too, as a part does, or has most of the sides of.  *taken* is
+        the answer for the joints of the name that this one can be a side of.
+        If that does not tell, the name has the one that did not change."""
+        def share(shapes: set[DimTag], cut: bool) -> float:
+            return max((
+                1. if e in shapes and e in name or taken.get(e) is cut
+                else len(sides & name) / len(sides) if e in shapes else 0.
+                for e, sides in self.shapes.items()), default=0.)
+        return share(self.cut_shapes, True) > share(self.rest_shapes, False)
 
 
 @dataclass(eq=False)
@@ -68,9 +72,12 @@ class Became:
         """What *shapes*, all those of one name, are now, each once."""
         name = set(shapes)
         out: set[DimTag] = set()
-        for e in name:
+        taken: dict[DimTag, bool] = {}
+        for e in sorted(name, reverse=True):
             if e in self.joints:
-                out |= self.joints[e].of(name)
+                joint = self.joints[e]
+                taken[e] = joint.takes_cut(name, taken)
+                out |= joint.cut if taken[e] else joint.rest
             else:
                 out |= self.old.get(e, {e})
         return sorted(out)
@@ -342,9 +349,7 @@ def fragment(
     for e in low & (reach_of_removed - goes):
         above = {u: {x for x in closure([u]) if x[0] == e[0]}
                  for u in _above([e], hosts)}
-        joints[e] = ({u: sides for u, sides in above.items() if u in goes},
-                     {u: sides for u, sides in above.items()
-                      if u not in reach_of_removed})
+        joints[e] = above, goes & set(above), set(above) - reach_of_removed
 
     # The map is wrong for a shape that comes after one that it is a side of.
     if with_sides:
