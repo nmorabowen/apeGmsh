@@ -18,6 +18,7 @@ Targets accept any of:
 """
 from __future__ import annotations
 
+import weakref
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Iterator, TypeVar
 
@@ -25,6 +26,7 @@ import numpy as np
 
 if TYPE_CHECKING:
     from apeGmsh._core import apeGmsh as _ApeGmshSession
+    from ._parts_registry import Instance
 
 from apeGmsh._kernel.defs.loads import (
     BodyLoadDef,
@@ -41,6 +43,7 @@ from apeGmsh._kernel.record_sets import NodalLoadSet as LoadSet
 from apeGmsh._kernel.records._loads import LoadRecord
 
 from ._declarations import _DeclarationsMixin
+from ._target_mesh import TargetMesh
 
 
 # (LoadDefType, reduction, target_form) -> method name on LoadsComposite
@@ -83,6 +86,8 @@ _DISPATCH: dict[type, dict[tuple[str, str], str]] = {
 }
 
 _LoadT = TypeVar("_LoadT", bound=LoadDef)
+_Pressed = dict[
+    int, tuple["weakref.ref[LoadDef]", np.ndarray, np.ndarray, np.ndarray]]
 
 
 class PressureDirectionWarning(UserWarning):
@@ -92,9 +97,71 @@ class PressureDirectionWarning(UserWarning):
     nodal form whose target has a face with a solid on both sides, has
     faces with a solid behind them and others without, or has neighbouring
     faces that are pushed from opposite sides.  The load is applied all the
-    same.  Once its direction is checked, silence it with
+    same.
+
+    Also one per pressure that ``g.end()`` or ``g.save()`` writes with the
+    opposite direction to the one in the last FEMData you extracted: the
+    file holds the whole meshed model, solids included.
+
+    Once the direction is checked, silence it with
     ``warnings.filterwarnings("ignore", category=PressureDirectionWarning)``.
     """
+
+
+def entities_of_part(
+    part: "Instance", mesh: TargetMesh, present: set[tuple[int, int]],
+) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
+    """The entities of *part* that are in the model: its own, and foreign ones.
+
+    A boolean updates the entities it takes, not those that bound them, so a
+    part can hold tags that are no longer in the model.  ``partition()`` can
+    give such a tag to an entity of its own, somewhere else: a foreign one.
+    The boolean itself can give it to another model entity, and that one
+    passes here.
+
+    A part registered after ``partition()`` does hold partition entities, and
+    lacks nothing.  Two kinds are known.  One has model entities and all that
+    was cut from them, as a physical group does; the model entities say it
+    all.  The other has partition entities only.  In both the bounding box is
+    the one stored when the part was registered, to the last digit.  With a
+    partition entity in place of a replaced one it is not: Open CASCADE adds
+    1e-7 on every side (with ``Geometry.OCCBoundsUseStl`` off, the default),
+    and the box of a partition entity is that of its mesh nodes.  Being inside
+    the stored box is not enough: a partition entity can be a piece of what
+    replaced the entity.  Anything else is foreign.
+
+    Two cases pass, and only a note made at registration could tell.  In the
+    first kind the replaced entities were inside the box of those that are
+    left, and all the pieces of these now have tags of the replaced ones.  In
+    the second kind a later ``partition()`` gave the tags to other pieces with
+    the same box.
+
+    *present* is every entity of the model, ``gmsh.model.getEntities()``.
+    """
+    import gmsh
+    from apeGmsh.mesh._fem_extract import _source_entity
+    from ._parts_registry import PartsRegistry
+    held = [(int(d), int(t)) for d in sorted(part.entities, reverse=True)
+            for t in part.entities[d]]
+    found = [e for e in held if e in present]
+    if not gmsh.model.getNumberOfPartitions():
+        return found, []
+    # -1 for a cut between partitions: it is not a piece of the model
+    source = {(d, t): _source_entity(d, t) for d, t in found}
+    model = [e for e in found if source[e] == e[1]]
+    cut = [e for e in found if source[e] != e[1]]
+    if not cut:
+        return model, []
+    if len(found) == len(held) \
+            and part.bbox == PartsRegistry._compute_bbox(found):
+        pieces = [e for e in cut if source[e] != -1]
+        # no entity has dimension 4: this asks for no elements
+        if model and set(mesh.entities(model, "", dim=4)) == {
+                *model, *pieces}:
+            return model, []
+        if not model and pieces == cut:
+            return cut, []
+    return model, cut
 
 
 class LoadsComposite(_DeclarationsMixin):
@@ -149,6 +216,13 @@ class LoadsComposite(_DeclarationsMixin):
     A ``KeyError`` is raised if auto resolution exhausts all five
     sources without finding the name.
 
+    The nodes and elements of the target are those of its own elements,
+    also on a partitioned mesh.  A target that has none raises a
+    ``ValueError`` at resolution.  If only some of its entities have no
+    elements, a load that integrates over elements raises and names them; one
+    that needs only nodes warns (``TargetWithoutElementsWarning``), and
+    raises on a partitioned mesh.
+
     Load cases
     ----------
     All load definitions inherit the ``pattern`` field of the active
@@ -160,12 +234,28 @@ class LoadsComposite(_DeclarationsMixin):
 
     _DECLARATION_STORES = {"load_defs": tuple(_DISPATCH)}
 
+    #: The lookup of the resolve that is running, ``None`` outside one.
+    _target_mesh: TargetMesh | None = None
+
     def __init__(self, parent: "_ApeGmshSession") -> None:
         self._parent = parent
         self.load_defs: list[LoadDef] = []
         # What each resolved pressure was told about its direction
         # (``None``: nothing), so that the same text is not repeated.
-        self._direction_said: list[tuple[LoadDef, str | None]] = []
+        self._direction_said: list[
+            tuple[weakref.ref[LoadDef], str | None]] = []
+        # Which way each pressure pushes on each face, by ``id`` of its
+        # definition: the definition, the corner nodes (n, 4), in one (n, 6)
+        # array the centres and the directions of a positive magnitude, and
+        # the factor (3,) of the magnitude at that time.  In turn: of the
+        # resolve that is running, of the last one while nobody has claimed
+        # it, of the full model that a save writes, and of the last
+        # extraction of the user that resolved it.  The references are weak,
+        # so that a definition that was replaced does not keep its arrays.
+        self._noted: _Pressed = {}
+        self._pressed: _Pressed = {}
+        self._pressed_full: _Pressed = {}
+        self._pressed_by_user: _Pressed = {}
         self.load_records: list[LoadRecord] = []
         self._active_case: str = "default"
         # Dimension-indexed verb namespaces (ADR 0050).
@@ -193,7 +283,7 @@ class LoadsComposite(_DeclarationsMixin):
                 g.loads.line("beams", magnitude=-2e3, direction="z")
 
             with g.loads.case("live"):
-                g.loads.surface.pressure("slabs", magnitude=-3e3)
+                g.loads.surface.pressure("slabs", magnitude=3e3)
         """
         prev = self._active_case
         self._active_case = name
@@ -369,7 +459,7 @@ class LoadsComposite(_DeclarationsMixin):
 
             g.loads.line(
                 "BeamEdge",
-                magnitude=-15e3,
+                magnitude=15e3,
                 direction=(0, 0, -1),
             )
 
@@ -387,7 +477,7 @@ class LoadsComposite(_DeclarationsMixin):
 
             g.loads.line(
                 "Girder",
-                magnitude=-25e3,
+                magnitude=25e3,
                 direction=(0, 0, -1),
                 target_form="element",
             )
@@ -672,8 +762,8 @@ class LoadsComposite(_DeclarationsMixin):
             ``direction`` to produce the equivalent ``force_xyz``.
         normal : bool, default False
             When ``True``, the area-weighted average face normal
-            supplies the direction; positive ``magnitude`` pushes into
-            the face.
+            supplies the direction; positive ``magnitude`` points along
+            it, so a negative one pushes into the face.
         direction : (dx, dy, dz), optional
             Explicit unit-direction override (auto-normalised) for the
             ``magnitude`` path; mutually exclusive with ``normal=True``.
@@ -683,8 +773,8 @@ class LoadsComposite(_DeclarationsMixin):
         Symmetric pull on the two faces of an embedded crack —
         ``normal=True`` resolves a per-face physical outward via
         adjacent-tet centroids, so the **same** negative magnitude on
-        both coincident entities pulls each face away from its own
-        bonded body (opening the crack)::
+        both coincident entities pushes each lip into its own body,
+        and that opens the crack::
 
             with m.loads.case("Open"):
                 m.loads.surface.force_resultant_center_mass(
@@ -840,22 +930,115 @@ class LoadsComposite(_DeclarationsMixin):
         of geometric entities and do not read selections, whether node
         sets or element sets (which do store connectivity).
         """
+        from apeGmsh.core._resolution import refuse_mesh_selection
+
         dts = self._resolve_target(target, source=source,
                                    expected_dim=expected_dim)
-        if dts and dts[0][0] == "__ms__":
-            _, dim, tag = dts[0]
-            raise ValueError(
-                f"Target {target!r} is a mesh selection. Line, surface "
-                f"and body loads (and normal magnitudes) do not read "
-                f"mesh selections, neither node sets nor element sets. "
-                f"Target a physical group, a label or a part. If "
-                f"{target!r} also names one of those, the selection "
-                f"shadows it: reach a physical group with pg={target!r} "
-                f"and a label with label={target!r}; for a part, rename "
-                f"the selection with g.mesh_selection.set_name({dim}, "
-                f"{tag}, ...). g.loads.point accepts a mesh selection."
-            )
+        refuse_mesh_selection(
+            dts, target, subject="Target",
+            readers="Line, surface and body loads (and normal magnitudes)",
+            accepts="g.loads.point accepts a mesh selection.",
+        )
         return dts
+
+    @contextmanager
+    def _one_target_mesh(self) -> Iterator[None]:
+        """One :class:`TargetMesh` for all the target lookups of the block.
+
+        A lookup outside such a block makes its own, and on a partitioned
+        mesh each of them walks every entity of the model.
+        """
+        before, self._target_mesh = self._target_mesh, TargetMesh()
+        try:
+            yield
+        finally:
+            self._target_mesh = before
+
+    def _element_blocks(self, dts, target, dim: int) -> list[tuple]:
+        """The elements of dimension *dim* of the entities *dts* of *target*.
+
+        One ``(curve/surface/volume tag, element type, element tags, node
+        tags)`` per entity and type.  On a partitioned mesh the tag is that
+        of a partition entity.  Raises ``ValueError`` when an entity of that
+        dimension lacks its elements or is not in the model, and when there
+        are no elements at all.
+        """
+        import gmsh
+        mesh = self._target_mesh or TargetMesh()
+        what = f"Target {target!r}"
+        # Not the other dimensions: a part keeps the tags of points that
+        # fragment_all() replaced.
+        own = [(d, t) for d, t in dts if d == dim]
+        try:
+            entities = mesh.entities(own, what, dim)
+        except ValueError as error:
+            if set(own) <= set(gmsh.model.getEntities()) \
+                    or self._part_of(target) is None:
+                raise
+            raise ValueError(
+                f"{error} The part still names it. A boolean, a second "
+                f"partition() or unpartition() can take away what a part "
+                f"holds. Give the load a physical group or a label made "
+                f"after that.") from None
+        part = self._part_of(target) \
+            if gmsh.model.getNumberOfPartitions() else None
+        if part is not None:
+            kept, foreign = entities_of_part(
+                part, mesh, set(gmsh.model.getEntities()))
+            strange = sorted(t for d, t in foreign if d == dim)
+            if strange:
+                noun = {1: "Curves", 2: "Surfaces", 3: "Volumes"}[dim]
+                raise ValueError(
+                    f"{what}: {noun} {strange} come from partition(), and the "
+                    f"part does not seem to have been registered with them. "
+                    f"A boolean can replace a curve or a face, for example "
+                    f"fragment_all(dim=3), and partition() can then give its "
+                    f"tag to an entity somewhere else. So can a second "
+                    f"partition(), or a change of the mesh, after the part "
+                    f"was registered. Give the load a physical group or a "
+                    f"label made after the boolean, for example from the "
+                    f"boundary of the part's volumes. One made before the "
+                    f"boolean can lack the same curve or face.")
+            entities = mesh.entities(
+                [e for e in kept if e[0] == dim], what, dim)
+        blocks = [
+            (t, *block) for d, t in entities
+            for block in zip(*gmsh.model.mesh.getElements(d, t))]
+        if not blocks:
+            noun = {1: "line", 2: "surface", 3: "volume"}[dim]
+            raise ValueError(
+                f"{what} has no mesh {noun} elements to take the load. "
+                f"Check the target, its dimension, and that the mesh was "
+                f"generated at that dimension."
+            )
+        return blocks
+
+    def _part_of(self, target) -> "Instance | None":
+        """The part that *target* names, else ``None``.
+
+        A label or a physical group of the same name comes before the part.
+        """
+        import gmsh
+        from .Labels import add_prefix
+        parts = getattr(self._parent, "parts", None)
+        if not isinstance(target, str) or parts is None \
+                or target not in parts.instances:
+            return None
+        names = {gmsh.model.getPhysicalName(d, t)
+                 for d, t in gmsh.model.getPhysicalGroups()}
+        if names.isdisjoint((target, add_prefix(target))):
+            return parts.instances[target]
+        return None
+
+    @staticmethod
+    def _require_nodes(nodes, target):
+        """*nodes*, unless there are none: then ``ValueError``."""
+        if not nodes:
+            raise ValueError(
+                f"Target {target!r} has no mesh nodes. Check the target, and "
+                f"that its mesh was generated."
+            )
+        return nodes
 
     def _target_nodes(self, target, node_map, all_nodes,
                       source: str = "auto", *,
@@ -865,6 +1048,9 @@ class LoadsComposite(_DeclarationsMixin):
         ``expected_dim`` scopes a name-resolved target to one
         dimension (e.g. 2 for a face load); ``None`` (point loads)
         gathers nodes from whatever dims the name covers.
+
+        The nodes are those of the target's own elements, on a plain and
+        on a partitioned mesh (:mod:`apeGmsh.core._target_mesh`).
         """
         dts = self._resolve_target(target, source=source,
                                    expected_dim=expected_dim)
@@ -893,63 +1079,36 @@ class LoadsComposite(_DeclarationsMixin):
                 if node_map is not None and target in node_map:
                     return set(node_map[target])
 
-        # General path: query gmsh for nodes of each entity
-        import gmsh
-        nodes: set[int] = set()
-        for d, t in dts:
-            try:
-                nt, _, _ = gmsh.model.mesh.getNodes(
-                    dim=int(d), tag=int(t),
-                    includeBoundary=True, returnParametricCoord=False,
-                )
-                nodes.update(int(n) for n in nt)
-            except Exception:
-                pass
-        return nodes
+        mesh = self._target_mesh or TargetMesh()
+        return set(mesh.nodes(dts, f"Target {target!r}").tolist())
 
     def _target_edges(self, target, source: str = "auto") -> list[tuple[int, int]]:
         """Resolve target to a list of (n1, n2) line edges."""
         dts = self._resolve_entities(target, source=source, expected_dim=1)
-        import gmsh
         from apeGmsh.mesh._element_types import element_topology
         edges: list[tuple[int, int]] = []
-        for d, t in dts:
-            if d != 1:
-                continue
-            try:
-                etypes, _, enodes_list = gmsh.model.mesh.getElements(d, t)
-            except Exception:
-                continue
-            for etype, enodes in zip(etypes, enodes_list):
-                topo = element_topology(etype, dim=1,
-                                        context=f"load target {target!r}")
-                arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
-                for row in arr:
-                    # gmsh lists a line's two end nodes first; a
-                    # higher-order line is treated end-to-end
-                    edges.append((int(row[0]), int(row[1])))
+        for _, etype, _, enodes in self._element_blocks(dts, target, 1):
+            topo = element_topology(etype, dim=1,
+                                    context=f"load target {target!r}")
+            arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
+            for row in arr:
+                # gmsh lists a line's two end nodes first; a
+                # higher-order line is treated end-to-end
+                edges.append((int(row[0]), int(row[1])))
         return edges
 
     def _target_faces(self, target, source: str = "auto") -> list[list[int]]:
         """Resolve target to a list of node-id lists (one per face element)."""
         dts = self._resolve_entities(target, source=source, expected_dim=2)
-        import gmsh
         from apeGmsh.mesh._element_types import element_topology
         faces: list[list[int]] = []
-        for d, t in dts:
-            if d != 2:
-                continue
-            try:
-                etypes, _, enodes_list = gmsh.model.mesh.getElements(d, t)
-            except Exception:
-                continue
-            for etype, enodes in zip(etypes, enodes_list):
-                topo = element_topology(etype, dim=2,
-                                        context=f"load target {target!r}")
-                arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
-                # Use only corner nodes for face area / normal
-                for row in arr:
-                    faces.append([int(n) for n in row[:topo.n_corner]])
+        for _, etype, _, enodes in self._element_blocks(dts, target, 2):
+            topo = element_topology(etype, dim=2,
+                                    context=f"load target {target!r}")
+            arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
+            # Use only corner nodes for face area / normal
+            for row in arr:
+                faces.append([int(n) for n in row[:topo.n_corner]])
         return faces
 
     def _target_edges_full(self, target, source: str = "auto") -> list[list[int]]:
@@ -960,24 +1119,16 @@ class LoadsComposite(_DeclarationsMixin):
         consistent-reduction path where midside nodes participate.
         """
         dts = self._resolve_entities(target, source=source, expected_dim=1)
-        import gmsh
         from apeGmsh.mesh._element_types import element_topology
         edges: list[list[int]] = []
-        for d, t in dts:
-            if d != 1:
-                continue
-            try:
-                etypes, _, enodes_list = gmsh.model.mesh.getElements(d, t)
-            except Exception:
-                continue
-            for etype, enodes in zip(etypes, enodes_list):
-                # A line's width is unambiguous, so the edge integrator
-                # itself refuses the widths it lacks (line4 and up).
-                topo = element_topology(etype, dim=1,
-                                        context=f"load target {target!r}")
-                arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
-                for row in arr:
-                    edges.append([int(n) for n in row])
+        for _, etype, _, enodes in self._element_blocks(dts, target, 1):
+            # A line's width is unambiguous, so the edge integrator
+            # itself refuses the widths it lacks (line4 and up).
+            topo = element_topology(etype, dim=1,
+                                    context=f"load target {target!r}")
+            arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
+            for row in arr:
+                edges.append([int(n) for n in row])
         return edges
 
     def _target_faces_full(self, target, source: str = "auto") -> list[list[int]]:
@@ -988,22 +1139,14 @@ class LoadsComposite(_DeclarationsMixin):
         consistent-reduction path.
         """
         dts = self._resolve_entities(target, source=source, expected_dim=2)
-        import gmsh
         from apeGmsh.mesh._element_types import element_topology
         faces: list[list[int]] = []
-        for d, t in dts:
-            if d != 2:
-                continue
-            try:
-                etypes, _, enodes_list = gmsh.model.mesh.getElements(d, t)
-            except Exception:
-                continue
-            for etype, enodes in zip(etypes, enodes_list):
-                topo = element_topology(etype, dim=2, integrable=True,
-                                        context=f"load target {target!r}")
-                arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
-                for row in arr:
-                    faces.append([int(n) for n in row])
+        for _, etype, _, enodes in self._element_blocks(dts, target, 2):
+            topo = element_topology(etype, dim=2, integrable=True,
+                                    context=f"load target {target!r}")
+            arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
+            for row in arr:
+                faces.append([int(n) for n in row])
         return faces
 
     def _face_outward_normals(
@@ -1146,8 +1289,9 @@ class LoadsComposite(_DeclarationsMixin):
 
         The autosave of ``end()`` takes every dimension, so a shell model
         cut from CAD volumes has solids there that were not analysed.  It
-        does not warn about a pressure that an extraction of the user has
-        already resolved.
+        does not warn here about a pressure that an extraction of the user
+        has already resolved; :meth:`_warn_saved_directions` does when the
+        file holds it with another direction.
         """
         faces = self._target_faces(
             defn.target, source=getattr(defn, "target_source", "auto"))
@@ -1160,7 +1304,8 @@ class LoadsComposite(_DeclarationsMixin):
             outwards = [n * s for n, (s,) in zip(normals, sides)]
             n_solids_turn = self._n_opposed(faces, vector_areas, outwards)
             if not n_solids_turn:
-                self._direction_said.append((defn, None))
+                self._direction_said.append((weakref.ref(defn), None))
+                self._note_directions(resolver, defn, faces, outwards)
                 return outwards
 
         used = (self._face_outward_normals(faces)
@@ -1180,24 +1325,129 @@ class LoadsComposite(_DeclarationsMixin):
                        f"side to that of a neighbouring face")
         text = None
         if why:
-            named = f" {defn.name!r}" if defn.name else ""
             text = (
-                f"surface.pressure{named} of magnitude {defn.magnitude} on "
-                f"target {defn.target!r} in case {defn.pattern!r} "
-                f"({defn.reduction} reduction): the direction is not clear. "
+                f"{self._describe_pressure(defn)}: the direction is not clear. "
                 f"Of its {len(faces)} faces, {'; '.join(why)}. The load is "
                 f"applied with the same result as in earlier versions. Check "
                 f"the direction of its resultant. If the target is flat, "
                 f"g.loads.surface.traction on the same target, with "
                 f"vector=(tx, ty, tz), lets you give the direction.")
-            said = [t for d, t in self._direction_said if d is defn]
+            said = [t for d, t in self._direction_said if d() is defn]
             if text not in said and not (said and self._parent._autosaving):
                 import warnings
                 # user -> get_fem_data -> from_gmsh -> _from_gmsh -> resolve
                 # -> _resolve_surface_* -> here
                 warnings.warn(text, PressureDirectionWarning, stacklevel=7)
-        self._direction_said.append((defn, text))
+        self._direction_said.append((weakref.ref(defn), text))
+        self._note_directions(
+            resolver, defn, faces, vector_areas if used is None else used)
         return used
+
+    @staticmethod
+    def _describe_pressure(defn) -> str:
+        named = f" {defn.name!r}" if defn.name else ""
+        return (f"surface.pressure{named} of magnitude {defn.magnitude} on "
+                f"target {defn.target!r} in case {defn.pattern!r} "
+                f"({defn.reduction} reduction)")
+
+    def _note_directions(self, resolver, defn, faces, directions) -> None:
+        # A triangle repeats its first node; its "centre" is then not the
+        # centroid, but still a point fixed to the face.
+        rows = [[*face, face[0]][:4] for face in faces]
+        centres = np.reshape(
+            [resolver.coords_of(n) for row in rows for n in row],
+            (-1, 4, 3)).mean(axis=1)
+        self._noted[id(defn)] = (
+            weakref.ref(defn),
+            np.array(rows, dtype=np.int64).reshape(-1, 4),
+            np.hstack([centres, np.reshape(directions, (-1, 3))]),
+            # As in the resolvers, so that what they accept (one value in
+            # an array, a bool) is accepted here too.  Without faces they
+            # do not read it.
+            np.asarray(-defn.magnitude * np.ones(3)) if faces else np.ones(3))
+
+    def _settle_directions(self, pressed: _Pressed | None = None) -> None:
+        """Remember *pressed* as the user's last extraction.
+
+        By default it is the last resolve, if :meth:`_claimed_directions`
+        did not claim it: the user called ``FEMData.from_gmsh`` directly.
+        """
+        seen = self._pressed_by_user
+        seen.update(self._pressed if pressed is None else pressed)
+        for key in [k for k, (ref, *_) in seen.items() if ref() is None]:
+            del seen[key]
+        self._pressed = {}
+
+    @contextmanager
+    def _claimed_directions(
+        self, *, full: bool, by_user: bool,
+    ) -> Iterator[None]:
+        """Around the extraction that ``get_fem_data`` makes.
+
+        *full* is the default ``get_fem_data()``, the one a save writes.
+        An extraction that fails is not remembered.
+        """
+        self._settle_directions()
+        try:
+            yield
+            if full:
+                self._pressed_full = self._pressed
+            if by_user:
+                self._settle_directions()
+        finally:
+            self._pressed = {}
+
+    def _n_turned(self, defn) -> tuple[int, int]:
+        """How many faces of *defn* the full model pushes the other way
+        than the user's last extraction, and how many it has.
+
+        Face by face: over a closed surface the resultant is zero either
+        way.  A face counts only while it is in the same place, so a mesh
+        renumbered since then is not compared with other faces.  None when
+        the script changed the sign of the magnitude in between, or made it
+        zero: that difference is not the one of the solids, and with both
+        the load is the same again.
+        """
+        saved = self._pressed_full.get(id(defn))
+        seen = self._pressed_by_user.get(id(defn))
+        if (saved is None or seen is None or saved is seen
+                or saved[0]() is not defn or seen[0]() is not defn):
+            return 0, 0
+        row_of = {frozenset(f): i for i, f in enumerate(seen[1].tolist())}
+        rows = np.array([row_of.get(frozenset(f), -1)
+                         for f in saved[1].tolist()], dtype=np.int64)
+        ours, theirs = seen[2][rows[rows >= 0]], saved[2][rows >= 0]
+        agree = ours[:, 3:] * theirs[:, 3:]
+        turned = ((ours[:, :3] == theirs[:, :3]).all(axis=1)
+                  & (agree.sum(axis=1) < 0.0)
+                  & ((agree * saved[3] * seen[3]).sum(axis=1) < 0.0))
+        return int(turned.sum()), len(rows)
+
+    def _warn_saved_directions(self, path, stacklevel: int) -> None:
+        """Warn of each pressure that the file just written at *path*
+        holds with another direction than the user's last extraction."""
+        import warnings
+        said: list[str] = []
+        for defn in self.load_defs:
+            n, n_faces = self._n_turned(defn)
+            if not n:
+                continue
+            text = (
+                f"{self._describe_pressure(defn)}: {path} holds this load "
+                f"with the opposite direction to the model you extracted "
+                f"last, on {n} of its {n_faces} faces. The file holds "
+                f"the whole meshed model, so it also has solids that were "
+                f"not in that model, and there the pressure pushes into "
+                f"them. The model you extracted is not changed. To save "
+                f"that one, call its fem.to_h5(path) with a file "
+                f"name that the session does not use.")
+            said.append(text)
+            # Python's default filter shows one text only once.
+            if said.count(text) > 1:
+                text += (f" This is load number {said.count(text)} with "
+                         f"this same description.")
+            warnings.warn(
+                text, PressureDirectionWarning, stacklevel=stacklevel + 1)
 
     @staticmethod
     def _solid_sides(faces, elem_tags):
@@ -1309,26 +1559,18 @@ class LoadsComposite(_DeclarationsMixin):
                 f"(a surface dim=2 or volume dim=3 region)."
             )
         dim = cont[-1]
-        import gmsh
         from apeGmsh.mesh._element_types import element_topology
         eids: list[int] = []
         conns: list[np.ndarray] = []
-        for d, t in dts:
-            if d != dim:
-                continue
-            try:
-                etypes, etags_list, enodes_list = gmsh.model.mesh.getElements(d, t)
-            except Exception:
-                continue
-            for etype, etags, enodes in zip(etypes, etags_list, enodes_list):
-                # The rows go whole to the gravity / body resolvers,
-                # which integrate them by node count.
-                topo = element_topology(etype, dim=dim, integrable=True,
-                                        context=f"load target {target!r}")
-                arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
-                for tag, row in zip(etags, arr):
-                    eids.append(int(tag))
-                    conns.append(row)
+        for _, etype, etags, enodes in self._element_blocks(dts, target, dim):
+            # The rows go whole to the gravity / body resolvers,
+            # which integrate them by node count.
+            topo = element_topology(etype, dim=dim, integrable=True,
+                                    context=f"load target {target!r}")
+            arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
+            for tag, row in zip(etags, arr):
+                eids.append(int(tag))
+                conns.append(row)
         return eids, conns, dim
 
     # ------------------------------------------------------------------
@@ -1351,6 +1593,8 @@ class LoadsComposite(_DeclarationsMixin):
         )
         all_nodes = set(int(t) for t in node_tags)
         records: list = []
+        self._settle_directions()
+        self._noted = {}
         for defn in self.load_defs:
             cfg = _DISPATCH[type(defn)]
             key = (defn.reduction, defn.target_form)
@@ -1364,6 +1608,7 @@ class LoadsComposite(_DeclarationsMixin):
             result = method(resolver, defn, node_map, all_nodes)
             records.extend(result)
         self.load_records = records
+        self._pressed, self._noted = self._noted, {}
         return LoadSet(records)
 
     # ------------------------------------------------------------------
@@ -1373,7 +1618,8 @@ class LoadsComposite(_DeclarationsMixin):
     def _resolve_point(self, resolver, defn, node_map, all_nodes):
         src = getattr(defn, 'target_source', 'auto')
         nodes = self._target_nodes(defn.target, node_map, all_nodes, source=src)
-        return resolver.resolve_point(defn, nodes)
+        return resolver.resolve_point(
+            defn, self._require_nodes(nodes, defn.target))
 
     def _snap_node_xyz(self, xyz, within, within_source, tol,
                        resolver, node_map):
@@ -1392,7 +1638,7 @@ class LoadsComposite(_DeclarationsMixin):
                                         source=within_source)
             if not wnodes:
                 raise ValueError(
-                    "point_closest: 'within' resolved to 0 nodes")
+                    f"point_closest: 'within' {within!r} resolved to 0 nodes")
             idx = np.fromiter(
                 (resolver._node_to_idx[n] for n in wnodes
                  if n in resolver._node_to_idx),
@@ -1536,6 +1782,10 @@ class LoadsComposite(_DeclarationsMixin):
         use ``direction=``/``q_xyz=``.
         """
         import gmsh
+        from apeGmsh.mesh._fem_extract import _source_entity
+        # A partition entity bounds the pieces of the surface, and maybe a
+        # cut.  The model's own curve still bounds the surface itself.
+        curve_tag = _source_entity(1, int(curve_tag))
         upward, _ = gmsh.model.getAdjacencies(1, int(curve_tag))
         surfaces = [int(s) for s in upward]
         if len(surfaces) == 0:
@@ -1642,29 +1892,20 @@ class LoadsComposite(_DeclarationsMixin):
         spatially varying magnitude, element form) so the Gmsh element
         walk lives in one place.
         """
-        import gmsh
         from apeGmsh.mesh._element_types import element_topology
         dts = self._resolve_entities(defn.target, source=src, expected_dim=1)
-        for d, t in dts:
-            if d != 1:
-                continue
-            try:
-                etypes, etags_list, enodes_list = \
-                    gmsh.model.mesh.getElements(d, t)
-            except Exception:
-                continue
-            for etype, etags, enodes in zip(
-                    etypes, etags_list, enodes_list):
-                topo = element_topology(
-                    etype, dim=1, context=f"load target {defn.target!r}")
-                arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
-                tags = np.asarray(etags, dtype=np.int64)
-                for eid, row in zip(tags, arr):
-                    # gmsh lists a line's two end nodes first
-                    n_first, n_last = int(row[0]), int(row[1])
-                    yield (int(eid), row, n_first, n_last,
-                           resolver.coords_of(n_first),
-                           resolver.coords_of(n_last), int(t))
+        for t, etype, etags, enodes in self._element_blocks(
+                dts, defn.target, 1):
+            topo = element_topology(
+                etype, dim=1, context=f"load target {defn.target!r}")
+            arr = np.asarray(enodes, dtype=np.int64).reshape(-1, topo.npe)
+            tags = np.asarray(etags, dtype=np.int64)
+            for eid, row in zip(tags, arr):
+                # gmsh lists a line's two end nodes first
+                n_first, n_last = int(row[0]), int(row[1])
+                yield (int(eid), row, n_first, n_last,
+                       resolver.coords_of(n_first),
+                       resolver.coords_of(n_last), int(t))
 
     def _collect_line_normal_items(self, defn, src, resolver, *,
                                    full: bool, varying: bool = False):
@@ -1772,17 +2013,8 @@ class LoadsComposite(_DeclarationsMixin):
                     (eid, (float(q[0]), float(q[1]), float(q[2]))))
             return resolver.resolve_line_element_varying(defn, items)
         dts = self._resolve_entities(defn.target, source=src, expected_dim=1)
-        import gmsh
-        eids: list[int] = []
-        for d, t in dts:
-            if d != 1:
-                continue
-            try:
-                _, etags_list, _ = gmsh.model.mesh.getElements(d, t)
-            except Exception:
-                continue
-            for etags in etags_list:
-                eids.extend(int(e) for e in etags)
+        eids = [int(e) for _, _, etags, _ in self._element_blocks(
+            dts, defn.target, 1) for e in etags]
         return resolver.resolve_line_element(defn, eids)
 
     def _resolve_surface_tributary(self, resolver, defn, node_map, all_nodes):
@@ -1813,17 +2045,8 @@ class LoadsComposite(_DeclarationsMixin):
     def _resolve_surface_element(self, resolver, defn, node_map, all_nodes):
         src = getattr(defn, 'target_source', 'auto')
         dts = self._resolve_entities(defn.target, source=src, expected_dim=2)
-        import gmsh
-        eids: list[int] = []
-        for d, t in dts:
-            if d != 2:
-                continue
-            try:
-                _, etags_list, _ = gmsh.model.mesh.getElements(d, t)
-            except Exception:
-                continue
-            for etags in etags_list:
-                eids.extend(int(e) for e in etags)
+        eids = [int(e) for _, _, etags, _ in self._element_blocks(
+            dts, defn.target, 2) for e in etags]
         return resolver.resolve_surface_element(defn, eids)
 
     def _resolve_gravity_tributary(self, resolver, defn, node_map, all_nodes):
@@ -1858,8 +2081,9 @@ class LoadsComposite(_DeclarationsMixin):
 
     def _resolve_face_load(self, resolver, defn, node_map, all_nodes):
         src = getattr(defn, 'target_source', 'auto')
-        nodes = self._target_nodes(defn.target, node_map, all_nodes,
-                                   source=src, expected_dim=2)
+        nodes = self._require_nodes(
+            self._target_nodes(defn.target, node_map, all_nodes,
+                               source=src, expected_dim=2), defn.target)
         faces: list[list[int]] | None = None
         outwards: list[np.ndarray] | None = None
         if defn.magnitude != 0.0 and defn.normal:
@@ -2043,7 +2267,9 @@ class _SurfaceLoads:
         if the shell is a face of a CAD volume that is meshed but not
         analysed (``get_fem_data(dim=2)``), the tributary reduction pushes
         into that volume.  The two reductions can then have opposite signs,
-        without a warning.
+        without a warning.  The file that ``g.end()`` or ``g.save()`` writes
+        holds that volume, and a :class:`PressureDirectionWarning` says when
+        the load has the opposite direction there.
 
         This holds for the nodal form.  ``target_form="element"`` records
         the magnitude on each face element and does not look at the solids.

@@ -7,6 +7,7 @@ import gmsh
 from ._geometry_topology import sweep_dangling
 from ._helpers import Tag, resolve_to_dimtags
 from .Labels import pg_preserved
+from ._parts_fragmentation import parts_told
 from apeGmsh._types import DimTag, EntityRefs
 
 if TYPE_CHECKING:
@@ -186,13 +187,21 @@ class _Boolean:
         with pg_preserved() as pg, _temporary_tolerance(
             tolerance, keys=("Geometry.ToleranceBoolean",),
         ):
-            result, result_map = fn(
-                obj_dt, tool_dt,
-                removeObject=remove_object,
-                removeTool=remove_tool,
-            )
-            if sync:
-                gmsh.model.occ.synchronize()
+            with parts_told(parent, obj_dt + tool_dt,
+                            f"g.model.boolean.{fn_name}()", fn_name) as told:
+                result, result_map = fn(
+                    obj_dt, tool_dt,
+                    removeObject=remove_object,
+                    removeTool=remove_tool,
+                )
+                if sync:
+                    gmsh.model.occ.synchronize()
+                told.result = result
+                # Nothing of a tool is in what a cut leaves.  Gmsh can say
+                # that it is, when a piece of an object now has its tag.
+                told.result_map = result_map if fn_name != 'cut' else (
+                    result_map[:len(obj_dt)]
+                    + [[] if remove_tool else [dt] for dt in tool_dt])
             pg.set_result(
                 obj_dt + tool_dt, result_map,
                 result=result,
@@ -200,18 +209,12 @@ class _Boolean:
             )
             if skip_pg_names:
                 pg.skip(skip_pg_names)
-            if parts is not None:
-                parts._remap_from_result(
-                    obj_dt + tool_dt, result_map,
-                    result=result,
-                    absorbed_into_result=absorbed,
-                )
 
             # Rebuild topology-derived PGs (e.g. DRM box line PGs)
             # *inside* the pg_preserved block so the rebuilt PGs are
             # created after the standard remap removed the stale
             # snapshot entries and before the user observes any
-            # state.  Runs after ``_remap_from_result`` because the
+            # state.  Runs after ``parts_told`` because the
             # rebuild reads ``inst.entities[3]`` to scope its
             # boundary query.
             for inst, rebuild_fn in rebuild_targets:

@@ -433,9 +433,9 @@ with `ops.fix`.
 
 ## Stock engine defects
 
-Two stock OpenSees behaviours give a converged wrong answer with no warning,
-so the in-process run refuses them on a stock build. Both are fixed on the
-fork.
+Three stock OpenSees behaviours give a converged wrong answer with no
+warning. The in-process run refuses the first two on a stock build; the bridge
+writes around the third. All three are fixed on the fork.
 
 **`TenNodeTetrahedron` is 6× too soft.** Upstream's element applies the
 tetrahedral 1/6 volume factor twice, so its stiffness, mass, body force and
@@ -458,6 +458,14 @@ process is exact. After it, the live emitter refuses to start another model
 in that process on a stock build. Restart the process (or the kernel), or
 run tied decks with `ops.tcl(run=True)` / `ops.py(run=True)`, which start
 a fresh one. The fork clears the rows (fork PR #312).
+
+**`ASDEmbeddedNodeElement` with three retained nodes is wrong off the
+horizontal.** The element computes the slave node's weights without its
+height, so they are right on a horizontal triangle and wrong on every other
+one. OpenSees 3.8.0 has this, and so do fork builds before commit `83e9ffd14`
+(nmorabowen/OpenSees#1491, 2026-12-24). `tie`, `tied_contact` and `embedded`
+give each such line a fourth retained node on every build (see
+[Constraints](constraints.md)). A line that you write by hand is not repaired.
 
 ## Install extras
 

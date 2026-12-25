@@ -70,6 +70,7 @@ the estimator adapters and the driver share them without an import cycle.
 from __future__ import annotations
 
 import math
+import warnings
 from collections import Counter
 from dataclasses import dataclass, field, fields
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
@@ -101,6 +102,7 @@ from apeGmsh.core.MassesComposite import _DISPATCH as _MASS_DISPATCH
 from apeGmsh.core.Labels import add_prefix
 from apeGmsh.core._helpers import resolve_to_dimtags
 from apeGmsh.core._resolution import resolve_target
+from apeGmsh.core._target_mesh import TargetMesh, TargetWithoutElementsWarning
 
 __all__ = [
     "AdaptError",
@@ -535,19 +537,18 @@ def _mass_terms(g: Any, fem: Any) -> dict[DeclKey, tuple[int, list[float]]]:
     no longer names its declaration. The census resolves each declaration
     on its own through the composite's dispatch (``core/MassesComposite``),
     the code ``MassesComposite.resolve`` runs for it, on the broker's node
-    pool. ``sums`` is ``(mx, my, mz, Ixx, Iyy, Izz, sum |m|, sum |I|)``.
+    pool and with one ``TargetMesh`` for all of them.
+    ``sums`` is ``(mx, my, mz, Ixx, Iyy, Izz, sum |m|, sum |I|)``.
     The per-declaration totals must add up to the broker's (refused as
     ``mass-census`` otherwise), so the split cannot drift from the broker.
+
+    Once they do, the broker has resolved the same targets and has already
+    warned of those without elements, so the census drops its own
+    ``TargetWithoutElementsWarning``. It passes on every other warning, and
+    that one too when it refuses.
     """
-    out: dict[DeclKey, tuple[int, list[float]]] = {}
-    mdefs = list(g.masses.mass_defs)
-    if mdefs:
-        ids = np.asarray(fem.nodes.ids, dtype=np.int64)
-        coords = np.asarray(fem.nodes.coords, dtype=np.float64)
-        resolver = MassResolver(ids, coords)
-        node_map = g.parts.build_node_map(ids, coords) if g.parts.instances else None
-        all_nodes = {int(t) for t in ids}
-    for mdef in mdefs:
+    mdefs: dict[DeclKey, tuple[Any, str]] = {}
+    for mdef in g.masses.mass_defs:
         method = _MASS_DISPATCH.get(type(mdef), {}).get(mdef.reduction)
         if method is None:
             raise AdaptRefused(
@@ -556,20 +557,54 @@ def _mass_terms(g: Any, fem: Any) -> dict[DeclKey, tuple[int, list[float]]]:
                 f"{mdef.reduction!r}, which the INV-2 census does not know how "
                 f"to resolve; the driver refuses it rather than skip it")
         key: DeclKey = (f"{mdef.kind}_mass", None, mdef.name)
-        if key in out:
+        if key in mdefs:
             raise AdaptRefused(
                 "ambiguous-declaration",
                 f"two mass declarations share kind {mdef.kind!r} and name "
                 f"{mdef.name!r}, so INV-2 cannot tell their totals apart. "
                 f"Give each its own name=")
+        mdefs[key] = (mdef, method)
+
+    said: list[warnings.WarningMessage] = []
+    repeated = False
+    try:
+        with warnings.catch_warnings(record=True) as said:
+            warnings.simplefilter("always")
+            out = _resolve_masses(g, fem, mdefs)
+        _check_mass_split(fem, out)
+        repeated = True
+    finally:
+        for w in said:
+            if not (repeated and issubclass(w.category, TargetWithoutElementsWarning)):
+                warnings.warn_explicit(w.message, w.category, w.filename, w.lineno)
+    return out
+
+
+def _resolve_masses(g: Any, fem: Any, mdefs: Mapping[DeclKey, tuple[Any, str]]
+                    ) -> dict[DeclKey, tuple[int, list[float]]]:
+    """The records and totals of ``key -> (def, method of g.masses)``."""
+    out: dict[DeclKey, tuple[int, list[float]]] = {}
+    if not mdefs:
+        return out
+    ids = np.asarray(fem.nodes.ids, dtype=np.int64)
+    coords = np.asarray(fem.nodes.coords, dtype=np.float64)
+    resolver = MassResolver(ids, coords)
+    node_map = g.parts.build_node_map(ids, coords) if g.parts.instances else None
+    all_nodes = {int(t) for t in ids}
+    mesh = TargetMesh()
+    for key, (mdef, method) in mdefs.items():
         cols: list[list[float]] = [[] for _ in range(8)]
-        recs = getattr(g.masses, method)(resolver, mdef, node_map, all_nodes)
+        recs = getattr(g.masses, method)(resolver, mdef, node_map, all_nodes, mesh)
         for rec in recs:
             m = [float(v) for v in rec.mass]
             for i, v in enumerate(m + [math.hypot(*m[:3]), math.hypot(*m[3:])]):
                 cols[i].append(v)
         out[key] = (len(recs), [math.fsum(c) for c in cols])
+    return out
 
+
+def _check_mass_split(fem: Any, out: Mapping[DeclKey, tuple[int, list[float]]]) -> None:
+    """Refuse per-declaration totals that do not add up to the broker's."""
     broker = np.zeros(6)
     gross = 0.0
     for rec in fem.nodes.masses:
@@ -583,7 +618,6 @@ def _mass_terms(g: Any, fem: Any) -> dict[DeclKey, tuple[int, list[float]]]:
             f"the mass declarations resolved one by one total {tuple(split)}, "
             f"but the broker's nodal masses total {tuple(broker.tolist())}: the "
             f"census cannot attribute the broker's masses to their declarations")
-    return out
 
 
 def _decoupled(g: Any, xyz_of: Mapping[int, tuple[float, ...]]) -> tuple[

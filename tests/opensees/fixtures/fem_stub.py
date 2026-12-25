@@ -215,6 +215,15 @@ class _NodesStub:
     def module_label(self) -> "ndarray | None":
         return self._module_label
 
+    def add_missing(self, node_id: int, *, at: int) -> None:
+        """Add ``node_id`` at node ``at``, unless the fixture holds it."""
+        if int(node_id) in self._id_to_idx:
+            return
+        xyz = self._coords[self._id_to_idx[int(at)]]
+        self._id_to_idx[int(node_id)] = len(self._ids)
+        self._ids = np.append(self._ids, np.int64(node_id))
+        self._coords = np.vstack([self._coords, xyz])
+
     def index(self, node_id: int) -> int:
         try:
             return self._id_to_idx[int(node_id)]
@@ -567,9 +576,13 @@ class FEMStub:
         """Install a list of element-side surface-coupling records.
 
         Records may mix :class:`InterpolationRecord` and
-        :class:`SurfaceCouplingRecord`.
+        :class:`SurfaceCouplingRecord`. A slave node the fixture does not
+        hold is added at the first master node: the bridge writes an
+        ``ASDEmbeddedNodeElement`` from the positions of its nodes.
         """
         self.elements.constraints = _ConstraintsStub(records)
+        for rec in self.elements.constraints.interpolations():
+            self.nodes.add_missing(rec.slave_node, at=rec.master_nodes[0])
 
     def set_partitions(
         self, partitions: list[tuple[int, list[int], list[int]]],

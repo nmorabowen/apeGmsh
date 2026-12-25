@@ -24,17 +24,19 @@ from __future__ import annotations
 import math
 import warnings
 from contextlib import contextmanager
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable, Sequence
 
 import gmsh
 
 if TYPE_CHECKING:
+    from apeGmsh._types import DimTag
     from apeGmsh._types import SessionProtocol as _SessionBase
     from apeGmsh.core._parts_registry import Instance
 
 
 from apeGmsh._logging import _HasLogging
 from apeGmsh.core._geometry_errors import WarnGeomCoincidentFace
+from apeGmsh.core._model_boolean import _boundary_closure
 from apeGmsh.core._section_placement import apply_placement
 from ._classify import (
     classify_end_faces,
@@ -81,6 +83,19 @@ class _PrefixedLabels:
         self._labels.add(dim, tags, name=f"{self._prefix}.{name}")
 
 
+def _faces_of(volumes: list[int]) -> list[int]:
+    """The faces of *volumes*."""
+    return _with_bounds([(3, t) for t in volumes])[2]
+
+
+def _with_bounds(shapes: "list[DimTag]") -> dict[int, list[int]]:
+    """``{dim: [tag, ...]}`` of *shapes* and of all that bounds them."""
+    entities: dict[int, list[int]] = {}
+    for d, t in sorted(_boundary_closure(shapes)):
+        entities.setdefault(d, []).append(t)
+    return entities
+
+
 class SectionsBuilder(_HasLogging):
     """Direct in-session section builder (``g.sections``)."""
 
@@ -89,9 +104,47 @@ class SectionsBuilder(_HasLogging):
     def __init__(self, parent: "_SessionBase") -> None:
         self._parent = parent
 
+    @contextmanager
+    def _others_kept(self):
+        """Keep the shapes that are in the model now.
+
+        ``slice()`` ends with a sweep of the whole model.  It deletes the
+        plates and lines that are not in ``_metadata`` and have no label or
+        group: the pieces of ``g.parts.fragment_all()``, raw gmsh shapes
+        (#3552).  In here they are in ``_metadata``.  They leave it after,
+        also a curve that has the number of a curve loop of the section.
+        """
+        meta = self._parent.model._metadata
+        gmsh.model.occ.synchronize()
+        others = [e for e in gmsh.model.getEntities() if e not in meta]
+        meta.update({e: {} for e in others})
+        try:
+            yield
+        finally:
+            for e in others:
+                meta.pop(e, None)
+
+    def _extrude_and_slice(
+        self,
+        profile: list[int],
+        length: float,
+        cuts: Sequence[tuple[str, float]],
+    ) -> list[int]:
+        """Extrude *profile* along +Z and cut it at the ``(axis, offset)``
+        planes, and nothing else.  Returns the volumes."""
+        geo = self._parent.model.geometry
+        # (dim, tag): a bare tag could be read as a volume of the model
+        out = self._parent.model.transforms.extrude(
+            [(2, t) for t in profile], 0, 0, length)
+        vols = [t for d, t in out if d == 3]
+        with silent_section_slices():
+            for axis, offset in cuts:
+                vols = geo.slice(vols, axis=axis, offset=offset, dim=3)
+        return sorted(vols)
+
     def _build_section(
         self,
-        build_fn,
+        build_fn: "Callable[[], list[DimTag]]",
         label: str,
         translate: tuple[float, float, float] = (0.0, 0.0, 0.0),
         rotate: tuple[float, ...] | None = None,
@@ -101,8 +154,12 @@ class SectionsBuilder(_HasLogging):
         align=None,
         length: float | None = None,
     ) -> "Instance":
-        """Shared helper: snapshot entities before/after the build
-        function, register the delta as an Instance, apply transforms.
+        """Shared helper: run the build function, place what it made and
+        register it as an Instance.
+
+        ``build_fn`` returns the shapes of the section: its volumes, or
+        the surfaces of a shell or a face.  The model can hold other
+        shapes, so nothing here or in ``build_fn`` reads the whole model.
         """
         # Phase 3B.2d / ADR 0038 — section-builder mutates gmsh state +
         # the parts registry, both forbidden in chain phase.
@@ -121,25 +178,13 @@ class SectionsBuilder(_HasLogging):
                 f"session. Use a different label."
             )
 
-        # Snapshot current entities
-        before: dict[int, set[int]] = {}
-        for d in range(4):
-            before[d] = {t for _, t in gmsh.model.getEntities(d)}
+        meta = self._parent.model._metadata
+        known = set(meta)
 
-        # Run the build function — it creates geometry + labels
-        # directly in the current session
-        build_fn()
-
-        # Compute the delta
-        after: dict[int, set[int]] = {}
-        for d in range(4):
-            after[d] = {t for _, t in gmsh.model.getEntities(d)}
-
-        entities: dict[int, list[int]] = {}
-        for d in range(4):
-            new_tags = sorted(after[d] - before[d])
-            if new_tags:
-                entities[d] = new_tags
+        # Creates geometry + labels directly in the current session
+        with self._others_kept():
+            shapes = build_fn()
+        entities = _with_bounds(shapes)
 
         # OCC operations (add_rectangle, extrude, fragment, …) create
         # BRep points with lc=0.  If MeshSizeFromPoints is on (default),
@@ -156,16 +201,13 @@ class SectionsBuilder(_HasLogging):
         # translate/rotate into one affine matrix and apply via a
         # single OCC call.  Each separate sync would renumber boundary
         # sub-topology and force its own snap/restore cycle — composing
-        # avoids that entirely.  ``affected`` is the build_fn's entity
-        # delta so PG handling stays scoped to this section in a
-        # shared session.
+        # avoids that entirely.  ``affected`` keeps the PG handling
+        # scoped to this section in a shared session.
         needs_placement = (
             anchor is not None or align is not None
             or translate != (0.0, 0.0, 0.0) or rotate is not None
         )
-        if entities and needs_placement:
-            top_dim = max(entities)
-            placement_dimtags = [(top_dim, t) for t in entities[top_dim]]
+        if needs_placement:
             affected: list[tuple[int, int]] = [
                 (int(d), int(t))
                 for d, tags in entities.items()
@@ -177,30 +219,32 @@ class SectionsBuilder(_HasLogging):
                 length=length,
                 user_translate=translate,
                 user_rotate=rotate,
-                dimtags=placement_dimtags,
+                dimtags=shapes,
                 affected=affected,
             )
+            # The move gave new tags to all that bounds the shapes.
+            entities = _with_bounds(shapes)
 
-        # Harvest labels created during the build
+        # What the build registered and is gone now (the points and curves
+        # that the move replaced, a curve loop) would stop ``generate()``.
+        live = set(gmsh.model.getEntities())
+        for dt in set(meta) - known - live:
+            del meta[dt]
+
+        # Labels of this section: by (dim, tag), because a volume of
+        # another part can have the tag of a face of this one.
         labels_comp = getattr(self._parent, 'labels', None)
         label_names: list[str] = []
         if labels_comp is not None:
-            for lbl_name in labels_comp.get_all():
-                # Only include labels that were just created (they
-                # reference tags in our delta)
-                try:
-                    lbl_tags = labels_comp.entities(lbl_name)
-                    all_new = set()
-                    for d_tags in entities.values():
-                        all_new.update(d_tags)
-                    if any(t in all_new for t in lbl_tags):
-                        label_names.append(lbl_name)
-                except Exception:
-                    pass
+            names = labels_comp._names_by_entity()
+            label_names = sorted({
+                name for d, tags in entities.items() for t in tags
+                for name in names.get((d, t), ())
+            })
 
         # Create umbrella label for the entire section instance
         # (mirrors _parts_registry._import_cad).
-        if labels_comp is not None and entities:
+        if labels_comp is not None:
             top_dim = max(entities)
             try:
                 labels_comp.add(top_dim, entities[top_dim], name=label)
@@ -298,58 +342,20 @@ class SectionsBuilder(_HasLogging):
         def _build():
             geo = self._parent.model.geometry
             boo = self._parent.model.boolean
-            tr  = self._parent.model.transforms
 
             total_h = 2 * tf + h
             outer  = geo.add_rectangle(x=-bf/2, y=-total_h/2, z=0, dx=bf, dy=total_h)
             void_l = geo.add_rectangle(x=-bf/2, y=-h/2, z=0, dx=bf/2-tw/2, dy=h)
             void_r = geo.add_rectangle(x=tw/2,  y=-h/2, z=0, dx=bf/2-tw/2, dy=h)
-            boo.cut(outer, [void_l, void_r], dim=2)
+            profile = boo.cut(
+                (2, outer), [(2, void_l), (2, void_r)], dim=2)
+            vols = self._extrude_and_slice(profile, length, (
+                ('x', -tw/2), ('x', tw/2), ('y', h/2), ('y', -h/2)))
 
-            surfs = gmsh.model.getEntities(2)
-            if surfs:
-                tr.extrude(surfs[0], 0, 0, length)
-
-            with silent_section_slices():
-                geo.slice(axis='x', offset=-tw/2)
-                geo.slice(axis='x', offset=tw/2)
-                geo.slice(axis='y', offset=h/2)
-                geo.slice(axis='y', offset=-h/2)
-
-            # Label volumes by structural role
-            labels = self._parent.labels
-            # Prefix labels with the instance label
-            top_tags, bot_tags, web_tags = [], [], []
-            for _, tag in gmsh.model.getEntities(3):
-                com = gmsh.model.occ.getCenterOfMass(3, tag)
-                if com[1] > h/2:
-                    top_tags.append(tag)
-                elif com[1] < -h/2:
-                    bot_tags.append(tag)
-                else:
-                    web_tags.append(tag)
-            if top_tags:
-                labels.add(3, top_tags, name=f"{label}.top_flange")
-            if bot_tags:
-                labels.add(3, bot_tags, name=f"{label}.bottom_flange")
-            if web_tags:
-                labels.add(3, web_tags, name=f"{label}.web")
-
-            # End faces
-            start_tags, end_tags = [], []
-            for _, tag in gmsh.model.getEntities(2):
-                try:
-                    com = gmsh.model.occ.getCenterOfMass(2, tag)
-                except Exception:
-                    continue
-                if abs(com[2]) < 1e-3:
-                    start_tags.append(tag)
-                elif abs(com[2] - length) < 1e-3:
-                    end_tags.append(tag)
-            if start_tags:
-                labels.add(2, start_tags, name=f"{label}.start_face")
-            if end_tags:
-                labels.add(2, end_tags, name=f"{label}.end_face")
+            lbl = _PrefixedLabels(self._parent.labels, label)
+            classify_w_volumes(h, tw, tf, bf, lbl, volumes=vols)
+            classify_end_faces(length, lbl, faces=_faces_of(vols))
+            return [(3, t) for t in vols]
 
         return self._build_section(
             _build, label, translate, rotate, lc=lc,
@@ -386,6 +392,8 @@ class SectionsBuilder(_HasLogging):
                 -b/2, -h/2, 0, b, h, length,
             )
             self._parent.labels.add(3, [tag], name=f"{label}.body")
+            return [(3, tag)]
+
         return self._build_section(
             _build, label, translate, rotate, lc=lc,
             anchor=anchor, align=align, length=length,
@@ -428,12 +436,11 @@ class SectionsBuilder(_HasLogging):
             geo = self._parent.model.geometry
             outer = geo.add_box(-b/2, -h/2, 0, b, h, length)
             inner = geo.add_box(-b/2 + t, -h/2 + t, 0, b - 2*t, h - 2*t, length)
-            self._parent.model.boolean.cut(outer, [inner])
+            vols = self._parent.model.boolean.cut((3, outer), [(3, inner)])
             lbl = _PrefixedLabels(self._parent.labels, label)
-            for _, tag in gmsh.model.getEntities(3):
-                lbl.add(3, [tag], name="body")
-                break
-            classify_end_faces(length, lbl)
+            lbl.add(3, vols, name="body")
+            classify_end_faces(length, lbl, faces=_faces_of(vols))
+            return [(3, t) for t in vols]
 
         return self._build_section(
             _build, label, translate, rotate, lc=lc,
@@ -471,7 +478,8 @@ class SectionsBuilder(_HasLogging):
             tag = self._parent.model.geometry.add_cylinder(0, 0, 0, 0, 0, length, r)
             lbl = _PrefixedLabels(self._parent.labels, label)
             lbl.add(3, [tag], name="body")
-            classify_end_faces(length, lbl)
+            classify_end_faces(length, lbl, faces=_faces_of([tag]))
+            return [(3, tag)]
 
         return self._build_section(
             _build, label, translate, rotate, lc=lc,
@@ -512,12 +520,11 @@ class SectionsBuilder(_HasLogging):
             geo = self._parent.model.geometry
             outer = geo.add_cylinder(0, 0, 0, 0, 0, length, r_outer)
             inner = geo.add_cylinder(0, 0, 0, 0, 0, length, r_outer - t)
-            self._parent.model.boolean.cut(outer, [inner])
+            vols = self._parent.model.boolean.cut((3, outer), [(3, inner)])
             lbl = _PrefixedLabels(self._parent.labels, label)
-            for _, tag in gmsh.model.getEntities(3):
-                lbl.add(3, [tag], name="body")
-                break
-            classify_end_faces(length, lbl)
+            lbl.add(3, vols, name="body")
+            classify_end_faces(length, lbl, faces=_faces_of(vols))
+            return [(3, t) for t in vols]
 
         return self._build_section(
             _build, label, translate, rotate, lc=lc,
@@ -560,23 +567,17 @@ class SectionsBuilder(_HasLogging):
         def _build():
             geo = self._parent.model.geometry
             boo = self._parent.model.boolean
-            tr  = self._parent.model.transforms
 
             h_leg = geo.add_rectangle(x=0, y=0, z=0, dx=b, dy=t)
             v_leg = geo.add_rectangle(x=0, y=0, z=0, dx=t, dy=h)
-            boo.fuse([h_leg], [v_leg], dim=2)
-
-            surfs = gmsh.model.getEntities(2)
-            if surfs:
-                tr.extrude(surfs[0], 0, 0, length)
-
-            with silent_section_slices():
-                geo.slice(axis='x', offset=t)
-                geo.slice(axis='y', offset=t)
+            profile = boo.fuse([(2, h_leg)], [(2, v_leg)], dim=2)
+            vols = self._extrude_and_slice(
+                profile, length, (('x', t), ('y', t)))
+            faces = _faces_of(vols)
 
             lbl = _PrefixedLabels(self._parent.labels, label)
             h_tags, v_tags = [], []
-            for _, tag in gmsh.model.getEntities(3):
+            for tag in vols:
                 com = gmsh.model.occ.getCenterOfMass(3, tag)
                 if com[1] < t:
                     h_tags.append(tag)
@@ -586,8 +587,9 @@ class SectionsBuilder(_HasLogging):
                 lbl.add(3, h_tags, name="horizontal_leg")
             if v_tags:
                 lbl.add(3, v_tags, name="vertical_leg")
-            classify_end_faces(length, lbl)
-            classify_angle_outer_faces(lbl)
+            classify_end_faces(length, lbl, faces=faces)
+            classify_angle_outer_faces(lbl, faces=faces)
+            return [(3, t) for t in vols]
 
         return self._build_section(
             _build, label, translate, rotate, lc=lc,
@@ -633,26 +635,20 @@ class SectionsBuilder(_HasLogging):
         def _build():
             geo = self._parent.model.geometry
             boo = self._parent.model.boolean
-            tr  = self._parent.model.transforms
 
             total_h = h + 2 * tf
             outer = geo.add_rectangle(x=0, y=-total_h/2, z=0, dx=bf, dy=total_h)
             void  = geo.add_rectangle(x=tw, y=-h/2, z=0, dx=bf - tw, dy=h)
-            boo.cut(outer, [void], dim=2)
-
-            surfs = gmsh.model.getEntities(2)
-            if surfs:
-                tr.extrude(surfs[0], 0, 0, length)
-
-            with silent_section_slices():
-                geo.slice(axis='x', offset=tw)
-                geo.slice(axis='y', offset=h/2)
-                geo.slice(axis='y', offset=-h/2)
+            profile = boo.cut((2, outer), [(2, void)], dim=2)
+            vols = self._extrude_and_slice(
+                profile, length, (('x', tw), ('y', h/2), ('y', -h/2)))
+            faces = _faces_of(vols)
 
             lbl = _PrefixedLabels(self._parent.labels, label)
-            classify_w_volumes(h, tw, tf, bf, lbl)
-            classify_end_faces(length, lbl)
-            classify_w_outer_faces(h, tf, lbl)
+            classify_w_volumes(h, tw, tf, bf, lbl, volumes=vols)
+            classify_end_faces(length, lbl, faces=faces)
+            classify_w_outer_faces(h, tf, lbl, faces=faces)
+            return [(3, t) for t in vols]
 
         return self._build_section(
             _build, label, translate, rotate, lc=lc,
@@ -698,24 +694,17 @@ class SectionsBuilder(_HasLogging):
         def _build():
             geo = self._parent.model.geometry
             boo = self._parent.model.boolean
-            tr  = self._parent.model.transforms
 
             flange = geo.add_rectangle(x=-bf/2, y=0, z=0, dx=bf, dy=tf)
             stem   = geo.add_rectangle(x=-tw/2, y=-h, z=0, dx=tw, dy=h)
-            boo.fuse([flange], [stem], dim=2)
-
-            surfs = gmsh.model.getEntities(2)
-            if surfs:
-                tr.extrude(surfs[0], 0, 0, length)
-
-            with silent_section_slices():
-                geo.slice(axis='x', offset=-tw/2)
-                geo.slice(axis='x', offset=tw/2)
-                geo.slice(axis='y', offset=0)
+            profile = boo.fuse([(2, flange)], [(2, stem)], dim=2)
+            vols = self._extrude_and_slice(
+                profile, length, (('x', -tw/2), ('x', tw/2), ('y', 0)))
+            faces = _faces_of(vols)
 
             lbl = _PrefixedLabels(self._parent.labels, label)
             flange_tags, stem_tags = [], []
-            for _, tag in gmsh.model.getEntities(3):
+            for tag in vols:
                 com = gmsh.model.occ.getCenterOfMass(3, tag)
                 if com[1] >= 0:
                     flange_tags.append(tag)
@@ -725,8 +714,9 @@ class SectionsBuilder(_HasLogging):
                 lbl.add(3, flange_tags, name="flange")
             if stem_tags:
                 lbl.add(3, stem_tags, name="stem")
-            classify_end_faces(length, lbl)
-            classify_tee_outer_faces(h, tf, lbl)
+            classify_end_faces(length, lbl, faces=faces)
+            classify_tee_outer_faces(h, tf, lbl, faces=faces)
+            return [(3, t) for t in vols]
 
         return self._build_section(
             _build, label, translate, rotate, lc=lc,
@@ -743,14 +733,14 @@ class SectionsBuilder(_HasLogging):
 
     def _build_face(
         self,
-        build_fn,
+        build_fn: Callable[[], list[int]],
         label: str,
         translate: tuple[float, float],
         rotate: float | None,
         lc: float,
     ) -> "Instance":
-        """Shared flat-face wrapper: run ``build_fn``, auto-PG the new
-        dim-2 entities by ``label``, then delegate placement (in-plane
+        """Shared flat-face wrapper: run ``build_fn``, which returns its
+        surfaces, auto-PG them by ``label``, then delegate placement (in-plane
         translate/rotate about the world origin) to
         :meth:`_build_section`."""
         try:
@@ -761,13 +751,10 @@ class SectionsBuilder(_HasLogging):
                 f"got {translate!r}."
             ) from exc
 
-        def _build() -> None:
-            before = {t for _, t in gmsh.model.getEntities(2)}
-            build_fn()
-            new = sorted(
-                {t for _, t in gmsh.model.getEntities(2)} - before
-            )
-            self._parent.physical.add(2, new, name=label)
+        def _build() -> "list[DimTag]":
+            faces = build_fn()
+            self._parent.physical.add(2, faces, name=label)
+            return [(2, t) for t in faces]
 
         user_rotate = (
             None if rotate is None
@@ -810,7 +797,8 @@ class SectionsBuilder(_HasLogging):
             void_r = geo.add_rectangle(
                 x=tw/2, y=-h/2, z=0, dx=bf/2 - tw/2, dy=h,
             )
-            boo.cut(outer, [void_l, void_r], dim=2)
+            return boo.cut(
+                (2, outer), [(2, void_l), (2, void_r)], dim=2)
 
         return self._build_face(_profile, label, translate, rotate, lc)
 
@@ -826,9 +814,9 @@ class SectionsBuilder(_HasLogging):
     ) -> "Instance":
         """Solid rectangular cross-section face (centred on the origin)."""
         def _profile():
-            self._parent.model.geometry.add_rectangle(
+            return [self._parent.model.geometry.add_rectangle(
                 x=-b/2, y=-h/2, z=0, dx=b, dy=h,
-            )
+            )]
 
         return self._build_face(_profile, label, translate, rotate, lc)
 
@@ -851,7 +839,8 @@ class SectionsBuilder(_HasLogging):
             inner = geo.add_rectangle(
                 x=-b/2 + t, y=-h/2 + t, z=0, dx=b - 2*t, dy=h - 2*t,
             )
-            self._parent.model.boolean.cut(outer, [inner], dim=2)
+            return self._parent.model.boolean.cut(
+                (2, outer), [(2, inner)], dim=2)
 
         return self._build_face(_profile, label, translate, rotate, lc)
 
@@ -870,7 +859,7 @@ class SectionsBuilder(_HasLogging):
             geo = self._parent.model.geometry
             c = geo.add_circle(0.0, 0.0, 0.0, r)
             loop = geo.add_curve_loop([c])
-            geo.add_plane_surface([loop])
+            return [geo.add_plane_surface([loop])]
 
         return self._build_face(_profile, label, translate, rotate, lc)
 
@@ -894,7 +883,7 @@ class SectionsBuilder(_HasLogging):
             inner = geo.add_curve_loop(
                 [geo.add_circle(0.0, 0.0, 0.0, r - t)]
             )
-            geo.add_plane_surface([outer, inner])
+            return [geo.add_plane_surface([outer, inner])]
 
         return self._build_face(_profile, label, translate, rotate, lc)
 
@@ -916,7 +905,8 @@ class SectionsBuilder(_HasLogging):
             geo = self._parent.model.geometry
             h_leg = geo.add_rectangle(x=0, y=0, z=0, dx=b, dy=t)
             v_leg = geo.add_rectangle(x=0, y=0, z=0, dx=t, dy=h)
-            self._parent.model.boolean.fuse([h_leg], [v_leg], dim=2)
+            return self._parent.model.boolean.fuse(
+                [(2, h_leg)], [(2, v_leg)], dim=2)
 
         return self._build_face(_profile, label, translate, rotate, lc)
 
@@ -943,7 +933,8 @@ class SectionsBuilder(_HasLogging):
             void = geo.add_rectangle(
                 x=tw, y=-h/2, z=0, dx=bf - tw, dy=h,
             )
-            self._parent.model.boolean.cut(outer, [void], dim=2)
+            return self._parent.model.boolean.cut(
+                (2, outer), [(2, void)], dim=2)
 
         return self._build_face(_profile, label, translate, rotate, lc)
 
@@ -966,7 +957,8 @@ class SectionsBuilder(_HasLogging):
             geo = self._parent.model.geometry
             flange = geo.add_rectangle(x=-bf/2, y=0, z=0, dx=bf, dy=tf)
             stem   = geo.add_rectangle(x=-tw/2, y=-h, z=0, dx=tw, dy=h)
-            self._parent.model.boolean.fuse([flange], [stem], dim=2)
+            return self._parent.model.boolean.fuse(
+                [(2, flange)], [(2, stem)], dim=2)
 
         return self._build_face(_profile, label, translate, rotate, lc)
 
@@ -1060,25 +1052,26 @@ class SectionsBuilder(_HasLogging):
             y_top = h/2 + tf/2
             y_bot = -(h/2 + tf/2)
 
-            _build_rect_surface(
+            top = _build_rect_surface(
                 geo,
                 -bf/2, y_top, 0,  bf/2, y_top, 0,
                 bf/2, y_top, length,  -bf/2, y_top, length,
                 label=f"{label}.top_flange",
             )
-            _build_rect_surface(
+            bottom = _build_rect_surface(
                 geo,
                 -bf/2, y_bot, 0,  bf/2, y_bot, 0,
                 bf/2, y_bot, length,  -bf/2, y_bot, length,
                 label=f"{label}.bottom_flange",
             )
-            _build_rect_surface(
+            web = _build_rect_surface(
                 geo,
                 0, -h/2, 0,  0, h/2, 0,
                 0, h/2, length,  0, -h/2, length,
                 label=f"{label}.web",
             )
             self._parent.model.sync()
+            return [(2, top), (2, bottom), (2, web)]
 
         return self._build_section(
             _build, label, translate, rotate, lc=lc,

@@ -2156,7 +2156,7 @@ into OpenSees-compatible load patterns.
 ```python
 # Stage 1 — declare against named targets
 g.loads.gravity("Concrete", g=(0, 0, -9.81), density=2400)
-g.loads.surface.pressure("RoofSlab", -3e3)
+g.loads.surface.pressure("RoofSlab", 3e3)
 
 # Stage 2 — at broker build, definitions become resolved records
 fem = g.mesh.queries.get_fem_data(dim=3)
@@ -2176,10 +2176,10 @@ wind, seismic, …). apeGmsh exposes this with a context manager:
 ```python
 with g.loads.case("Dead"):
     g.loads.gravity("Concrete", density=2400)
-    g.loads.line("Beams", magnitude=-2e3, direction=(0, 0, -1))
+    g.loads.line("Beams", magnitude=2e3, direction=(0, 0, -1))
 
 with g.loads.case("Live"):
-    g.loads.surface.pressure("Slabs", -3e3)
+    g.loads.surface.pressure("Slabs", 3e3)
 ```
 
 Every load declaration inside the `with` block is tagged with the
@@ -2215,10 +2215,11 @@ Concrete shapes:
 g.loads.point.force("TopAnchor", (0, 0, -50e3))
 
 # 2 kN/m downward on "Beams"
-g.loads.line("Beams", magnitude=-2e3, direction=(0, 0, -1))
+g.loads.line("Beams", magnitude=2e3, direction=(0, 0, -1))
 
-# 3 kN/m² normal-inward on "RoofSlab"
-g.loads.surface.pressure("RoofSlab", -3e3)
+# 3 kN/m² into the face of "RoofSlab": downwards on the top of a solid.
+# On a shell the sign follows the normal of its elements.
+g.loads.surface.pressure("RoofSlab", 3e3)
 
 # Self-weight of a concrete volume
 g.loads.gravity("Concrete", g=(0, 0, -9.81), density=2400)
@@ -2340,7 +2341,7 @@ with apeGmsh(model_name="building") as g:
         g.loads.gravity("Steel",    g=(0, 0, -9.81), density=7850)
 
     with g.loads.case("Live"):
-        g.loads.surface.pressure("FloorSlabs", -2.4e3)
+        g.loads.surface.pressure("FloorSlabs", 2.4e3)
 
     with g.loads.case("Wind"):
         g.loads.surface.pressure("Facade", 1.5e3)
@@ -2373,15 +2374,15 @@ was never declared on `g.loads`.
 
 ### 13.8  Pitfalls
 
-- **`surface` with `normal=True` vs `direction=`.** If
-  `normal=True` (default), `magnitude` is a scalar pressure
-  applied in the outward-normal direction. If `normal=False`,
-  pass `direction=(dx, dy, dz)` for the traction axis. Don't mix
-  — pick one.
+- **`surface.pressure` vs `surface.traction`.** `pressure` takes a
+  scalar `magnitude` that follows each face normal. `traction` takes
+  a global `vector=(tx, ty, tz)` per unit area, whatever the face
+  orientation.
 - **Sign convention.** apeGmsh doesn't flip signs for you.
-  Gravity with `g=(0, 0, -9.81)` is downward; a negative
-  `magnitude` on `surface` is inward (opposite the outward
-  normal). Write it as you'd expect to see it in equilibrium.
+  Gravity with `g=(0, 0, -9.81)` is downward. A positive
+  `magnitude` on `surface.pressure` pushes into the face (into the
+  solid behind it), so a snow load on the top of a solid roof is
+  positive. On a shell the sign follows the normal of its elements.
 - **Loads declared outside a `pattern` go to the default
   pattern.** Fine for quick tests, surprising in a multi-case
   analysis. When in doubt, always open a
@@ -2461,9 +2462,11 @@ g.masses.volume("Concrete", density=2400)
 
 ### 14.3  The rotational-inertia argument
 
-Only `point()` accepts rotational inertia. The other three derive
-rotational moments from the translational integration and the
-geometry's shape functions — you don't set them explicitly.
+Give rotational inertia on a `point()` mass. The other three do not
+derive a rotary inertia from the density: unless you pass
+`rotational=`, `Ixx=Iyy=Izz=0` at their nodes. The nodal masses at
+their positions already give a meshed body its rotary inertia, and
+the error falls as the mesh is refined.
 
 ```python
 # 6-DOF mass: mx=my=mz=1500, Ixx=50, Iyy=50, Izz=100
@@ -2474,8 +2477,8 @@ g.masses.point("Lumped", mass=1500)
 ```
 
 If `rotational=` is omitted, the broker's `MassRecord` has
-`Ixx=Iyy=Izz=0`. OpenSees ignores the rotational components if
-your model's `ndf` doesn't include rotations.
+`Ixx=Iyy=Izz=0`. A nonzero rotational component needs a node with
+that rotational DOF; see §14.4.
 
 ### 14.4  Where masses land on the broker
 
@@ -2490,7 +2493,9 @@ for m in fem.nodes.masses:
 
 The 6-tuple is always present even for models where some
 components are zero (3D solids typically have `Ixx=Iyy=Izz=0`).
-The solver side slices to match `ndf`.
+The solver side must match the node's `ndf`: raw openseespy drops
+the rotational mass on a node without rotations, and the typed
+bridge (`ops.mass_from_model()`) refuses it.
 
 There is no `fem.elements.masses`. Element-level mass isn't a
 first-class record type because every solver ultimately needs
@@ -2543,21 +2548,30 @@ probably picked the wrong density units (kg/m³ vs t/m³).
 
 ### 14.7  Emission template for OpenSees
 
-```python
-for m in fem.nodes.masses:
-    # 6-DOF — pass the full tuple, OpenSees slices as needed
-    ops.mass(m.node_id, *m.mass)
-```
-
-That's it. No pattern grouping, no ordering concerns, no
-reduction choice. The broker has done the accumulation. The
-`apeSees` bridge does **not** ingest `fem.nodes.masses`, so to
-put mass in the runnable deck you re-declare it explicitly per
-physical group:
+On the typed bridge, ask for the broker's masses with one call.
+Masses are **opt-in**, like loads:
 
 ```python
-ops.mass(pg="Concrete", values=(m, m, m))   # ndf-length tuple
+ops = apeSees(fem)
+ops.model(ndm=3, ndf=3)
+ops.mass_from_model()    # every fem.nodes.masses record, at emit
 ```
+
+By hand, against a raw openseespy domain that already holds the
+nodes (here `ndf=3`):
+
+```python
+import openseespy.opensees as ops
+
+for rec in fem.nodes.masses:
+    ops.mass(rec.node_id, *rec.mass[:3])   # first ndf components
+```
+
+No pattern grouping, no ordering concerns, no reduction choice.
+The broker has done the accumulation. To put a mass in the deck
+that the session did not declare, use
+`ops.mass(pg=..., values=(mx, my, mz))`: an `ndf`-length tuple,
+applied to **each** node of the group.
 
 ### 14.8  The typical full declaration
 
@@ -2572,20 +2586,18 @@ with apeGmsh(model_name="tower") as g:
     # Non-structural — finishes, partitions, mechanical loads
     g.masses.surface("FloorSlabs", areal_density=120)
 
-    # Lumped equipment at specific anchors
-    g.masses.point("MechanicalFloorMass",
-                   mass=50_000,
-                   rotational=(2e6, 2e6, 4e6))
+    # Lumped equipment at specific anchors. rotational=(Ixx, Iyy, Izz)
+    # needs a node with rotational DOFs; the solid nodes here have none.
+    g.masses.point("MechanicalFloorMass", mass=50_000)
 
     # ... mesh + renumber + fem = get_fem_data ...
 
     print(f"Total mass: {fem.nodes.masses.total_mass():,.0f} kg")
 
-# Solver side — re-declare the mass explicitly on apeSees(fem):
+# Solver side — masses are opt-in on apeSees(fem):
 ops = apeSees(fem)
 ops.model(ndm=3, ndf=3)
-ops.mass(pg="Concrete", values=(m, m, m))
-ops.mass(pg="Steel",    values=(m, m, m))
+ops.mass_from_model()   # the records resolved above
 ```
 
 ### 14.9  Pitfalls
@@ -2595,11 +2607,12 @@ ops.mass(pg="Steel",    values=(m, m, m))
   If you built geometry in millimetres, your density needs to be
   kg/mm³ (density × 1e-9) or your `total_mass()` comes out wrong
   by a factor of 10⁹. apeGmsh does not convert for you.
-- **`rotational=` is only accepted by `point()`.** The other
-  three factories compute rotational moments from the mass
-  distribution implicitly. For a specific rotational inertia on
-  a distributed mass, convert to an equivalent point mass at the
-  centroid.
+- **Line, surface and volume masses derive no nodal rotary
+  inertia.** The density gives translational mass only. For a rigid part
+  whose nodes have six DOFs, use one point mass with `rotational=`
+  at the centre of mass instead of the distributed mass, and tie the
+  part to that node (the docstring of `g.masses.point` has the
+  recipe).
 - **Accumulation is not idempotent.** Declaring
   `g.masses.volume("Concrete", density=2400)` twice gives you
   double mass. Review `summary()` or `total_mass()` to catch

@@ -37,7 +37,7 @@ beside a fork build that name is a second module with its own, empty domain. Run
 Bézier, …) on a stock build fails loud at the live boundary; deck emission
 (`.tcl`/`.py`) needs no fork installed. A deck with a type stock accepts and
 gets wrong (`TenNodeTetrahedron`, any fork-only integrator) checks for the fork
-at its start and stops on stock (exit code 1 for the py deck, but 0 for the Tcl
+at its start (a streamed deck checks an integrator just before its line) and stops on stock (exit code 1 for the py deck, but 0 for the Tcl
 one: `OpenSees.exe` returns 0 after any Tcl error, so read the log); under
 `OpenSeesTarget(mode="stock")` `ops.tcl` / `ops.py` raise `BridgeError` for it
 and write nothing.

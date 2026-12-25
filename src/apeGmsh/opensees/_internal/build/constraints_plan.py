@@ -441,6 +441,10 @@ class MPElementPlan:
         default_factory=dict)
     rank_plans: "Mapping[int, _RankConstraintPlan]" = field(
         default_factory=dict)
+    #: Holds the :class:`~.embedded_host.EmbeddedHosts` of this plan once
+    #: a writer has asked for it (:func:`~.embedded_host.embedded_hosts`).
+    hosts_memo: "list[Any]" = field(
+        default_factory=list, init=False, compare=False, repr=False)
     _index: "dict[tuple[str, Hashable], int]" = field(
         init=False, compare=False, repr=False)
 

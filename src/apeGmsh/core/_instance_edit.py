@@ -16,6 +16,7 @@ Differences from ``Part.edit``:
 """
 from __future__ import annotations
 
+from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING
 
 import gmsh
@@ -52,10 +53,18 @@ class InstanceEdit:
         boundary entities follow their parents under OCC transforms,
         so we don't need to enumerate them.
         """
+        self._registry._refuse_emptied(self._inst)
         if not self._inst.entities:
             return []
         top_dim = max(self._inst.entities)
         return [(top_dim, t) for t in self._inst.entities[top_dim]]
+
+    def _told(self, dimtags: list[tuple[int, int]], verb: str,
+              op: str) -> AbstractContextManager[object]:
+        """Tell the parts: this one, and those that share a shape with it."""
+        from ._parts_fragmentation import parts_told
+        return parts_told(self._registry._parent, dimtags,
+                          f"edit.{verb}() of part {self._inst.label!r}", op)
 
     def _refresh_bbox(self) -> None:
         """Recompute the cached bounding box after a transform."""
@@ -78,8 +87,9 @@ class InstanceEdit:
             return self
         dimtags = self._top_dimtags()
         if dimtags:
-            gmsh.model.occ.translate(dimtags, float(dx), float(dy), float(dz))
-            gmsh.model.occ.synchronize()
+            with self._told(dimtags, "translate", "move"):
+                gmsh.model.occ.translate(dimtags, float(dx), float(dy), float(dz))
+                gmsh.model.occ.synchronize()
             self._refresh_bbox()
         return self
 
@@ -102,13 +112,14 @@ class InstanceEdit:
         dimtags = self._top_dimtags()
         if dimtags:
             cx, cy, cz = center
-            gmsh.model.occ.rotate(
-                dimtags,
-                float(cx), float(cy), float(cz),
-                float(ax), float(ay), float(az),
-                float(angle),
-            )
-            gmsh.model.occ.synchronize()
+            with self._told(dimtags, "rotate", "move"):
+                gmsh.model.occ.rotate(
+                    dimtags,
+                    float(cx), float(cy), float(cz),
+                    float(ax), float(ay), float(az),
+                    float(angle),
+                )
+                gmsh.model.occ.synchronize()
             self._refresh_bbox()
         return self
 
@@ -149,8 +160,9 @@ class InstanceEdit:
         d = -(nx * px + ny * py + nz * pz)
         dimtags = self._top_dimtags()
         if dimtags:
-            gmsh.model.occ.mirror(dimtags, nx, ny, nz, d)
-            gmsh.model.occ.synchronize()
+            with self._told(dimtags, "mirror", "move"):
+                gmsh.model.occ.mirror(dimtags, nx, ny, nz, d)
+                gmsh.model.occ.synchronize()
             self._refresh_bbox()
         return self
 
@@ -181,12 +193,13 @@ class InstanceEdit:
         dimtags = self._top_dimtags()
         if dimtags:
             cx, cy, cz = center
-            gmsh.model.occ.dilate(
-                dimtags,
-                float(cx), float(cy), float(cz),
-                float(sx), float(sy), float(sz),
-            )
-            gmsh.model.occ.synchronize()
+            with self._told(dimtags, "dilate", "move"):
+                gmsh.model.occ.dilate(
+                    dimtags,
+                    float(cx), float(cy), float(cz),
+                    float(sx), float(sy), float(sz),
+                )
+                gmsh.model.occ.synchronize()
             self._refresh_bbox()
         return self
 
@@ -205,8 +218,9 @@ class InstanceEdit:
             )
         dimtags = self._top_dimtags()
         if dimtags:
-            gmsh.model.occ.affineTransform(dimtags, flat)
-            gmsh.model.occ.synchronize()
+            with self._told(dimtags, "affine", "move"):
+                gmsh.model.occ.affineTransform(dimtags, flat)
+                gmsh.model.occ.synchronize()
             self._refresh_bbox()
         return self
 
@@ -225,10 +239,11 @@ class InstanceEdit:
         self._require_alive("delete")
         all_dimtags = [
             (d, t) for d, ts in self._inst.entities.items() for t in ts
-        ]
+        ] if self._inst._shapes else []
         if all_dimtags:
-            gmsh.model.occ.remove(all_dimtags, recursive=True)
-            gmsh.model.occ.synchronize()
+            with self._told(all_dimtags, "delete", "remove"):
+                gmsh.model.occ.remove(all_dimtags, recursive=True)
+                gmsh.model.occ.synchronize()
         # Unregister from the parent registry so the label is free again
         self._registry._instances.pop(self._inst.label, None)
         # Wipe the entity map so any lingering references see an empty inst
@@ -270,6 +285,7 @@ class InstanceEdit:
             If ``label`` is empty.
         """
         self._require_alive("copy")
+        self._registry._refuse_emptied(self._inst)
         if not isinstance(label, str) or not label:
             raise ValueError("copy() requires a non-empty `label=` argument.")
 

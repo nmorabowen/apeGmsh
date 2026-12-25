@@ -99,10 +99,31 @@ tie never silently resolves to nothing.
 
 - **Target names, never raw tags.** Both factories take part / PG labels
   so the constraint survives a remesh — don't pass node or entity tags.
-- **`tie` vs `equal_dof`.** If the meshes share nodes, `equal_dof` is
-  cheaper and exact. If they don't, `equal_dof` finds no pairs — use
+- **A part as slave gives the nodes of its surface.** The nodes inside its
+  solids are not tied. A small `tolerance` keeps out those of its other faces;
+  a physical group of the joint face says it without a tolerance.
+- **Sides that share nodes.** After `fragment_all()` or
+  `remove_duplicate_nodes()` the mesh joins the two sides itself. Nodes that
+  both sides use are left out with a warning, and the constraint raises if no
+  others are left. Remove it then.
+- **`tie` vs `equal_dof`.** If the nodes of the two meshes coincide, `equal_dof`
+  is cheaper and exact. If they don't, `equal_dof` finds no pairs — use
   `tie`. For large or doubly non-matching interfaces, escalate to
   `g.constraints.tied_contact` (bidirectional projection).
+- **A tie onto a shell that is not horizontal.** The default penalty element
+  takes a fourth node from the solid behind the master face, and a shell has
+  none, so the build stops and names the tie
+  ([why](../concepts/constraints.md)). What to set depends on the slave:
+    - *A shell or a beam (6 DOFs):* `rotational=True`. The element is right
+      without a solid there, and it ties the rotations too, so the joint
+      carries moment. Give `stiffness=` a number: `"auto"` finds no elastic
+      modulus in an elastic shell section. Between shells, keep the master
+      elements no smaller than the shell thickness: below that the joint gets
+      softer at each refinement ([measured](../concepts/constraints.md)).
+    - *A solid (3 DOFs):* `enforce="equation"`. It ties translations only. On
+      the edge of a shell slab that makes a hinge, and a slab held by nothing
+      else turns freely: the run can still report success, with displacements
+      that mean nothing.
 - **DOFs are 1-based** (`1=ux, 2=uy, 3=uz, 4=rx, 5=ry, 6=rz`). On a
   3-DOF solid model only `1–3` exist; omit `dofs` to tie all available.
 - **Don't re-emit it.** The bridge auto-emits MP constraints from the
@@ -110,7 +131,9 @@ tie never silently resolves to nothing.
   `ops.rigidLink` on top double-constrains the interface.
 - **Tune `tolerance`.** Too tight and no pairs/projections are found;
   too loose and you couple nodes that shouldn't be. `equal_dof` defaults
-  to `1e-6` (geometric match); `tie` defaults to `1.0` (projection gap).
+  to `1e-6` (geometric match); `tie` and `tied_contact` default to `1.0`
+  (projection gap). In a model in metres that reaches through a part 1 m thick:
+  its far face is tied as well.
 
 ## See also
 

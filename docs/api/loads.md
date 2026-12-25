@@ -38,10 +38,11 @@ context manager (geometry-side **case** vs bridge-side OpenSees
 ```python
 with g.loads.case("Dead"):
     g.loads.gravity("Slab", density=2400)
-    g.loads.line("BeamEdge", magnitude=-15e3)
+    g.loads.line("BeamEdge", magnitude=15e3)    # default direction is -z
 
 with g.loads.case("Live"):
-    g.loads.surface.pressure("Slab", -2.5e3)
+    g.loads.surface.pressure("Slab", 2.5e3)     # into the face; on a shell
+                                                # the sign follows its normals
 ```
 
 Defs declared outside any `case` block belong to the implicit
@@ -78,6 +79,87 @@ sets) and raise a `ValueError` on one. See the
 [`LoadsComposite`][apeGmsh.core.LoadsComposite.LoadsComposite]
 class docstring for the full disambiguation rules.
 
+A load takes the nodes and elements that belong to its target, and the same
+ones after `g.mesh.partitioning.partition()`. The nodes include all those of
+the target's own elements, so lines and points embedded in it count too. This
+holds for `g.displacements` and for `fem.nodes.select` and
+`fem.elements.select` as well. A part given by its name is different for the
+verbs that need only nodes: they take all mesh nodes in the part's bounding
+box.
+
+The **direction** of a normal load can still change after `partition()`, in two
+cases:
+
+- **A face with a solid on both sides**, such as a surface embedded in a solid
+  or the joint between two. The direction comes from the first solid that is
+  found, and that can be another one after `partition()`.
+- **A curved face whose mean normal is close to zero**, such as a whole sphere
+  or the whole wall of a cylinder.
+  `g.loads.surface.force_resultant_center_mass(normal=True)` and
+  `g.displacements.surface(normal=True)` use one mean direction for the
+  target, and there it is only rounding and mesh noise.
+
+Those two verbs then turn **without a warning**. Give them the vector
+(`force=`, `disp_xyz=`) in place of `normal=True`.
+`g.loads.surface.pressure` acts on each element and has no mean direction, so
+only the first case applies to it. It gives a `PressureDirectionWarning` when it
+finds one.
+
+A target with no mesh nodes or elements to take the load raises a
+`ValueError` in `get_fem_data`: a volume when only the 2-D mesh was generated,
+for example, or a line load on a surface tag.
+
+A boolean can replace the curves and faces of a part, for example
+`g.parts.fragment_all(dim=3)`, or `fragment_all(dim=2)` in a plane model. If the
+part then names one that is no longer in the model, a line or surface load on it
+raises a `ValueError`, also if the part is a face or a curve itself. Name the
+curves or faces with a physical group or a label **made after the boolean**, for
+example from the boundary of the part's volumes. One made before the boolean can
+be wrong in the same way as the part, sometimes without a warning. Gravity and
+volume loads need only the volumes, which the part keeps.
+
+Four known loads on a part can be wrong **without a message**. For the first
+three, use a physical group or a label made after the boolean, as above:
+
+- `g.parts.fragment_all()` and the other booleans can leave a part of touching
+  solids or surfaces with the wrong faces or curves. **It can lack outer ones
+  that no other part shares**, such as the base or the sides of a slab under a
+  smaller block, and it can hold one of another part. A line or surface load on
+  the part is then much too small, or acts partly on the other part, even if its
+  total is right. After the default `fragment_all()` there is no error. With
+  `dim=` or another boolean, the load raises only if the part names an entity
+  that is no longer in the model.
+- On a partitioned mesh, a lost face can lie inside the bounding box of the
+  faces that the part still has. An example is a part of the wall and an end
+  face of a cylinder, when another cylinder replaced that end face. The load
+  can then act on the wall only.
+- A part can be registered from partition entities, and the model partitioned
+  again. Its tags can then be those of other pieces. A part registered from a
+  physical group on a partitioned mesh raises if its tags no longer fit.
+- A part of solids that overlap holds the volume they share twice after
+  `g.parts.fragment_all()`, so a gravity or volume load counts it twice. Use a
+  physical group that names each volume once.
+
+A load on a part that holds partition entities, such as one registered from a
+physical group on a partitioned mesh, also raises after
+`g.mesh.partitioning.unpartition()`, or if the mesh is moved, for example with
+`g.mesh.editing.affine_transform`. Other changes of the mesh can do the same.
+Delete the part and register it again, or give the load the group.
+
+An entity of the target may have no elements, although the mesh has its
+dimension: it was never meshed, or it was read from a `.msh` file that does not
+have them. If the model has physical groups, Gmsh writes only their elements,
+unless `Mesh.SaveAll` is set. Then:
+
+- Line, surface and body loads, and any normal magnitude, raise a `ValueError`
+  that names the entity, because its share of the load would be lost.
+- Point loads, face resultants and prescribed displacements take the nodes that
+  Gmsh gives and warn (`TargetWithoutElementsWarning`) that nodes may be
+  missing. On a partitioned mesh they raise instead.
+
+[Masses](masses.md#target-identification) follow the same rule, and that page
+has the details for points and for the poles of a sphere.
+
 ## Worked example
 
 ```python
@@ -88,7 +170,7 @@ with apeGmsh(model_name="frame") as g:
 
     with g.loads.case("Dead"):
         g.loads.gravity("Slab", density=2400)            # body load
-        g.loads.line("BeamEdge", magnitude=-15e3,        # distributed
+        g.loads.line("BeamEdge", magnitude=15e3,         # distributed
                      direction=(0, 0, -1),               # line load
                      reduction="tributary")
 

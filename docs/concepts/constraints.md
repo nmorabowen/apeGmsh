@@ -51,6 +51,48 @@ the projections, computes the interpolation weights, and lands concrete records
 on the snapshot — node-level constraints on `fem.nodes.constraints`,
 surface-coupling records on `fem.elements.constraints`.
 
+A target gives **the nodes of its own elements**, with or without partitions.
+That includes the nodes of a line, wall or point embedded in it: a support on a
+slab face also holds the foot of a wall embedded in that face. If an entity of
+the target has no elements, because it was never meshed or its `.msh` file does
+not have them, nodes may be missing. A verb that needs nodes then warns with
+`TargetWithoutElementsWarning`, and raises on a partitioned mesh. A verb that
+needs faces or segments, such as `tie` for its master, always raises.
+
+The rule also holds for a mesh that you edited. After
+`g.mesh.editing.remove_duplicate_nodes()` two entities that touch both give the
+nodes they share. After `g.mesh.editing.crack()` a target beside the crack gives
+the nodes of its own side only.
+
+A part gives the nodes of its own points, curves, surfaces and solids, the same
+as a physical group of them. Other nodes that lie in its bounding box are not
+its own. After `fragment_all()` two parts that touch share the nodes of the
+joint, and both give them.
+
+A node is never tied to itself, nor to a face that uses it. If the two sides of
+a constraint share nodes, those are left out with a warning. If nothing is left
+to tie, the constraint raises: the mesh has joined the two sides already. In
+`rigid_link`, `kinematic_coupling`, `rigid_body` and `node_to_surface` the master
+node may be on the slave face, and is left out without a warning. `embedded`
+leaves out the nodes of its host, and warns only if no others are left.
+
+There is one exception: a **curve on the slave side** of `contact`,
+`contact_plane` or `interface`. It leaves out a node that its elements use but
+that Gmsh puts on another entity. With a curve built by hand you can so keep a
+node out of the contact. Gmsh shows some other curves the same way, and as a
+slave they miss a node that belongs to them. A warning names the node and the
+curve:
+
+- after `remove_duplicate_nodes()`, a corner that was merged into the other
+  part;
+- after `crack()`, the tip of the crack for a lip, and for an edge that starts
+  at the mouth, its end there;
+- in a mesh that does not record the ends of its curves (a `.msh` file of
+  version 2.2, the STKO import), an end.
+
+`partition()` can move such a node onto the curve, and then it comes back
+without a warning.
+
 Then the third stage happens without you: the typed `apeSees(fem)` bridge reads
 those records and **emits the solver commands automatically** — `equalDOF`,
 `rigidLink`, `rigidDiaphragm`, the `ASDEmbeddedNodeElement` penalty elements,
@@ -192,6 +234,51 @@ with the default; switch to `"equation"` when you need the interface exact.
 It runs in-process on openseespy ≥ 3.8.0 or the fork. On stock, that means
 one tied model per process, because stock `wipe()` keeps the rows
 ([Backend capabilities](backend-capabilities.md)).
+
+A penalty tie on a face that is not horizontal needs a solid behind that
+face, unless it sets `rotational=True` and its slave nodes have 6 DOFs. On such
+a face `ASDEmbeddedNodeElement` uses wrong weights when it holds three face
+nodes, in OpenSees 3.8.0 and in older fork builds
+([Backend capabilities](backend-capabilities.md#stock-engine-defects)), so the
+bridge gives it a fourth: another corner of the solid. The fourth node is one
+your mesh already has, and
+nothing in the model is added or renumbered. A tie onto a shell or a membrane has no such corner; unless the face is
+horizontal the build stops and names the tie. The same holds for `tied_contact`
+and for `embedded` in a surface.
+
+`rotational=True` on a slave with 6 DOFs is right without a solid, on any
+plane: the element then works in the axes of the triangle, and the line keeps
+its three nodes. It is the tie to use between two shells, because it ties the
+rotations too. `enforce="equation"` ties translations only. That is all a solid
+slave has, but the edge of a slab tied that way is a hinge. Between shells,
+`rotational=True` has a limit: with master elements smaller than the shell
+thickness the joint gets softer at each refinement (a slab tied to a wall,
+both 0.1 thick, deflected about 7 % more than in one mesh with elements of
+0.0625, 20 to 23 % with about 0.03 and 43 to 46 % with about 0.016).
+
+The fourth node also decides what a small gap between the two faces does.
+`"equation"` ties the slave to the foot of its projection. With four nodes the
+penalty tie follows the solid's linear field out to where the slave really is,
+so a rigid motion of the solid passes exactly at any gap. A projection passes
+the translation but misses the rotation times the gap. On a horizontal joint
+the default tie projects too, and the two agree. So does `rotational=True` on a
+slave with 6 DOFs, on any plane: its displacement is the one of its foot on the
+face.
+
+With four nodes the two part in proportion to the gap, and by how much
+depends on the mesh and the load. As an example, the tip of two unit blocks,
+tied across a vertical or an inclined joint and meshed with tetrahedra, moved
+this much more with the penalty tie than with the equation:
+
+| Gap, over the size of a master element face | Difference |
+| --- | --- |
+| 0.1 % | 0.03 to 0.2 % |
+| 1 % | 0.3 to 2 % |
+| 10 % | 3 to 21 % |
+
+The low end is a master face with four elements a side and the high end one
+with a single element. These are measured examples, not a limit. If the
+difference matters in your model, close the gap or refine the master mesh.
 
 How the tie's *weights* are computed is a third, orthogonal choice —
 `method=`. The default `"collocation"` is the projection described above:

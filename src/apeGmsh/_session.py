@@ -387,6 +387,7 @@ class _SessionBase:
         )
 
         target: "Path | None" = None
+        written = False
         explicit = self._save_to is not None
         scripts: frozenset[str] = frozenset()
         try:
@@ -449,6 +450,7 @@ class _SessionBase:
                 try:
                     self._do_save(tmp, fem=fem)
                     replace_with_retry(tmp, target)
+                    written = True
                 finally:
                     tmp.unlink(missing_ok=True)
         except ArtifactTargetUnavailable as exc:
@@ -490,6 +492,11 @@ class _SessionBase:
                 GeometryArtifactWarning,
                 stacklevel=3,
             )
+        finally:
+            # Last, and outside the handlers above: under ``-W error`` it
+            # must neither lose the sibling nor read as a failed write.
+            if written:
+                self.loads._warn_saved_directions(target, stacklevel=3)
 
     def _resolve_save_target(self, path: "str | Path | None") -> "Path":
         """The ``model.h5`` path; defined by the artifact-writing subclass."""

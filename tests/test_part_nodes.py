@@ -1,0 +1,796 @@
+"""A part gives the nodes of its own entities (#3540).
+
+``build_node_map`` gave every node in the bounding box of the part: nodes of
+other parts on a joint, in the corner of an L, around a post.  A verb on the
+part then held, loaded or tied them, and ``tie`` tied nodes to themselves.  The
+oracle is the connectivity of the elements inside the shape as it was drawn,
+or the same verb on a physical group.
+"""
+from __future__ import annotations
+
+import warnings
+
+import gmsh
+import numpy as np
+import pytest
+
+from apeGmsh import apeGmsh
+from apeGmsh.assembly import Assembly
+from apeGmsh.core._target_mesh import TargetWithoutElementsWarning
+from apeGmsh.mesh.FEMData import FEMData
+from apeGmsh.opensees import apeSees
+from tests.test_target_nodes_constraints import (
+    _bound, _cracked_plate, _cracked_solid, _flat, _hexahedra, _merged_plates,
+    _merged_solids, _metis, _own_nodes, _scattered, _slaves_and_warnings)
+
+PARTITIONS = pytest.mark.parametrize(
+    "partition", (None, _metis(1), _metis(2), _metis(6), _scattered(3)),
+    ids=("plain", "1", "2", "6", "scattered"))
+pytestmark = pytest.mark.filterwarnings(
+    "error::apeGmsh.core._target_mesh.TargetWithoutElementsWarning")
+
+
+def _maps(g):
+    tags, xyz, _ = gmsh.model.mesh.getNodes()
+    nodes = g.parts.build_node_map(tags, xyz.reshape(-1, 3))
+    return nodes, g.parts.build_face_map(nodes)
+
+
+def _inside(*shapes):
+    """The nodes of the elements that lie in one of *shapes*, ``(dim, box)``,
+    read from the elements of the model."""
+    tags, xyz, _ = gmsh.model.mesh.getNodes()
+    at = dict(zip(tags.tolist(), xyz.reshape(-1, 3)))
+    out = set()
+    for dim, box in shapes:
+        for e in gmsh.model.getEntities(dim):
+            for ty, conn in zip(*gmsh.model.mesh.getElements(*e)[::2]):
+                npe = gmsh.model.mesh.getElementProperties(ty)[3]
+                for row in conn.reshape(-1, npe).tolist():
+                    p = np.array([at[n] for n in row])
+                    if ((p >= np.array(box[:3]) - 1e-6).all()
+                            and (p <= np.array(box[3:]) + 1e-6).all()):
+                        out |= set(row)
+    return out
+
+
+def _mesh(g, size=.35, dim=3):
+    g.mesh.sizing.set_global_size(size)
+    g.mesh.generation.generate(dim=dim)
+
+
+# ---------------------------------------------------------------------
+# The nodes of a part
+# ---------------------------------------------------------------------
+
+def _stack(g):
+    with g.parts.part("lo"):
+        g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
+    with g.parts.part("up"):
+        g.model.geometry.add_box(0, 0, 1, 1, 1, 1)
+    return {"lo": [(3, (0, 0, 0, 1, 1, 1))], "up": [(3, (0, 0, 1, 1, 1, 2))]}
+
+
+def _ell(g):
+    """An L-shaped part with a post in its corner."""
+    add = g.model.geometry
+    with g.parts.part("L"):
+        g.model.boolean.fuse(add.add_box(0, 0, 0, 2, 1, .5),
+                             add.add_box(0, 0, .5, .5, 1, 1.5))
+    with g.parts.part("post"):
+        add.add_box(1, .25, .5, .5, .5, 1)
+    return {"L": [(3, (0, 0, 0, 2, 1, .5)), (3, (0, 0, 0, .5, 1, 2))],
+            "post": [(3, (1, .25, .5, 1.5, .75, 1.5))]}
+
+
+def _nested(g):
+    """A frame, a shell, a point and a block, in or at one solid."""
+    add = g.model.geometry
+    with g.parts.part("solid"):
+        add.add_box(0, 0, 0, 1, 1, 1)
+    with g.parts.part("block"):
+        add.add_box(.3, .3, .3, .3, .3, .3)
+    with g.parts.part("frame"):
+        a, b, c = (add.add_point(*p) for p in (
+            (.1, .1, .1), (.1, .1, .9), (.9, .1, .9)))
+        add.add_line(a, b), add.add_line(b, c)
+    with g.parts.part("shell"):
+        add.add_rectangle(-.5, 0, 1, 2, 1)
+    with g.parts.part("mixed"):
+        add.add_box(1, 0, 0, 1, 1, 1)
+        add.add_line(add.add_point(.5, .5, 1), add.add_point(.5, .5, 2))
+    return {"solid": [(3, (0, 0, 0, 1, 1, 1))],
+            "block": [(3, (.3, .3, .3, .6, .6, .6))],
+            "frame": [(1, (.1, .1, .1, .1, .1, .9)),
+                      (1, (.1, .1, .9, .9, .1, .9))],
+            "shell": [(2, (-.5, 0, 1, 1.5, 1, 1))],
+            "mixed": [(3, (1, 0, 0, 2, 1, 1)), (1, (.5, .5, 1, .5, .5, 2))]}
+
+
+MODELS = pytest.mark.parametrize("build", (_stack, _ell, _nested),
+                                 ids=("stack", "ell", "nested"))
+
+
+@PARTITIONS
+@pytest.mark.parametrize("join", ("none", "all", "all dim 3", "conformal"))
+@MODELS
+def test_a_part_gives_the_nodes_of_its_own_elements(g, build, join, partition):
+    """Also after a boolean gave its points, edges and faces new tags."""
+    shapes = build(g)
+    if join == "none" and build is _nested:
+        pytest.skip("the oracle cannot tell two shapes in one place apart")
+    if join == "all":
+        g.parts.fragment_all()
+    elif join == "all dim 3":
+        g.parts.fragment_all(dim=3)
+    elif join == "conformal":
+        g.model.queries.make_conformal(dims=[3])
+    if join in ("all dim 3", "conformal") and build is _nested:
+        # curves and surfaces stay apart from the solids, in the same place
+        shapes = {k: shapes[k] for k in ("solid", "block")}
+    _mesh(g)
+    if join == "none":
+        want = {k: _own_nodes([(3, t) for t in g.parts.get(k).entities[3]])
+                for k in shapes}
+    else:
+        want = {k: _inside(*v) for k, v in shapes.items()}
+    if partition:
+        partition(g)
+    nodes, faces = _maps(g)
+    for name, own in want.items():
+        assert nodes[name] == own and own, name
+        assert set(faces[name].ravel().tolist()) <= own, name
+
+
+def test_joined_parts_share_the_nodes_of_the_joint(g):
+    _stack(g)
+    g.parts.fragment_all()
+    _mesh(g)
+    face, = (dt for dt in gmsh.model.getEntities(2)
+             if abs(gmsh.model.occ.getCenterOfMass(*dt)[2] - 1) < 1e-6)
+    nodes, faces = _maps(g)
+    joint = _own_nodes([face])
+    assert nodes["lo"] & nodes["up"] == joint
+    want = {tuple(sorted(row)) for row in gmsh.model.mesh.getElements(
+        *face)[2][0].reshape(-1, 3).tolist()}
+    for name in ("lo", "up"):
+        rows = {tuple(sorted(row)) for row in faces[name].tolist()}
+        assert want <= rows and len(rows) == len(faces[name])
+
+
+def test_a_face_map_has_the_surface_of_the_part_only(g):
+    _stack(g)
+    _mesh(g)
+    _, faces = _maps(g)
+    for name in ("lo", "up"):
+        solid = (3, g.parts.get(name).entities[3][0])
+        own = gmsh.model.getBoundary([solid], oriented=False)
+        want = sum(len(gmsh.model.mesh.getElements(*dt)[1][0]) for dt in own)
+        assert len(faces[name]) == want
+        assert set(faces[name].ravel().tolist()) == _own_nodes(own)
+
+
+@pytest.mark.parametrize("n_parts", (0, 2))
+def test_a_move_after_the_registration(g, n_parts):
+    """A move gives new tags to all that bounds the shape."""
+    _stack(g)
+    g.parts.get("up").edit.translate(0, 0, .5)
+    g.parts.get("up").edit.translate(0, 0, -.5)
+    _mesh(g)
+    want = {k: _own_nodes([(3, t) for t in g.parts.get(k).entities[3]])
+            for k in ("lo", "up")}
+    if n_parts:
+        g.mesh.partitioning.partition(n_parts)
+    assert dict(_maps(g)[0]) == want
+
+
+@pytest.mark.parametrize("n_parts", (0, 2))
+def test_a_part_that_is_one_point(g, n_parts):
+    with g.parts.part("solid"):
+        g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
+    with g.parts.part("ref"):
+        point = g.model.geometry.add_point(0, 0, 0)
+    _mesh(g)
+    want = {int(n) for n in gmsh.model.mesh.getNodes(0, point)[0]}
+    if n_parts:
+        g.mesh.partitioning.partition(n_parts)
+    nodes, faces = _maps(g)
+    # the corner of the solid is there too, in a node of its own
+    assert nodes["ref"] == want and len(want) == 1
+    assert not nodes["solid"] & want and not len(faces["ref"])
+
+
+def test_two_instances_of_an_imported_solid(g, tmp_path):
+    path = tmp_path / "ell.step"
+    with apeGmsh(model_name="part", verbose=False) as source:
+        add = source.model.geometry
+        source.model.boolean.fuse(add.add_box(0, 0, 0, 2, 1, .5),
+                                  add.add_box(0, 0, .5, .5, 1, 1.5))
+        gmsh.model.occ.synchronize()
+        gmsh.write(str(path))
+    a = g.parts.import_step(path, label="a")
+    b = g.parts.import_step(path, label="b", translate=(1, 0, 1))
+    assert a.label == "a" and b.label == "b"
+    _mesh(g)
+    nodes, _ = _maps(g)
+    for name in ("a", "b"):
+        own = _own_nodes([(3, t) for t in g.parts.get(name).entities[3]])
+        assert nodes[name] == own and own
+    assert not nodes["a"] & nodes["b"]
+
+
+def test_parts_apart_keep_their_records_and_the_order(g):
+    """As the box gave them: a set filled in the order of the node tags."""
+    add = g.model.geometry
+    with g.parts.part("a"):
+        add.add_box(0, 0, 0, 1, 1, 1)
+    with g.parts.part("b"):
+        add.add_box(3, 0, 0, 1, 1, 1)
+    _mesh(g)
+    tags, xyz, _ = gmsh.model.mesh.getNodes()
+    xyz = xyz.reshape(-1, 3)
+    nodes, _ = _maps(g)
+    for name, x0 in (("a", 0), ("b", 3)):
+        box = (xyz[:, 0] >= x0 - 1e-6) & (xyz[:, 0] <= x0 + 1 + 1e-6)
+        assert list(nodes[name]) == list({int(t) for t in tags[box]})
+
+
+# ---------------------------------------------------------------------
+# A part without elements
+# ---------------------------------------------------------------------
+
+def _half_meshed(g):
+    """``shell`` has a second surface that is not meshed."""
+    add = g.model.geometry
+    with g.parts.part("solid"):
+        add.add_box(0, 0, 0, 1, 1, 1)
+    with g.parts.part("shell"):
+        add.add_rectangle(0, 0, 0, 1, 1)
+        other = add.add_rectangle(4, 0, 0, 1, 1)
+    _mesh(g)
+    gmsh.model.mesh.clear([(2, int(other))])
+    return int(other)
+
+
+def test_an_unmeshed_part_warns_when_it_is_used(g):
+    other = _half_meshed(g)
+    g.constraints.bc("solid")
+    fem = g.mesh.queries.get_fem_data()     # the module's filter: no warning
+    solid = _bound(fem)[0]
+    g.constraints.bc("shell")
+    with pytest.warns(TargetWithoutElementsWarning, match=f"Surface {other}"):
+        fem = g.mesh.queries.get_fem_data()
+    shell = _bound(fem)[0] - solid
+    # not the nodes of the solid, which lies in the box of the shell
+    assert shell and shell == {int(n) for t in g.parts.get("shell").entities[2]
+                               for n in gmsh.model.mesh.getNodes(
+                                   2, t, includeBoundary=True)[0]}
+
+
+def test_an_unmeshed_part_of_a_partitioned_mesh_raises_when_it_is_used(g):
+    other = _half_meshed(g)
+    g.mesh.partitioning.partition(2)
+    g.constraints.bc("solid")
+    fem = g.mesh.queries.get_fem_data()
+    with pytest.raises(ValueError, match=f"Surface {other}"):
+        fem.nodes.select("shell")
+    assert "shell" not in dict(_maps(g)[0])
+
+
+@pytest.mark.parametrize("verb", (
+    lambda c: c.bc("shell"), lambda c: c.tie("shell", "solid", tolerance=.01),
+    lambda c: c.tie("solid", "shell", tolerance=.01),
+    lambda c: c.equal_dof("solid", "shell")),
+    ids=("bc", "tie master", "tie slave", "equal_dof"))
+def test_a_verb_on_that_part_raises(g, verb):
+    other = _half_meshed(g)
+    g.mesh.partitioning.partition(2)
+    verb(g.constraints)
+    with pytest.raises(ValueError, match=f"Surface {other}"):
+        g.mesh.queries.get_fem_data()
+
+
+def test_a_model_whose_only_part_has_no_elements_says_why(g):
+    g.model.geometry.add_rectangle(0, 0, 0, 1, 1)
+    with g.parts.part("a"):
+        g.model.geometry.add_rectangle(4, 0, 0, 1, 1)
+    _mesh(g, dim=2)
+    gmsh.model.mesh.clear([(2, 2)])
+    g.mesh.partitioning.partition(2)
+    g.constraints.bc("a")
+    with pytest.raises(ValueError, match="Surface 2"):
+        g.mesh.queries.get_fem_data(dim=2)
+
+
+@pytest.mark.parametrize("n_parts", (0, 1, 6))
+@pytest.mark.parametrize("verb", (
+    lambda c: c.bc("roof"), lambda c: c.tie("lo", "roof", tolerance=2.)),
+    ids=("bc", "tie"))
+def test_a_part_of_a_face_that_a_boolean_replaced_raises(g, verb, n_parts):
+    """``fragment_all(dim=3)`` does not say what became of a face, and
+    ``partition()`` gives its tag to an entity somewhere else."""
+    for i, name in enumerate(("lo", "up")):
+        g.model.geometry.add_box(0, 0, i, 1, 1, 1)
+        g.parts.register(name, [(3, i + 1)])
+    g.parts.register("roof", [(2, 12)])
+    g.parts.fragment_all(dim=3)
+    assert (2, 12) not in gmsh.model.getEntities()
+    _mesh(g, .4)
+    if n_parts:
+        g.mesh.partitioning.partition(n_parts)
+        assert (2, 12) in gmsh.model.getEntities()
+    now = (r"Surfaces \[12\] come from partition\(\)" if n_parts
+           else "Surface 12 is not in the model")
+    verb(g.constraints)
+    with pytest.raises(ValueError, match=(
+            rf"^Target 'roof': {now}\. g.parts.fragment_all\(\) replaced the one of")):
+        g.mesh.queries.get_fem_data()
+
+
+@pytest.mark.parametrize("n_parts", (0, 6))
+def test_a_part_of_a_face_that_is_gone_raises(g, n_parts):
+    """``fuse()`` makes one face of two: the part has no face of its own."""
+    g.model.geometry.add_box(0, 0, 1, 1, 1, 1)
+    g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
+    g.parts.register("side", [(2, 7)])
+    g.model.boolean.fuse([1], [2], dim=3)
+    _mesh(g, .4)
+    if n_parts:
+        g.mesh.partitioning.partition(n_parts)
+        assert (2, 7) in gmsh.model.getEntities()
+    now = (r"Surfaces \[7\] come from partition\(\)" if n_parts
+           else "Surface 7 is not in the model")
+    g.constraints.bc("side")
+    with pytest.raises(ValueError, match=(
+            rf"^Target 'side': {now}\. g.model.boolean.fuse\(\) replaced the one of")):
+        g.mesh.queries.get_fem_data()
+
+
+@pytest.mark.parametrize("dim, with_model", ((3, False), (3, True), (2, False)))
+def test_a_part_registered_after_partition(g, dim, with_model):
+    """It holds partition entities, alone or with the entity they are of."""
+    from apeGmsh.mesh._fem_extract import _source_entity
+
+    g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
+    g.model.geometry.add_box(0, 0, 1, 1, 1, 1)
+    _mesh(g)
+    want = _own_nodes([(dim, 1)])
+    g.mesh.partitioning.partition(3)
+    cut = [e for e in gmsh.model.getEntities(dim)
+           if e[1] != 1 and _source_entity(*e) == 1]
+    assert cut
+    g.parts.register("late", [*([(dim, 1)] if with_model else []), *cut])
+    assert _maps(g)[0]["late"] == want
+
+
+# ---------------------------------------------------------------------
+# The verbs, and where the map goes
+# ---------------------------------------------------------------------
+
+@pytest.mark.parametrize("joined", (False, True))
+@MODELS
+def test_every_node_verb_on_a_part_acts_on_its_own_nodes(g, build, joined):
+    name = next(iter(build(g)))
+    if joined:
+        g.parts.fragment_all()
+    _mesh(g)
+    own = _own_nodes([(3, t) for t in g.parts.get(name).entities[3]])
+    g.constraints.bc(name)
+    with g.loads.case("p"):
+        g.loads.point.force(name, force=(0, 0, -1.))
+    g.masses.point(name, mass=1.)
+    fem = g.mesh.queries.get_fem_data()
+    assert {r.node_id for r in fem.nodes.sp} == own
+    assert {r.node_id for r in fem.nodes.loads} == own
+    assert {r.node_id for r in fem.nodes.masses} == own
+    assert {int(n) for n in fem.nodes.select(name).ids} == own
+
+
+def test_a_decoupled_node_in_the_box_is_not_of_the_part(g):
+    _stack(g)
+    _mesh(g)
+    own = _own_nodes([(3, t) for t in g.parts.get("lo").entities[3]])
+    g.decouple_node(coords=(.5, .5, .5), label="ref")
+    g.constraints.bc("lo")
+    fem = g.mesh.queries.get_fem_data()
+    assert {r.node_id for r in fem.nodes.sp} == own
+
+
+@pytest.mark.parametrize("n_parts", (0, 2))
+def test_the_part_nodes_in_a_file_and_in_a_composition(g, tmp_path, n_parts):
+    _ell(g)
+    g.parts.fragment_all()
+    _mesh(g)
+    if n_parts:
+        g.mesh.partitioning.partition(n_parts)
+    fem = g.mesh.queries.get_fem_data()
+    want = {k: {int(n) for n in fem.nodes.select(k).ids} for k in ("L", "post")}
+    assert want == {k: set(v) for k, v in _maps(g)[0].items()}
+    path = tmp_path / "model.h5"
+    fem.to_h5(str(path))
+    back = FEMData.from_h5(str(path))
+    assert {k: {int(n) for n in back.nodes.select(k).ids} for k in want} == want
+    if n_parts:
+        return
+    ops = apeSees(fem)
+    ops.model(ndm=3, ndf=3)
+    ops.h5(str(path))
+    both = Assembly("two").instance("A", path).instance(
+        "B", path, translate=(10., 0., 0.)).bridge(ndm=3, ndf=3).fem
+    for name in want:
+        own = fem.nodes.select(name).coords
+        for copy, x in (("A", 0.), ("B", 10.)):
+            got = both.nodes.select(f"{copy}.{name}").coords
+            assert sorted(map(tuple, np.round(got - (x, 0, 0), 9))) == sorted(
+                map(tuple, np.round(own, 9)))
+
+
+# ---------------------------------------------------------------------
+# Two parts joined by name
+# ---------------------------------------------------------------------
+
+def _faces_at(z):
+    return [t for _, t in gmsh.model.getEntities(2)
+            if abs(gmsh.model.occ.getCenterOfMass(2, t)[2] - z) < 1e-6]
+
+
+def _named_stack(g, size=.35, fine=None):
+    """The stack with its solids and the faces of the joint in groups."""
+    _stack(g)
+    lo, up = _faces_at(1)
+    for name, dim, tags in (("LoTop", 2, [lo]), ("UpBase", 2, [up]),
+                            ("Lo", 3, [1]), ("Up", 3, [2]),
+                            ("Base", 2, _faces_at(0)), ("Top", 2, _faces_at(2))):
+        g.physical.add(dim, tags, name=name)
+    if fine:
+        for d, t in gmsh.model.getBoundary([(2, up)], oriented=False):
+            gmsh.model.mesh.setTransfiniteCurve(t, fine)
+    _mesh(g, size)
+
+
+def _ties(fem):
+    """``slave -> its masters with a weight``."""
+    out = {}
+    for r in _flat([*fem.nodes.constraints, *fem.elements.constraints]):
+        if hasattr(r, "weights") and r.weights is not None:
+            masters = {int(m) for m, w in zip(r.master_nodes, r.weights)
+                       if abs(w) > 1e-9}
+        elif hasattr(r, "master_node"):
+            masters = {int(r.master_node)}
+        else:
+            continue
+        out.setdefault(int(r.slave_node), set()).update(masters)
+    return out
+
+
+JOINTS = {
+    "tie": {"tolerance": .001}, "tied_contact": {"tolerance": .001},
+    "equal_dof": {}, "penalty": {},
+    "equal_dof_mixed": {"dof_pairs": [(1, 1)]}}
+
+
+@pytest.mark.parametrize("verb", JOINTS)
+def test_a_joint_by_part_is_the_joint_by_group(g, verb):
+    _named_stack(g)
+    got = []
+    for pair in (("lo", "up"), ("LoTop", "UpBase")):
+        g.constraints.clear()
+        getattr(g.constraints, verb)(*pair, **JOINTS[verb])
+        with warnings.catch_warnings():
+            # by part, the nodes away from the joint have no pair
+            warnings.filterwarnings("ignore", message=".*slave nodes of 'up'")
+            got.append(_ties(g.mesh.queries.get_fem_data()))
+    by_part, by_group = got
+    assert by_part == by_group
+    assert len(by_group) == len(_own_nodes([(2, _faces_at(1)[1])]))
+    assert all(slave not in masters for slave, masters in by_part.items())
+
+
+@pytest.mark.parametrize("verb", ("tie", "tied_contact"))
+def test_only_the_surface_of_a_part_is_a_slave(g, verb):
+    """The nodes inside have no face to be tied through."""
+    _named_stack(g)
+    shell = g.parts.get("up").entities[2]
+    skin = _own_nodes([(2, t) for t in shell])
+    inner = _own_nodes([(3, 2)]) - skin
+    assert inner
+    # a tolerance that reaches the whole part
+    getattr(g.constraints, verb)("LoTop", "up", tolerance=5.)
+    assert set(_ties(g.mesh.queries.get_fem_data())) == skin
+
+
+def test_the_surface_of_a_part_with_a_shell_and_a_bar(g):
+    add = g.model.geometry
+    with g.parts.part("lo"):
+        add.add_box(0, 0, 0, 1, 1, 1)
+    with g.parts.part("up"):
+        add.add_box(0, 0, 1, 1, 1, 1)
+        shell = add.add_rectangle(0, 0, 2.5, 1, 1)
+        bar = add.add_line(add.add_point(.5, .5, 3), add.add_point(.5, .5, 4))
+    _mesh(g)
+    skin = _own_nodes([
+        *gmsh.model.getBoundary([(3, 2)], oriented=False),
+        (2, int(shell)), (1, int(bar))])
+    g.constraints.tie("lo", "up", tolerance=5.)
+    slaves = set(_ties(g.mesh.queries.get_fem_data()))
+    assert slaves == skin
+
+
+def test_a_shell_as_slave_gives_all_its_nodes(g):
+    add = g.model.geometry
+    with g.parts.part("lo"):
+        add.add_box(0, 0, 0, 1, 1, 1)
+    with g.parts.part("slab"):
+        slab = add.add_rectangle(0, 0, 1, 1, 1)
+    _mesh(g)
+    g.constraints.tie("lo", "slab", tolerance=.01)
+    assert set(_ties(g.mesh.queries.get_fem_data())) == _own_nodes(
+        [(2, int(slab))])
+
+
+# ---------------------------------------------------------------------
+# A node is never tied to itself
+# ---------------------------------------------------------------------
+
+#: with two solids that share a face
+SELF_TIES = {
+    **{verb: lambda c, a, b, verb=verb: getattr(c, verb)(a, b, **JOINTS[verb])
+       for verb in JOINTS},
+    "tie mortar": lambda c, a, b: c.tie(
+        a, b, tolerance=.01, method="mortar", enforce="equation")}
+
+
+@pytest.mark.parametrize("partition", (None, _metis(2)), ids=("plain", "2"))
+@pytest.mark.parametrize("verb", SELF_TIES)
+def test_two_sides_that_share_all_nodes_raise(g, verb, partition):
+    """``remove_duplicate_nodes()`` joined the faces."""
+    build = _hexahedra(g)
+    g.mesh.editing.remove_duplicate_nodes()
+    assert build.targets["Top"] != build.targets["Bot"]
+    if partition:
+        partition(g)
+    SELF_TIES[verb](g.constraints, "Top", "Bot")
+    with pytest.raises(ValueError, match="already share their nodes"):
+        g.mesh.queries.get_fem_data()
+
+
+@pytest.mark.parametrize("verb", JOINTS)
+def test_joined_parts_that_are_tied_again_raise(g, verb):
+    _stack(g)
+    g.parts.fragment_all()
+    _mesh(g)
+    getattr(g.constraints, verb)("lo", "up", **JOINTS[verb])
+    with pytest.raises(ValueError, match="already share their nodes"):
+        g.mesh.queries.get_fem_data()
+
+
+@pytest.mark.parametrize("verb", SELF_TIES)
+def test_the_front_of_a_crack_is_left_out(g, verb):
+    """The two lips meet there, and only there."""
+    _cracked_solid(g)
+    lips = [dt for dt in gmsh.model.getEntities(2)
+            if gmsh.model.mesh.getElementTypes(*dt).size
+            and np.ptp(_z(dt)) < 1e-6 and abs(_z(dt)[0] - 1) < 1e-6]
+    assert len(lips) == 2
+    a, b = (_own_nodes([dt]) for dt in lips)
+    front = a & b
+    assert front and a - b
+    for name, dt in zip("ab", lips):
+        g.physical.add(2, [dt[1]], name=f"lip {name}")
+    SELF_TIES[verb](g.constraints, "lip a", "lip b")
+    with pytest.warns(UserWarning, match=(
+            f"{len(front)} of the {len(b)} slave nodes")):
+        fem = g.mesh.queries.get_fem_data()
+    ties = _ties(fem)
+    assert set(ties) == b - front
+    assert all(slave not in masters for slave, masters in ties.items())
+
+
+def _z(dt):
+    return gmsh.model.mesh.getNodes(*dt, includeBoundary=True)[1][2::3]
+
+
+HUBS = {
+    "rigid_link": {}, "rigid_body": {},
+    "kinematic_coupling": {"dofs": [1, 2, 3]}}
+
+
+@pytest.mark.parametrize("verb", HUBS)
+def test_a_link_from_a_node_to_itself_raises(g, verb):
+    g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
+    corner = gmsh.model.getEntities(0)[0][1]
+    g.physical.add(0, [corner], name="P")
+    g.physical.add(0, [corner], name="Q")
+    _mesh(g)
+    getattr(g.constraints, verb)("P", "Q", **HUBS[verb])
+    with pytest.raises(ValueError, match="already share their nodes"):
+        g.mesh.queries.get_fem_data()
+
+
+@pytest.mark.parametrize("verb", HUBS)
+def test_a_hub_among_its_own_slaves_is_silent(g, verb):
+    """A hub is often a node of the face that it drives."""
+    g.model.geometry.add_box(0, 0, 0, 1, 1, 1)
+    (_, corner), = [e for e in gmsh.model.getEntities(0)
+                    if not any(gmsh.model.getValue(0, e[1], []))]
+    face, = _faces_at(0)
+    g.physical.add(0, [corner], name="P")
+    g.physical.add(2, [face], name="F")
+    _mesh(g)
+    getattr(g.constraints, verb)("P", "F", master_point=(0, 0, 0), **HUBS[verb])
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message=".*slave nodes of")
+        fem = g.mesh.queries.get_fem_data()
+    hub = {int(n) for n in gmsh.model.mesh.getNodes(0, corner)[0]}
+    slaves, masters = _bound(fem)
+    assert masters == hub and slaves == _own_nodes([(2, face)]) - hub
+
+
+@pytest.mark.parametrize("order", (1, 2))
+def test_a_node_of_the_host_is_not_embedded(g, order):
+    """A node in the middle of an edge neither: its host uses it."""
+    add = g.model.geometry
+    box = add.add_box(0, 0, 0, 1, 1, 1)
+    line = add.add_line(add.add_point(.2, .3, .2), add.add_point(.8, .7, .9))
+    g.model.boolean.fragment([(3, box)], [(1, line)])
+    g.physical.add(3, [t for _, t in gmsh.model.getEntities(3)], name="Host")
+    bar, = (t for _, t in gmsh.model.getEntities(1)
+            if gmsh.model.getBoundingBox(1, t)[0] > .1
+            and gmsh.model.getBoundingBox(1, t)[3] < .9)
+    g.physical.add(1, [bar], name="Bar")
+    g.mesh.sizing.set_global_size(.35)
+    g.mesh.generation.generate(dim=3)
+    if order == 2:
+        g.mesh.generation.set_order(2)
+    assert _own_nodes([(1, bar)]) <= _own_nodes(gmsh.model.getEntities(3))
+    g.constraints.embedded("Host", "Bar")
+    with pytest.warns(UserWarning, match="already share their nodes"):
+        fem = g.mesh.queries.get_fem_data()
+    assert not _ties(fem)
+
+
+@pytest.mark.parametrize("dim", (2, 3))
+def test_a_part_as_host_is_its_group(g, dim):
+    add = g.model.geometry
+    with g.parts.part("host"):
+        if dim == 3:
+            add.add_box(0, 0, 0, 1, 1, 1)
+        else:
+            add.add_rectangle(0, 0, 0, 1, 1)
+    z = .2 * (dim == 3)
+    with g.parts.part("bar"):
+        add.add_line(add.add_point(.2, .3, z), add.add_point(.8, .7, 3 * z))
+    bar = (1, max(t for _, t in gmsh.model.getEntities(1)))
+    g.physical.add(dim, [1], name="H")
+    g.physical.add(1, [bar[1]], name="B")
+    _mesh(g, dim=dim)
+    ties = []
+    for host, slave in (("H", "B"), ("host", "bar")):
+        g.constraints.clear()
+        g.constraints.embedded(host, slave)
+        ties.append(_ties(g.mesh.queries.get_fem_data(dim=dim)))
+    assert ties[0] == ties[1] and set(ties[0]) == _own_nodes([bar])
+
+
+def test_a_shell_part_in_a_contact_is_its_group(g):
+    """Its curves and points were refused as sides of the contact."""
+    add = g.model.geometry
+    for name, args in (("m", (0, 0, 0, 1, 1)), ("s", (.2, .2, .1, .5, .5))):
+        with g.parts.part(name):
+            face = add.add_rectangle(*args)
+        g.physical.add(2, [int(face)], name=name.upper())
+    add.add_box(0, 0, -2, 1, 1, 1)      # a contact of faces needs a 3-D model
+    _mesh(g)
+    got = []
+    for pair in (("M", "S"), ("m", "s")):
+        g.constraints.clear()
+        g.constraints.contact(*pair, kn=1e6)
+        got.append(_bound(g.mesh.queries.get_fem_data()))
+    assert got[0] == got[1] and all(got[0])
+
+
+# ---------------------------------------------------------------------
+# A contact slave curve that leaves out a node
+# ---------------------------------------------------------------------
+
+def _new_lip(g):
+    """The lip that crack() made, from the mouth (0, 1) to the tip (1, 1)."""
+    _cracked_plate(g)
+    return max(gmsh.model.getEntities(1))
+
+
+@pytest.mark.parametrize("build, at", (
+    (lambda g: _merged_plates(g)["Foot"][0], (1, 0, 0)),
+    (_new_lip, (1, 1, 0)),
+    (lambda g: _cracked_plate(g)["Foot"][0], (0, 1, 0))),
+    ids=("merged corner", "the tip of a lip", "a side at the mouth"))
+def test_a_slave_curve_names_the_node_it_leaves_out(g, build, at):
+    curve = build(g)
+    g.physical.add(1, [curve[1]], name="Slave")
+    g.constraints.contact_plane("Slave", normal=(0., 1.), point=(0., 0.), kn=1e6)
+    slaves, warned = _slaves_and_warnings(g)
+    (missing,), (text,) = _own_nodes([curve]) - slaves, warned
+    assert f"Gmsh puts nodes [{missing}] of Curve {curve[1]} on" in text
+    assert "by hand can do this on purpose" in text
+    assert gmsh.model.mesh.getNode(missing)[0].tolist() == list(at)
+
+
+def test_a_slave_surface_leaves_out_nothing(g):
+    foot = _merged_solids(g)["Foot"]
+    g.physical.add(2, [foot[0][1]], name="S")
+    g.constraints.contact_plane(
+        "S", normal=(0., 0., 1.), point=(0., 0., 0.), kn=1e6)
+    slaves, warned = _slaves_and_warnings(g, 3)
+    assert slaves == _own_nodes(foot) and not warned
+
+
+# ---------------------------------------------------------------------
+# Solved in OpenSees
+# ---------------------------------------------------------------------
+
+def _solve(g, pair):
+    """The stack tied through *pair*, held at the base, pushed at the top.
+
+    ``ASDEmbeddedNodeElement`` computes the weights itself.  On a triangle that
+    is not horizontal they are wrong, unless its first node is as high as the
+    slave.  An edge node of a part can be tied to such a face, so the node with
+    the greatest weight comes first.
+    """
+    ops = pytest.importorskip("openseespy.opensees")
+    g.constraints.clear()
+    g.constraints.tie(*pair, tolerance=.01)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        fem = g.mesh.queries.get_fem_data()
+    ties = [(int(r.slave_node), [int(r.master_nodes[i])
+                                 for i in np.argsort(-np.asarray(r.weights))])
+            for r in _flat(fem.elements.constraints)
+            if getattr(r, "weights", None) is not None]
+    xyz = dict(zip(np.asarray(fem.nodes.ids).tolist(), fem.nodes.coords))
+    tets = [(int(i), [int(n) for n in conn]) for pg in ("Lo", "Up")
+            for group in fem.elements.select(pg=pg).groups()
+            for i, conn in zip(group.ids, group.connectivity)]
+    nodes = sorted({n for _, conn in tets for n in conn})
+    top = [n for n in nodes if xyz[n][2] > 2 - 1e-6]
+    ops.wipe()
+    try:
+        ops.model("basic", "-ndm", 3, "-ndf", 3)
+        for n in nodes:
+            ops.node(n, *map(float, xyz[n]))
+            if xyz[n][2] < 1e-6:
+                ops.fix(n, 1, 1, 1)
+        ops.nDMaterial("ElasticIsotropic", 1, 1000., .2)
+        for i, conn in tets:
+            ops.element("FourNodeTetrahedron", i, *conn, 1)
+        for i, (slave, masters) in enumerate(ties, 1 + max(i for i, _ in tets)):
+            assert abs(xyz[masters[0]][2] - xyz[slave][2]) < 1e-6
+            ops.element("ASDEmbeddedNodeElement", i, slave, *masters, "-K", 1e7)
+        ops.timeSeries("Linear", 1)
+        ops.pattern("Plain", 1, 1)
+        for n in top:
+            ops.load(n, 10 / len(top), 0., 10 / len(top))
+        ops.constraints("Plain")
+        ops.numberer("RCM")
+        ops.system("UmfPack")
+        ops.algorithm("Linear")
+        ops.integrator("LoadControl", 1.)
+        ops.analysis("Static")
+        assert ops.analyze(1) == 0
+        return {n: np.array(ops.nodeDisp(n)) for n in nodes}, len(ties)
+    finally:
+        ops.wipe()
+
+
+@pytest.mark.live
+@pytest.mark.parametrize("fine", (None, 7), ids=("matching", "non-matching"))
+def test_a_tie_by_part_moves_as_the_tie_by_group(g, fine):
+    _named_stack(g, fine=fine)
+    a, b = (_own_nodes([(2, t)]) for t in _faces_at(1))
+    assert (len(a) == len(b)) == (fine is None)
+    got, n_part = _solve(g, ("lo", "up"))   # first: later the names of
+    want, n_group = _solve(g, ("LoTop", "UpBase"))  # parts are not known
+    assert n_part == n_group == len(b)
+    assert max(u[0] for u in want.values()) > .01
+    for n, u in want.items():
+        # The stiffness of a tie depends on the size of its face.
+        np.testing.assert_allclose(got[n], u, rtol=0, atol=1e-6)

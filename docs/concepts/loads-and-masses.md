@@ -25,7 +25,15 @@ against whatever mesh exists now — which is also why load targets are
 names (labels, physical groups, part labels, mesh selections), never raw
 Gmsh tags. Point loads read a mesh selection; line, surface and body loads do
 not, whether it is a node set or an element set, and refuse it by name. Give
-those a physical group, a label or a part. A typo in a target name doesn't wait until resolution to bite:
+those a physical group, a label or a part.
+
+A target means the same after `g.mesh.partitioning.partition()` as before it:
+the load goes to the nodes and elements of the target, and lines and points
+embedded in a face belong to that face. Only the direction of a normal load can
+change, in [two cases](../api/loads.md#target-identification). A target that
+has no mesh to take the load raises an error; it does not give a zero load.
+
+A typo in a target name doesn't wait until resolution to bite:
 targets are validated when `g.mesh.generation.generate(...)` runs, before
 any expensive mesh work.
 
@@ -121,8 +129,12 @@ with g.loads.case("dead"):
     g.loads.line("beams", magnitude=-2e3, direction="z")
 
 with g.loads.case("live"):
-    g.loads.surface.pressure("slabs", -3.0e3)
+    g.loads.surface.pressure("slabs", 3.0e3)
 ```
+
+A positive pressure pushes into the face. On solid slabs that is downwards on
+the top face. On shell slabs the sign follows the normal of the elements: with
+normals up, a positive pressure acts downwards.
 
 A case is a grouping label and nothing more. It has no time series, no
 analysis stage, no temporal meaning — those are properties of an OpenSees
@@ -162,10 +174,10 @@ Self-weight is common enough to get its own verb. Instead of computing
 g.loads.gravity("concrete_columns", density=2400)   # g defaults to (0, 0, -9.81)
 ```
 
-Two things about it are easy to trip on. First, gravity targets must be
-**volumes** — aimed at a surface or curve it resolves to zero records,
-because self-weight of a shell belongs on the shell section's thickness
-and density, not on a load. Second, both `g` and `density` are
+Two things about it are easy to trip on. First, gravity targets are
+**volumes**, or the surfaces of a plane model, where the load is per unit
+area. Aimed at a curve it raises an error. For a shell, include the thickness
+in `density`. Second, both `g` and `density` are
 unit-sensitive: a kg-mm-s model wants `g=(0, 0, -9810)`, and a density in
 g/cm³ instead of kg/m³ is a silent factor-of-a-thousand error. The cheap
 insurance against both is the same sanity check tributary reduction makes
@@ -221,6 +233,11 @@ g.masses.surface("Slab", areal_density=200)    # non-structural finishes, per m^
 g.masses.line("Cladding", linear_density=120.0)
 g.masses.point("tip_node", mass=500.0, rotational=(10.0, 10.0, 50.0))
 ```
+
+Mesh selections follow the same rule as for loads. `g.masses.point` reads one,
+and puts its whole mass at every node. The line, surface and volume verbs do
+not, whether it is a node set or an element set, and refuse it by name: give
+those a physical group, a label or a part.
 
 Resolution mirrors the loads pipeline with mass in place of force. The
 default reduction is `"lumped"` — each element's mass splits equally

@@ -78,6 +78,7 @@ if TYPE_CHECKING:
     from pathlib import Path
     from apeGmsh._internal.provenance import ProvenanceTable
     from apeGmsh.assess import AssessmentReport
+    from apeGmsh.core._target_mesh import TargetMesh
     from .MeshSelectionSet import MeshSelectionStore
 
 
@@ -562,10 +563,13 @@ class NodeComposite:
                 label, self.labels.node_ids,
                 self.labels.node_coords, dim=dim)
         if target is not None:
+            from apeGmsh.core._target_mesh import TargetMesh
+
             items = self._normalise_target(target)
+            mesh = TargetMesh()
             id_parts, coord_parts = [], []
             for t in items:
-                ids, coords = self._resolve_one_target(t, dim=dim)
+                ids, coords = self._resolve_one_target(t, mesh, dim=dim)
                 id_parts.append(ids)
                 coord_parts.append(coords)
             return self._dedupe_node_parts(id_parts, coord_parts)
@@ -589,7 +593,7 @@ class NodeComposite:
             return [target]
         return list(target)
 
-    def _resolve_one_target(self, t, *, dim=None):
+    def _resolve_one_target(self, t, mesh: TargetMesh, *, dim=None):
         """Resolve one item (string name or ``(dim, tag)``) to (ids, coords)."""
         # Raw DimTag — query the live Gmsh session for the mesh nodes
         # on that geometry entity. Matches ``LoadsComposite`` semantics.
@@ -599,7 +603,7 @@ class NodeComposite:
                     f"tuple target {t} has dim={t[0]} but dim={dim} was "
                     f"passed — remove `dim=` or pass a string name."
                 )
-            return self._nodes_on_dimtag(int(t[0]), int(t[1]))
+            return self._nodes_on_dimtag(int(t[0]), int(t[1]), mesh)
         if not isinstance(t, str):
             raise TypeError(
                 f"target items must be strings or (dim, tag) tuples, "
@@ -632,28 +636,27 @@ class NodeComposite:
             f"parts: {list(self._part_node_map)}"
         )
 
-    def _nodes_on_dimtag(self, dim: int, tag: int):
+    def _nodes_on_dimtag(self, dim: int, tag: int, mesh: TargetMesh):
         """Mesh nodes on a raw geometry entity via live Gmsh.
+
+        They are the nodes of the entity's own elements, on a partitioned
+        mesh too.
 
         Only while the model this snapshot was extracted from is the
         current Gmsh model; otherwise raises instead of answering from
         another model.
         """
-        import gmsh
         # getattr: a snapshot pickled before the source was recorded
         # has no attribute, and is refused like any unknown source.
         _require_live_source(getattr(self, "_gmsh_source", None), dim, tag)
         try:
-            nt, _, _ = gmsh.model.mesh.getNodes(
-                dim=dim, tag=tag, includeBoundary=True,
-                returnParametricCoord=False,
-            )
-        except Exception as e:
+            nodes = mesh.nodes([(dim, tag)], f"Target ({dim}, {tag})")
+        except ValueError as e:
             raise RuntimeError(
                 f"could not resolve raw DimTag ({dim}, {tag}) in the "
                 f"Gmsh model this FEMData was extracted from: {e}"
             ) from e
-        return self._nodes_from_ids({int(n) for n in nt})
+        return self._nodes_from_ids(set(nodes.tolist()))
 
     def _nodes_from_ids(self, id_set):
         """Restrict the composite's (ids, coords) to a given ID set."""
@@ -1252,18 +1255,25 @@ class ElementComposite:
         if label is not None:
             return self._union_elem_ids(label, self.labels.element_ids)
         if target is not None:
+            from apeGmsh.core._target_mesh import TargetMesh
+
             items = NodeComposite._normalise_target(target)
+            mesh = TargetMesh()
             combined: set[int] = set()
             for t in items:
-                combined.update(self._resolve_one_elem_target(t))
+                combined.update(self._resolve_one_elem_target(t, mesh))
+            # Not per item: the pole of a sphere has none, and is complete.
+            if not combined and any(
+                    NodeComposite._is_dimtag_tuple(t) for t in items):
+                raise ValueError(f"Target {target!r} has no mesh elements.")
             return combined
         return None
 
-    def _resolve_one_elem_target(self, t) -> set[int]:
+    def _resolve_one_elem_target(self, t, mesh: TargetMesh) -> set[int]:
         """Resolve one target item to an element-ID set."""
         # Raw DimTag — query live Gmsh
         if NodeComposite._is_dimtag_tuple(t):
-            return self._elements_on_dimtag(int(t[0]), int(t[1]))
+            return self._elements_on_dimtag(int(t[0]), int(t[1]), mesh)
         if not isinstance(t, str):
             raise TypeError(
                 f"target items must be strings or (dim, tag) tuples, "
@@ -1290,8 +1300,10 @@ class ElementComposite:
             f"Parts: {list(self._part_elem_map)}"
         )
 
-    def _elements_on_dimtag(self, dim: int, tag: int) -> set[int]:
-        """Element IDs on a raw geometry entity via live Gmsh.
+    def _elements_on_dimtag(self, dim: int, tag: int,
+                            mesh: TargetMesh) -> set[int]:
+        """Element IDs on a raw geometry entity via live Gmsh, on a
+        partitioned mesh too.
 
         Only while the model this snapshot was extracted from is the
         current Gmsh model; otherwise raises instead of answering from
@@ -1300,16 +1312,15 @@ class ElementComposite:
         import gmsh
         _require_live_source(getattr(self, "_gmsh_source", None), dim, tag)
         try:
-            _, etags_list, _ = gmsh.model.mesh.getElements(dim, tag)
-        except Exception as e:
+            entities = mesh.entities(
+                [(dim, tag)], f"Target ({dim}, {tag})", dim)
+        except ValueError as e:
             raise RuntimeError(
                 f"could not resolve raw DimTag ({dim}, {tag}) in the "
                 f"Gmsh model this FEMData was extracted from: {e}"
             ) from e
-        out: set[int] = set()
-        for arr in etags_list:
-            out.update(int(x) for x in arr)
-        return out
+        return {int(x) for d, t in entities
+                for arr in gmsh.model.mesh.getElements(d, t)[1] for x in arr}
 
     @staticmethod
     def _union_elem_ids(selector, id_fn) -> set[int]:

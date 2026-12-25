@@ -630,6 +630,29 @@ The `ASDEmbeddedNodeElement` options (`stiffness`, `stiffness_p`,
 `g.constraints.embedded/tie/tied_contact(...)` (ADR 0035, opensees
 schema 2.12.0).
 
+**A penalty tie on a face that is not horizontal needs a solid behind the
+face (#3547).** `ASDEmbeddedNodeElement` with 3 retained nodes uses wrong
+weights on every non-horizontal triangle (stock and fork), so the bridge
+adds a 4th one, a corner of the solid behind the master face; horizontal
+faces keep their 3 nodes, and so does `rotational=True` on a 6-DOF slave,
+which the element gets right. With no such solid (shell or membrane master,
+a solid that a stage removes, or one activated after the tie) the build
+raises `BridgeError` naming the tie. For a 6-DOF slave (shell to shell) set
+`rotational=True` with a numeric `stiffness=`; `enforce="equation"` ties
+translations only, so there it makes a hinge. For a 3-DOF slave use
+`enforce="equation"`; for a node `embedded` in a shell, declare a
+`tie(..., enforce="equation")` instead. With a gap the 4-node line follows the
+solid's linear field at the slave's true position (a rigid motion is exact),
+where `"equation"`, a horizontal penalty tie and `rotational=True` on a 6-DOF
+slave project. The answers part in proportion to the gap, and the mesh and the
+load set by how much: in two tied tet4 unit blocks, 0.3 to 2 % at a gap of 1 %
+of the master element face size and 3 to 21 % at 10 %, more on a coarser master.
+Those are examples, not a limit; close the gap if it matters. A `model.h5`
+written before this fix replays its old lines and warns
+`ArchivedTieWeightsWarning`; build the model again and rerun it.
+
+<!-- verified: tests/opensees/integration/test_embedded_fourth_node.py, tests/opensees/live/test_tie_planes_live.py -->
+
 **Tied-interface `enforce=` routes (ADR 0068) and fork contact/embed
 (ADR 0073).** `g.constraints.tie` / `tied_contact` take `enforce=`:
 `"penalty"` (default → `ASDEmbeddedNodeElement`), `"penalty_al"`
@@ -1395,9 +1418,10 @@ ops.run()
 **`mode="stock"` refuses what stock gets wrong.** `OpenSeesTarget(mode="stock")`
 says the decks are for stock OpenSees: `ops.tcl` / `ops.py` then raise
 `BridgeError`, with no file written, for `TenNodeTetrahedron` (6x too soft on
-stock; mesh tet4 or hexahedra) and for every fork-only integrator (stock
+stock 3.7.0 to 3.8.0, every stock build refused; mesh tet4 or hexahedra) and for every fork-only integrator (stock
 openseespy warns and solves with another one; `OpenSees.exe` stops). With any other target the deck is written and
-checks for the fork at its start, so on a stock binary it stops with that same
+checks for the fork at its start (a streamed deck checks a fork-only integrator
+just before its `integrator` line), so on a stock binary it stops with that same
 message.
 
 **A target is not a fork switch.** Pointing `binary=` at the fork build
