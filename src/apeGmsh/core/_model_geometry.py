@@ -1721,14 +1721,16 @@ class _Geometry:
         Parameters
         ----------
         point : array-like of 3 floats
-            A point on the plane.  The square is centred here.
+            A point on the plane.
         normal_vector : array-like of 3 floats
             Plane normal.  Need not be unit-length — it is normalised
             internally.
         size : float, optional
-            Edge length of the square.  When ``None`` (default), size
-            is picked as ``2 × max(model_bbox_diagonal, 1.0)`` so the
-            square comfortably overhangs the current model.
+            Edge length of the square, which is then centred on
+            ``point``.  When ``None`` (default), the square covers the
+            whole model, wherever it stands: its edge is
+            ``2 × max(model_bbox_diagonal, 1.0)`` and its centre is the
+            point of the plane nearest to the middle of the model.
         label : str, optional
             Human-readable label stored in the internal registry.
         sync : bool, optional
@@ -1764,6 +1766,11 @@ class _Geometry:
             xmin, ymin, zmin, xmax, ymax, zmax = gmsh.model.getBoundingBox(-1, -1)
             diag = float(np.linalg.norm([xmax - xmin, ymax - ymin, zmax - zmin]))
             size = 2.0 * max(diag, 1.0)
+            to_middle = np.array(
+                [xmin + xmax, ymin + ymax, zmin + zmax]) / 2.0 - p
+            centre = p + to_middle - np.dot(to_middle, n) * n
+        else:
+            centre = p
 
         # Orthonormal basis (u, v) spanning the plane.  v does not need
         # explicit normalisation: if ``n`` and ``u`` are unit and
@@ -1778,7 +1785,7 @@ class _Geometry:
 
         half = size / 2.0
         corner_coeffs = [(-half, -half), (half, -half), (half, half), (-half, half)]
-        corners = [p + a * u + b * v for a, b in corner_coeffs]
+        corners = [centre + a * u + b * v for a, b in corner_coeffs]
 
         # Delegate to the existing BRep primitives so the new points,
         # lines, loop, and surface all flow through ``_register`` /
@@ -1835,7 +1842,8 @@ class _Geometry:
         """
         Add an axis-aligned cutting plane, optionally tilted by a rotation.
 
-        Convenience wrapper around :meth:`add_cutting_plane`.  The plane is
+        Convenience wrapper around :meth:`add_cutting_plane`; the surface
+        covers the whole model, wherever it stands.  The plane is
         initially defined as **normal to** ``axis`` (so ``axis='z'`` produces
         a horizontal XY-plane).  It is then:
 
@@ -2598,6 +2606,18 @@ class _Geometry:
             )
         return dts
 
+    @staticmethod
+    def _meets_axis_plane(
+        targets: list[DimTag], axis: Literal['x', 'y', 'z'], coord: float,
+    ) -> bool:
+        """Whether the plane ``axis = coord`` cuts or touches a target."""
+        i = _AXIS_IDX[axis]
+        for d, t in targets:
+            box = gmsh.model.occ.getBoundingBox(int(d), int(t))
+            if box[i] - 1e-6 <= coord <= box[i + 3] + 1e-6:
+                return True
+        return False
+
     def _fragment_targets(
         self,
         obj_dimtags: list[DimTag],
@@ -2689,6 +2709,8 @@ class _Geometry:
         entity that is not a target stays as it is.  If the plane is
         coincident with an existing face, :class:`WarnGeomCoincidentFace`
         fires first as an advisory; the plane is removed regardless.
+        If the plane meets none of the targets, nothing is cut and
+        :class:`WarnGeomSliceMissed` says so.
 
         The plane location is given **either** as ``offset`` (signed
         distance from the global origin along the axis) **or** as
@@ -2788,6 +2810,8 @@ class _Geometry:
 
         # Read the plane geometry *before* the fragment consumes it.
         normal, plane_point = self._resolve_plane_normal(plane_tag, None)
+        missed = not self._meets_axis_plane(
+            obj_dimtags, axis, plane_point[_AXIS_IDX[axis]])
 
         new_dimtags = self._fragment_targets(
             obj_dimtags, plane_tag,
@@ -2795,13 +2819,24 @@ class _Geometry:
             tolerance=tolerance,
         )
 
+        if missed:
+            import warnings
+            from ._geometry_errors import WarnGeomSliceMissed
+            warnings.warn(
+                f"slice: the plane {axis} = {float(plane_point[_AXIS_IDX[axis]])} "
+                f"meets none of the {len(obj_dimtags)} target(s), so nothing "
+                f"was cut. Check offset= or point=.",
+                WarnGeomSliceMissed,
+                stacklevel=2,
+            )
+
         result: list[Tag] | tuple[list[Tag], list[Tag]]
         if classify:
             above, below = self._classify_fragments(
                 new_dimtags, normal, plane_point,
                 label_above=label, label_below=label,
             )
-            if not above or not below:
+            if not missed and (not above or not below):
                 import warnings
                 from ._geometry_errors import WarnGeomOneSidedCut
                 warnings.warn(

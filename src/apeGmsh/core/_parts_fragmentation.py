@@ -109,6 +109,8 @@ class _Shape:
     replaced_by: str = ""
     #: a point in it, for the fuse that comes
     point: list[float] | None = None
+    #: it is only what a removal left of a shape that is gone
+    left: bool = False
 
 
 @dataclass(eq=False)
@@ -294,7 +296,8 @@ class _PartsFragmentationMixin:
                 elif s.entity in table:
                     # an operation can keep its inputs
                     kept = [s.entity] if model.has(s) else []
-                    became = [_Shape(e, model.form(e))
+                    became = [_Shape(e, model.form(e),
+                                     left=s.left or op == "remove")
                               for e in kept + table[s.entity]]
                 elif (op != "remove" and s.entity[0] < top
                         and not model.has(s)):
@@ -305,8 +308,10 @@ class _PartsFragmentationMixin:
                         s.replaced_by = by
                 for new_shape in became:
                     known = new_shape.lost or new_shape.replaced_by
-                    shapes.setdefault(
+                    first = shapes.setdefault(
                         (new_shape.entity, bool(known)), new_shape)
+                    # drawn too: a slab on a solid that was removed
+                    first.left = first.left and new_shape.left
             if op == "remove":
                 # what is left of a solid can bound another one of the part
                 now = [s for s in shapes.values()

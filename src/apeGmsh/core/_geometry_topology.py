@@ -91,12 +91,13 @@ def _gather_keep_set(model: "Model") -> set[DimTag]:
 
 
 def _part_shapes(model: "Model") -> set[DimTag]:
-    """The shapes that the parts of ``g.parts`` are made of."""
+    """The shapes that the parts of ``g.parts`` are made of, without what
+    ``g.model.queries.remove()`` left of a shape that it deleted."""
     parts = getattr(model._parent, "parts", None)
     if parts is None:
         return set()
     return {s.entity for inst in parts._instances.values()
-            for s in inst._shapes if not (s.lost or s.replaced_by)}
+            for s in inst._shapes if not (s.lost or s.replaced_by or s.left)}
 
 
 def _user_intentional(
