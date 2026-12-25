@@ -7,10 +7,10 @@ import numpy as np
 from numpy import ndarray
 
 from ._geometry_topology import (
-    carried_along, follow, only_a_tool, others, own_entities, sweep_cut,
+    only_a_tool, others, own_entities, sweep_cut,
     sweep_dangling)
 from ._helpers import DimTag, EntityRef, Tag
-from .Labels import pg_preserved
+from ._shape_map import Became, closure, fragment
 from ._parts_fragmentation import parts_told
 
 if TYPE_CHECKING:
@@ -2176,31 +2176,18 @@ class _Geometry:
         # What else bounds or is an edge of the tool would go with it, so
         # then the tool is removed after the cut and not by it.
         with_cut = not keep_surface and only_a_tool(self._model, tool_dt[0])
-        carried = (carried_along(self._model, obj_dt)
-                   if remove_original else {})
-        rest = others([*obj_dt, *carried], own)
-        with pg_preserved() as pg, _temporary_tolerance(
+        reach = closure(obj_dt) if remove_original else set(obj_dt)
+        rest = others(reach, own)
+        with _temporary_tolerance(
             tolerance, keys=("Geometry.ToleranceBoolean",),
-        ), parts_told(
-            self._model._parent, obj_dt + tool_dt,
-            "g.model.geometry.cut_by_surface()",
-        ) as told:
-            out_dimtags, result_map = gmsh.model.occ.fragment(
-                [*obj_dt, *carried],
-                tool_dt,
-                removeObject=remove_original,
-                removeTool=with_cut,
-            )
-            # Always sync before PG remap — remap needs topology visible.
-            gmsh.model.occ.synchronize()
-            for dt in [*(obj_dt if remove_original else ()), *own]:
-                self._model._metadata.pop(dt, None)
-            sides = follow(self._model, carried,
-                           result_map[len(obj_dt):-1], rest)
-            result_map = [*result_map[:len(obj_dt)], result_map[-1]]
-            pg.set_result([*obj_dt, *tool_dt, *sides],
-                          [*result_map, *sides.values()])
-            told.result_map, told.sides = result_map, sides
+        ):
+            out_dimtags, result_map, became = fragment(
+                self._model._parent, obj_dt, tool_dt,
+                "g.model.geometry.cut_by_surface()", slicing=True,
+                remove_object=remove_original, remove_tool=with_cut)
+        self._after_cut(
+            became, reach - set(obj_dt),
+            [*(obj_dt if remove_original else ()), *own])
 
         new_volume_tags: list[Tag] = [
             int(t) for (d, t) in out_dimtags if d == 3
@@ -2629,6 +2616,21 @@ class _Geometry:
                 return True
         return False
 
+    def _after_cut(self, became: Became, low: set[DimTag],
+                   gone: list[DimTag]) -> None:
+        """Forget *gone*, the shapes that a cut consumed.  Of *low*, what
+        bounded them or lay in them, a drawn line or point stays drawn: its
+        pieces take its ``_metadata``."""
+        meta = self._model._metadata
+        for dt in gone:
+            meta.pop(dt, None)
+        # A curve loop has a tag of its own, which can be that of a curve too.
+        known = {e: meta.pop(e) for e in low if e in meta and e in became.old
+                 and meta[e].get('kind') != 'curve_loop'}
+        for e, entry in known.items():
+            for n in became.old[e]:
+                meta[n] = dict(entry)
+
     def _fragment_targets(
         self,
         obj_dimtags: list[DimTag],
@@ -2661,26 +2663,15 @@ class _Geometry:
         from ._model_queries import _temporary_tolerance
         gmsh.model.occ.synchronize()
         own = own_entities(tool_dt[0])
-        carried = carried_along(self._model, obj_dt)
-        rest = others([*obj_dt, *carried], own)
-        with pg_preserved() as pg, _temporary_tolerance(
+        reach = closure(obj_dt)
+        rest = others(reach, own)
+        with _temporary_tolerance(
             tolerance, keys=("Geometry.ToleranceBoolean",),
-        ), parts_told(
-            self._model._parent, obj_dt + tool_dt, "g.model.geometry.slice()",
-        ) as told:
-            _, result_map = gmsh.model.occ.fragment(
-                [*obj_dt, *carried], tool_dt,
-                removeObject=True, removeTool=True,
-            )
-            gmsh.model.occ.synchronize()
-            for dt in [*obj_dt, *own]:
-                self._model._metadata.pop(dt, None)
-            sides = follow(self._model, carried,
-                           result_map[len(obj_dt):-1], rest)
-            result_map = [*result_map[:len(obj_dt)], result_map[-1]]
-            pg.set_result([*obj_dt, *tool_dt, *sides],
-                          [*result_map, *sides.values()])
-            told.result_map, told.sides = result_map, sides
+        ):
+            _, result_map, became = fragment(
+                self._model._parent, obj_dt, tool_dt,
+                "g.model.geometry.slice()", slicing=True)
+        self._after_cut(became, reach - set(obj_dt), [*obj_dt, *own])
 
         # result_map[i] is the child list of input i; take only the
         # object inputs (the first len(obj_dt) entries), keeping each

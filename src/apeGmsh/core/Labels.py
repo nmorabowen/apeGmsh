@@ -36,11 +36,12 @@ ready to expose it to the solver::
 Boolean safety
 --------------
 Both label PGs and user PGs survive every OCC boolean operation
-(``fragment``, ``fuse``, ``cut``, ``intersect``).  Two module-level
-functions — :func:`snapshot_physical_groups` and
+(``fragment``, ``fuse``, ``cut``, ``intersect``).  A fragment tells
+what became of every entity: see ``_shape_map.py``.  For the others two
+module-level functions — :func:`snapshot_physical_groups` and
 :func:`remap_physical_groups` — implement a snapshot-then-remap
-pattern that every boolean call site wraps around the OCC call.
-Users never need to re-resolve labels after a boolean.
+pattern that the call site wraps around the OCC call.  It looks for
+the faces, edges and points by their size and place, and can miss some.
 
 Naming convention
 -----------------
@@ -92,20 +93,20 @@ from apeGmsh._kernel._label_prefix import (  # noqa: F401
 # Boolean-safe PG preservation
 # =====================================================================
 #
-# Gmsh's OCC boolean operations (fragment, fuse, cut, intersect)
-# destroy physical group membership after synchronize().  These two
-# functions implement a snapshot-then-remap pattern that every boolean
-# call site must wrap around the OCC call:
+# Gmsh's OCC boolean operations destroy physical group membership after
+# synchronize().  For a fragment, call ``_shape_map.fragment``.  For fuse,
+# cut and intersect, these two functions implement a snapshot-then-remap
+# pattern that the call site must wrap around the OCC call:
 #
 #     snap = snapshot_physical_groups()
-#     result, result_map = gmsh.model.occ.fragment(obj, tool, ...)
+#     result, result_map = gmsh.model.occ.cut(obj, tool, ...)
 #     gmsh.model.occ.synchronize()
 #     remap_physical_groups(snap, obj + tool, result_map)
 #
 # Or use the context manager for simpler call sites:
 #
 #     with pg_preserved() as pg:
-#         result, result_map = gmsh.model.occ.fragment(obj, tool, ...)
+#         result, result_map = gmsh.model.occ.cut(obj, tool, ...)
 #         pg.set_result(obj + tool, result_map)
 # =====================================================================
 

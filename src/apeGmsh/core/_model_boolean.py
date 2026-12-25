@@ -8,6 +8,7 @@ from ._geometry_topology import sweep_dangling
 from ._helpers import Tag, resolve_to_dimtags
 from .Labels import pg_preserved
 from ._parts_fragmentation import parts_told
+from ._shape_map import Became, fragment
 from apeGmsh._types import DimTag, EntityRefs
 
 if TYPE_CHECKING:
@@ -135,7 +136,6 @@ class _Boolean:
         tool_dt = resolve_to_dimtags(
             tools, default_dim=default_dim, session=parent,
         )
-        fn      = getattr(gmsh.model.occ, fn_name)
 
         # Snapshot label names attached to inputs before the op.  Used
         # below when ``label=`` is set so we can drop the old labels
@@ -176,6 +176,11 @@ class _Boolean:
             parts, obj_dt + tool_dt,
         )
 
+        def rebuild() -> set[str]:
+            for inst, rebuild_fn in rebuild_targets:
+                rebuild_fn(parent, inst)
+            return skip_pg_names
+
         # Opt-in tolerance override (default None = current global
         # ``Geometry.ToleranceBoolean``).  Reuses the same context
         # manager the dedup / make_conformal paths use, so solid
@@ -184,41 +189,48 @@ class _Boolean:
         # ``chain_phase_guard`` idiom above and sidesteps any core
         # intra-package import-order concern.
         from ._model_queries import _temporary_tolerance
-        with pg_preserved() as pg, _temporary_tolerance(
+        with _temporary_tolerance(
             tolerance, keys=("Geometry.ToleranceBoolean",),
         ):
-            with parts_told(parent, obj_dt + tool_dt,
-                            f"g.model.boolean.{fn_name}()", fn_name) as told:
-                result, result_map = fn(
-                    obj_dt, tool_dt,
-                    removeObject=remove_object,
-                    removeTool=remove_tool,
-                )
-                if sync:
-                    gmsh.model.occ.synchronize()
-                told.result = result
-                # Nothing of a tool is in what a cut leaves.  Gmsh can say
-                # that it is, when a piece of an object now has its tag.
-                told.result_map = result_map if fn_name != 'cut' else (
-                    result_map[:len(obj_dt)]
-                    + [[] if remove_tool else [dt] for dt in tool_dt])
-            pg.set_result(
-                obj_dt + tool_dt, result_map,
-                result=result,
-                absorbed_into_result=absorbed,
-            )
-            if skip_pg_names:
-                pg.skip(skip_pg_names)
+            if fn_name == 'fragment':
+                result, result_map, became = fragment(
+                    parent, obj_dt, tool_dt, "g.model.boolean.fragment()",
+                    remove_object=remove_object, remove_tool=remove_tool,
+                    sync=sync, rebuild=rebuild)
+            else:
+                became = Became()
+                with pg_preserved() as pg:
+                    with parts_told(parent, obj_dt + tool_dt,
+                                    f"g.model.boolean.{fn_name}()", fn_name) as told:
+                        result, result_map = getattr(gmsh.model.occ, fn_name)(
+                            obj_dt, tool_dt,
+                            removeObject=remove_object,
+                            removeTool=remove_tool,
+                        )
+                        if sync:
+                            gmsh.model.occ.synchronize()
+                        told.result = result
+                        # Nothing of a tool is in what a cut leaves.  Gmsh can say
+                        # that it is, when a piece of an object now has its tag.
+                        told.result_map = result_map if fn_name != 'cut' else (
+                            result_map[:len(obj_dt)]
+                            + [[] if remove_tool else [dt] for dt in tool_dt])
+                    pg.set_result(
+                        obj_dt + tool_dt, result_map,
+                        result=result,
+                        absorbed_into_result=absorbed,
+                    )
+                    if skip_pg_names:
+                        pg.skip(skip_pg_names)
 
-            # Rebuild topology-derived PGs (e.g. DRM box line PGs)
-            # *inside* the pg_preserved block so the rebuilt PGs are
-            # created after the standard remap removed the stale
-            # snapshot entries and before the user observes any
-            # state.  Runs after ``parts_told`` because the
-            # rebuild reads ``inst.entities[3]`` to scope its
-            # boundary query.
-            for inst, rebuild_fn in rebuild_targets:
-                rebuild_fn(parent, inst)
+                    # Rebuild topology-derived PGs (e.g. DRM box line PGs)
+                    # *inside* the pg_preserved block so the rebuilt PGs are
+                    # created after the standard remap removed the stale
+                    # snapshot entries and before the user observes any
+                    # state.  Runs after ``parts_told`` because the
+                    # rebuild reads ``inst.entities[3]`` to scope its
+                    # boundary query.
+                    rebuild()
 
         # Clean up registry: remove consumed objects/tools.  For a
         # non-absorbing op the input's own ``result_map`` entry is the
@@ -244,7 +256,8 @@ class _Boolean:
         # survived.
         if sync:
             live = {(int(d), int(t)) for d, t in gmsh.model.getEntities()}
-            for dt in input_closure:
+            # ``became`` has the lines and points that lay in the inputs too.
+            for dt in input_closure | became.old.keys():
                 if dt not in live:
                     meta.pop(dt, None)
 
@@ -549,6 +562,15 @@ class _Boolean:
             column segments of ``fragment(slabs, columns, dim=2)``) are
             not listed; query them with ``gmsh.model.getEntities(1)``
             or through their labels.
+
+        Raises
+        ------
+        ValueError
+            If a shape in the call lies in, or bounds, a body that is not in
+            the call and that the other shapes would divide too.  The two
+            would come apart.  Nothing is changed.  Put that body in the call
+            as well, or use ``g.model.geometry.slice()``, which divides only
+            its targets.
         """
         result = self._bool_op(
             'fragment', objects, tools, dim,

@@ -9,9 +9,7 @@ import pandas as pd
 from ._helpers import _INT, DimTag, Tag, TagsLike, _is_dimtag_tuple
 from .Labels import (
     bind_held_labels,
-    pg_preserved,
     cleanup_label_pgs,
-    reconcile_label_pgs,
 )
 from ._parts_fragmentation import parts_told
 # selection-unification v2 P3-R / §6.3 M-CORRECTION (REVISED): only
@@ -59,10 +57,9 @@ def merge_duplicates(
     inputs = occ.getEntities(top)
     if len(inputs) < 2:     # gmsh fragments nothing below two entities
         return inputs, inputs, [[dt] for dt in inputs]
-    with parts_told(session, inputs,
-                    "g.model.queries.remove_duplicates()") as told:
-        result, images = occ.fragment(inputs, [])
-        told.result_map = images
+    from ._shape_map import fragment
+    result, images, _ = fragment(
+        session, inputs, [], "g.model.queries.remove_duplicates()")
     return inputs, result, images
 
 
@@ -223,9 +220,6 @@ class _Queries:
         for dt in stale_dts:
             del self._model._metadata[dt]
 
-        # Reconcile label PGs: walk them all and drop dead entity tags.
-        reconcile_label_pgs()
-
         after = {d: len(gmsh.model.getEntities(d)) for d in range(4)}
         removed = {d: before[d] - after[d] for d in range(4) if before[d] != after[d]}
         tol_str = f"tolerance={tolerance}" if tolerance is not None else ""
@@ -289,20 +283,19 @@ class _Queries:
         -------
         self — for method chaining
 
+        Raises
+        ------
+        ValueError
+            With ``dims``, if a shape lies in or on a body of a dimension that
+            is left out, and the other shapes would divide it too, as in
+            ``g.model.boolean.fragment()``.  Nothing is changed.
+
         Warnings
         --------
-        ``make_conformal()`` **renumbers OCC entities**. Any
-        :class:`Part` instances already constructed against the pre-fragment
-        model hold stale entity-tag dicts in their ``Instance.entities``
-        attribute, and a best-effort remap runs only for parts registered
-        on the session at call time. For correctness:
-
-        * **Preferred:** call ``make_conformal()`` *before* constructing
-          ``Part`` / ``Assembly`` instances.
-        * **Otherwise:** rebuild any ``Part`` instances after fragmenting.
-
-        Same caveat for hand-stored ``(dim, tag)`` references in user code —
-        fragment refreshes tags, so cached lookups will dangle.
+        ``make_conformal()`` **renumbers OCC entities**, so a tag that your
+        code stored before it can be gone or be another entity.  The parts of
+        ``g.parts``, the labels and the physical groups follow their shapes:
+        use their names instead of tags.
 
         Example
         -------
@@ -332,21 +325,15 @@ class _Queries:
             self._model._log("make_conformal(): no entities found, nothing to do")
             return self
 
-        with pg_preserved() as pg, \
-             _temporary_tolerance(tolerance, keys=("Geometry.ToleranceBoolean",)), \
-             parts_told(self._model._parent, all_dimtags,
-                        "g.model.queries.make_conformal()") as told:
-            _, result_map = gmsh.model.occ.fragment(
-                all_dimtags, [], removeObject=True, removeTool=True,
-            )
-            if sync:
-                gmsh.model.occ.synchronize()
-            pg.set_result(all_dimtags, result_map)
-            told.result_map = result_map
+        from ._shape_map import fragment
+        with _temporary_tolerance(
+                tolerance, keys=("Geometry.ToleranceBoolean",)):
+            fragment(self._model._parent, all_dimtags, [],
+                     "g.model.queries.make_conformal()", sync=sync)
 
         # Rebuild metadata from scratch — fragment renumbers entities.
         # Only kind/normal/point metadata is preserved; labels live
-        # in g.labels (Gmsh PGs) and are remapped by remap_physical_groups.
+        # in g.labels (Gmsh PGs), and fragment() took care of them.
         old_metadata = dict(self._model._metadata)
         self._model._metadata.clear()
         for d in range(4):

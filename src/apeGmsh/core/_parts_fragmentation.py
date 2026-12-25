@@ -4,17 +4,19 @@ from __future__ import annotations
 import itertools
 import warnings
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Iterable, Iterator, Sequence
 
 import gmsh
 import numpy as np
 
+from ._shape_map import fragment
 from .Labels import pg_preserved
 from apeGmsh._types import DimTag
 
 if TYPE_CHECKING:
     from ._parts_registry import Instance
+    from ._shape_map import Became
 
 
 class UnregisteredPartEntityWarning(UserWarning):
@@ -76,7 +78,7 @@ class _Entities:
     def __init__(self) -> None:
         self._occ: dict[DimTag, _Form | None] = dict.fromkeys(
             gmsh.model.occ.getEntities())
-        self._others: set[DimTag] | None = None
+        self._all: set[DimTag] | None = None
 
     def form(self, entity: DimTag) -> _Form | None:
         """None for an entity that the OCC kernel does not have."""
@@ -87,14 +89,17 @@ class _Entities:
             form = self._occ[entity] = _Form.of(*entity)
         return form
 
+    def __contains__(self, entity: DimTag) -> bool:
+        if self._all is None:
+            self._all = {*self._occ, *gmsh.model.getEntities()}
+        return entity in self._all
+
     def has(self, shape: "_Shape") -> bool:
         """Whether *shape* is there, as it was recorded."""
         now = self.form(shape.entity)
         if shape.form is not None:
             return now is not None and shape.form.same(now)
-        if self._others is None:
-            self._others = set(gmsh.model.getEntities())
-        return shape.entity in self._others
+        return shape.entity in self
 
 
 @dataclass(eq=False)
@@ -118,8 +123,6 @@ class _Told:
     """What an operation did: see :func:`parts_told`."""
     result_map: Sequence[Sequence[DimTag]] | None = None
     result: Sequence[DimTag] = ()
-    #: what became of entities that bound an input or lie in one, if known
-    sides: dict[DimTag, list[DimTag]] = field(default_factory=dict)
 
 
 @contextmanager
@@ -128,7 +131,8 @@ def parts_told(session: Any, inputs: Iterable[DimTag], by: str,
     """Tell ``g.parts`` what an operation on *inputs* does to its parts.
 
     Every operation that replaces, deletes or moves entities runs in one of
-    these.  *by* names it in the messages.  *op* is
+    these, except those of :func:`._shape_map.fragment`, which tells them
+    itself.  *by* names it in the messages.  *op* is
 
     * ``"fragment"``, ``"cut"``, ``"intersect"``, ``"fuse"``: put the map that
       Gmsh returns in ``told.result_map``, and for a fuse its entities in
@@ -161,8 +165,7 @@ def parts_told(session: Any, inputs: Iterable[DimTag], by: str,
         told.result_map = [[e] for e in given]
     if told.result_map is not None:
         parts._remap_from_result(
-            [*given, *told.sides], [*told.result_map, *told.sides.values()],
-            result=told.result, by=by, op=op)
+            given, told.result_map, result=told.result, by=by, op=op)
 
 
 def _read_sides(entities: list[DimTag],
@@ -227,6 +230,41 @@ class _PartsFragmentationMixin:
         def _compute_bbox(
             dimtags: list[DimTag],
         ) -> tuple[float, float, float, float, float, float] | None: ...
+
+    def _mark_lost(self) -> None:
+        """Mark the shapes that are not as recorded: something else than
+        apeGmsh changed them, whatever now has their tag."""
+        model = _Entities()
+        for inst in self._instances.values():
+            for s in inst._shapes:
+                s.lost = s.lost or not (s.replaced_by or model.has(s))
+
+    def _follow(self, became: "Became", by: str) -> None:
+        """Give every part what a fragment made of its shapes."""
+        model = _Entities()
+        for inst in self._instances.values():
+            held = [(d, t) for d, ts in inst.entities.items() for t in ts]
+            shapes: dict[Any, _Shape] = {}
+            for s in inst._shapes:
+                now = [s]
+                if s.entity in became and not (s.lost or s.replaced_by):
+                    # A shape that the call keeps is of the part, and so are
+                    # its pieces.
+                    kept = s.entity in became.kept and model.has(s)
+                    now = [s] * kept + [
+                        _Shape(e, model.form(e), left=s.left)
+                        for e in became.of([s.entity], held)]
+                for n in now:
+                    first = shapes.setdefault(
+                        (n.entity, bool(n.lost or n.replaced_by)), n)
+                    first.left = first.left and n.left
+            if inst._shapes and not shapes:
+                inst._emptied_by = by
+            inst._shapes = list(shapes.values())
+            if any(e in became for e in held):
+                new = [e for e in became.of(held) if e in model]
+                for d in inst.entities:
+                    inst.entities[d] = sorted(t for k, t in new if k == d)
 
     def _before(self, inputs: list[DimTag], op: str) -> list[_Shape]:
         """The shapes that an operation on *inputs* can change.
@@ -416,7 +454,9 @@ class _PartsFragmentationMixin:
     def fragment_all(self, *, dim: int | None = None) -> list[int]:
         """Fragment all entities so interfaces become conformal.
 
-        Updates each Instance.entities in-place with post-fragment tags.
+        Updates each Instance.entities in-place with post-fragment tags,
+        also those of the faces, edges and points that bound its shapes.
+        Physical groups and labels follow their shapes in the same way.
 
         When the registry holds entities at multiple dimensions (e.g. a
         3D solid foundation plus a 2D shell wall sitting on its top
@@ -444,6 +484,13 @@ class _PartsFragmentationMixin:
             tags of the highest dim present so single-dim callers
             (the existing volume-only tests) see the same shape they
             used to.
+
+        Raises
+        ------
+        ValueError
+            With ``dim``, if one of its shapes lies in or on a body of another
+            dimension that the other shapes would divide too, as in
+            ``g.model.boolean.fragment()``.  Nothing is changed.
         """
         # ── Auto-detect dims ────────────────────────────────────────
         # Single-dim mode (legacy or explicit ``dim=``): the OCC
@@ -505,14 +552,8 @@ class _PartsFragmentationMixin:
         tool = list(all_ents[1:])
         input_ents = obj + tool
 
-        with pg_preserved() as pg, parts_told(
-                self._parent, input_ents, "g.parts.fragment_all()") as told:
-            result, result_map = gmsh.model.occ.fragment(
-                obj, tool, removeObject=True, removeTool=True,
-            )
-            gmsh.model.occ.synchronize()
-            pg.set_result(input_ents, result_map)
-            told.result_map = result_map
+        result, _, _ = fragment(
+            self._parent, obj, tool, "g.parts.fragment_all()")
 
         self._reap_consumed_metadata(input_ents)
 
@@ -606,14 +647,8 @@ class _PartsFragmentationMixin:
 
         input_ents = obj + tool
 
-        with pg_preserved() as pg, parts_told(
-                self._parent, input_ents, "g.parts.fragment_pair()") as told:
-            result, result_map = gmsh.model.occ.fragment(
-                obj, tool, removeObject=True, removeTool=True,
-            )
-            gmsh.model.occ.synchronize()
-            pg.set_result(input_ents, result_map)
-            told.result_map = result_map
+        result, _, _ = fragment(
+            self._parent, obj, tool, "g.parts.fragment_pair()")
 
         self._reap_consumed_metadata(input_ents)
 
