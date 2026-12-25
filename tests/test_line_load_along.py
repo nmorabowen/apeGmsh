@@ -437,7 +437,10 @@ def test_what_cannot_be_measured_raises(g):
     # each element its own nodes, as crack() leaves them
     discrete("loose", [(0, 0, 3), (1, 0, 3), (1, 0, 3), (4, 0, 3)],
              [(2, 3), (0, 1)])
+    discrete("closed, loose", [(0, 0, 4), (1, 0, 4), (0, 1, 4), (0, 0, 4)],
+             [(0, 1), (1, 2), (2, 3)])
     for name, match in (("both ways", "which end"), ("closed", "is closed"),
+                        ("closed, loose", "is closed"),
                         ("two", "not one path")):
         with pytest.raises(ValueError, match=f"Target '{name}'.*{match}"):
             _load(g, name, magnitude=10.0, span=(0.0, .5))

@@ -242,21 +242,17 @@ def _line_of(curve: int, edges: list[tuple], what: str) -> _Line:
     Neither their order nor their orientation has to be that of the curve.
     """
     nodes = {n: p for e in edges for n, p in ((e[2], e[4]), (e[3], e[5]))}
-    ends = [(e[2], e[3]) for e in edges]
-    path = _path(ends)
+    path = _path([(e[2], e[3]) for e in edges])
     if path is None:
         # crack() and a mesh from a file can give each element its own nodes
         points = list(nodes.values())
         place = dict(zip(nodes, _places(points, _tolerance(points))))
-        ends = [(place[m], place[n]) for m, n in ends]
-        path = _path(ends)
+        path = _path([(place[e[2]], place[e[3]]) for e in edges])
     if path is None:
         raise ValueError(
             f"{what}: the mesh elements of curve {curve} are not one path, so "
             f"a partial span or a ramp cannot be measured along it.")
-    (i, fwd), (j, fwd_j) = path[0], path[-1]
-    closed = ends[i][0 if fwd else 1] == ends[j][1 if fwd_j else 0]
-    path = _from_first_point(curve, path, closed, edges, what)
+    path = _from_first_point(curve, path, edges, what)
     (i, fwd), (j, fwd_j) = path[0], path[-1]
     return _Line(
         curve,
@@ -266,8 +262,7 @@ def _line_of(curve: int, edges: list[tuple], what: str) -> _Line:
 
 
 def _from_first_point(
-    curve: int, path: list[tuple[int, bool]], closed: bool,
-    edges: list[tuple], what: str,
+    curve: int, path: list[tuple[int, bool]], edges: list[tuple], what: str,
 ) -> list[tuple[int, bool]]:
     """*path* from the first point of *curve* to its last one.
 
@@ -282,9 +277,10 @@ def _from_first_point(
     tips = [np.array(gmsh.model.getValue(0, t, []))
             for _, t in gmsh.model.getBoundary(
                 [(1, curve)], combined=False, oriented=False)]
-    near = 1e3 * _tolerance([*begins, end])
+    tol = _tolerance([*begins, end])
+    near = 1e3 * tol
 
-    if closed:
+    if np.linalg.norm(begins[0] - end) <= tol:
         off = [float(np.linalg.norm(p - tips[0])) for p in begins] \
             if tips else [np.inf]
         if min(off) > near:
