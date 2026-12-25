@@ -380,7 +380,6 @@ def test_a_part_that_has_ended_changes_nothing():
     calls = [
         lambda: _box(p, 5),
         lambda: _box(p, 5, sync=False),
-        lambda: geometry.add_point(0, 0, 0),
         lambda: p.model.boolean.fragment([1], [1]),
         lambda: p.model.transforms.translate([(3, 1)], 1, 0, 0),
         lambda: p.model.queries.remove([1], dim=3),
@@ -388,12 +387,14 @@ def test_a_part_that_has_ended_changes_nothing():
         lambda: p.model.sync(),
         lambda: p.labels.add(3, [1], name="A"),
         lambda: p.physical.add(3, [1], name="A"),
-        lambda: p.edit.translate(1, 0, 0),
+        lambda: p.inspect.get_geometry_info(),
     ]
     before = gmsh.model.getEntities(), gmsh.model.getBoundingBox(3, 1)
     for call in calls:
         with pytest.raises(_session_mod.SessionModelError, match="'p' has ended"):
             call()
+    with pytest.raises(RuntimeError, match="requires an active session"):
+        p.edit.translate(1, 0, 0)
     gmsh.model.occ.synchronize()
     assert (gmsh.model.getEntities(), gmsh.model.getBoundingBox(3, 1)) == before
     assert gmsh.model.getPhysicalGroups() == []
@@ -403,10 +404,23 @@ def test_a_part_that_has_ended_changes_nothing():
     g.parts.add(p, label="a", translate=(5, 0, 0))
     g.parts.add(p.edit.copy(label="b"), label="b", translate=(10, 0, 0))
     assert _volumes() == [1, 2, 2]
+    # A composite kept in a variable draws first: the message says so.
+    with pytest.raises(_session_mod.SessionModelError,
+                       match="'p' has ended.*remove it there"):
+        geometry.add_box(20, 0, 0, 5, 1, 1)
     with p:
         _box(p, 7)
         assert _volumes() == [7]
     g.end()
+
+
+def test_an_ended_session_is_as_before_when_no_other_is_open():
+    with Part("p") as p:
+        _box(p, 2)
+    assert p.model.geometry is not None and p.labels is not None
+    with pytest.raises(Exception) as err:       # gmsh is not running
+        _box(p, 5)
+    assert not isinstance(err.value, _session_mod.SessionModelError)
 
 
 def test_what_an_ended_session_holds_can_be_read():
@@ -453,75 +467,60 @@ def test_fem_data_are_never_read_from_the_model_of_another_session():
 # A composite kept in a variable
 # ---------------------------------------------------------------------
 
-def test_a_kept_composite_is_refused_while_another_session_is_current():
+def test_a_change_through_a_kept_composite_is_refused():
+    """What changes a model is refused while another session is current, and
+    works again after that session has ended."""
     g = _open("g")
-    kept = dict(geometry=g.model.geometry, queries=g.model.queries,
-                model=g.model, labels=g.labels, parts=g.parts, mesh=g.mesh,
-                physical=g.physical, inspect=g.inspect)
-    kept["geometry"].add_box(0, 0, 0, 1, 1, 1, label="A")
-    g.parts.register("inst", [(3, 1)])
+    kept = dict(model=g.model, labels=g.labels, physical=g.physical,
+                sections=g.sections, mesh=g.mesh)
+    _box(g, 1, label="A")
     calls = [
-        lambda k: k["queries"].bounding_box(1),
-        lambda k: k["queries"].mass(1),
-        lambda k: k["model"].select(dim=3),
-        lambda k: k["labels"].entities("A", dim=3),
-        lambda k: k["labels"].get_all(),
-        lambda k: k["parts"].fuse_group(["inst"]),
-        lambda k: k["parts"].get("inst"),
-        lambda k: k["physical"].get_all(),
-        lambda k: k["inspect"].get_geometry_info(),
-        lambda k: k["mesh"].queries.get_nodes(),
-        lambda k: k["mesh"].field.box(
-            x_min=0, x_max=1, y_min=0, y_max=1, z_min=0, z_max=1,
-            size_in=1, size_out=1),
+        lambda k: k["model"].boolean.fragment([1], [1]),
+        lambda k: k["model"].transforms.translate([(3, 1)], 5, 0, 0),
+        lambda k: k["model"].queries.remove([1], dim=3),
+        lambda k: k["labels"].add(3, [1], name="B"),
+        lambda k: k["physical"].add(3, [1], name="B"),
+        lambda k: k["sections"].W_solid(label="w", **W),
+        lambda k: k["mesh"].generation.generate(3),
+        lambda k: k["mesh"].structured.set_transfinite_automatic(),
     ]
     with Part("p") as p:
         _box(p, 2)
-        edit = p.edit
+        before = gmsh.model.getEntities(), gmsh.model.getBoundingBox(3, 1)
         for call in calls:
             with pytest.raises(_session_mod.SessionModelError, match="'g'.*'p'"):
                 call(kept)
-        with pytest.raises(_session_mod.SessionModelError, match="'g'.*'p'"):
-            kept["geometry"].add_box(0, 0, 0, 3, 1, 1)
         gmsh.model.occ.synchronize()
-        assert _volumes() == [2]            # no shape was made here
-        assert g.model.queries.mass(1) == pytest.approx(1)
-        with pytest.raises(_session_mod.SessionModelError, match="'p'.*'g'"):
-            edit.translate(1, 0, 0)
+        assert (gmsh.model.getEntities(), gmsh.model.getBoundingBox(3, 1)) == before
+        assert gmsh.model.getPhysicalGroups() == []
+        assert len(gmsh.model.mesh.getNodes()[0]) == 0
+        assert g.model.queries.mass(1) == pytest.approx(1)   # from the session
     assert kept["labels"].entities("A", dim=3) == [1]
-    assert kept["queries"].mass(1) == pytest.approx(1)
-    kept["geometry"].add_box(5, 0, 0, 3, 1, 1)
+    kept["model"].geometry.add_box(5, 0, 0, 3, 1, 1)
     assert _volumes() == [1, 3]
     g.end()
 
 
-def test_a_kept_method_says_that_the_shape_is_there():
-    """``add = g.model.geometry.add_box`` is out of reach until the shape
-    is made: the message says where it is."""
+def test_a_kept_geometry_composite_says_that_the_shape_is_there():
+    """The check stands after the shape was made: the message says where
+    it is."""
     g = _open("g")
-    add = g.model.geometry.add_box
+    geometry = g.model.geometry
     with Part("p"):
         with pytest.raises(_session_mod.SessionModelError, match="'g'.*'p'.*remove it there"):
-            add(0, 0, 0, 1, 1, 1)
+            geometry.add_box(0, 0, 0, 1, 1, 1)
         assert _volumes() == [1]
+    assert _volumes() == []
     g.end()
 
 
-def test_the_classes_stay_as_they_are():
-    """The guard is in a subclass of the composite of a session, so tools
-    that read the API from the classes see the methods."""
-    import inspect
-
+def test_the_composites_are_of_their_own_classes():
     from apeGmsh.core._model_geometry import _Geometry
+    from apeGmsh.core._parts_registry import PartsRegistry
 
     g = _open("g")
-    geometry = g.model.geometry
-    assert isinstance(geometry, _Geometry)
-    assert type(geometry).__qualname__ == "_Geometry"
-    assert inspect.isfunction(vars(_Geometry)["add_box"])
-    assert type(geometry).add_box is _Geometry.add_box
-    assert geometry.add_box.__func__ is _Geometry.add_box
-    assert not hasattr(apeGmsh, "model")
+    assert type(g.parts) is PartsRegistry
+    assert type(g.model.geometry) is _Geometry
     g.end()
 
 
