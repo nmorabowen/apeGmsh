@@ -6,8 +6,7 @@ from typing import TYPE_CHECKING
 import gmsh
 
 from ._helpers import Tag, DimTag, resolve_to_dimtags
-from .Labels import pg_preserved_identity
-from ._parts_fragmentation import parts_told
+from ._shape_map import moved, same_tags
 from apeGmsh._types import EntityRefs
 
 if TYPE_CHECKING:
@@ -69,13 +68,12 @@ class _Transforms:
             g.model.transforms.translate(box, 5, 0, 0)
             g.model.transforms.translate("col.body", 0, 0, 5)
         """
-        with pg_preserved_identity():
-            dts = self._resolve_dt(tags, dim)
-            with parts_told(self._model._parent, dts,
-                            "g.model.transforms.translate()", "move"):
-                gmsh.model.occ.translate(dts, dx, dy, dz)
-                if sync:
-                    gmsh.model.occ.synchronize()
+        dts = self._resolve_dt(tags, dim)
+        with moved(self._model._parent, dts,
+                   "g.model.transforms.translate()") as dts:
+            gmsh.model.occ.translate(dts, dx, dy, dz)
+            if sync:
+                gmsh.model.occ.synchronize()
         self._model._log(f"translate by ({dx}, {dy}, {dz})")
         return self
 
@@ -100,18 +98,17 @@ class _Transforms:
         -------
         ``g.model.transforms.rotate(box, math.pi / 4, az=1)``
         """
-        with pg_preserved_identity():
-            dts = self._resolve_dt(tags, dim)
-            with parts_told(self._model._parent, dts,
-                            "g.model.transforms.rotate()", "move"):
-                gmsh.model.occ.rotate(
-                    dts,
-                    cx, cy, cz,
-                    ax, ay, az,
-                    angle,
-                )
-                if sync:
-                    gmsh.model.occ.synchronize()
+        dts = self._resolve_dt(tags, dim)
+        with moved(self._model._parent, dts,
+                   "g.model.transforms.rotate()") as dts:
+            gmsh.model.occ.rotate(
+                dts,
+                cx, cy, cz,
+                ax, ay, az,
+                angle,
+            )
+            if sync:
+                gmsh.model.occ.synchronize()
         self._model._log(
             f"rotate {math.degrees(angle):.2f}\u00b0 about axis=({ax},{ay},{az}) "
             f"through ({cx},{cy},{cz})"
@@ -137,17 +134,16 @@ class _Transforms:
         -------
         ``g.model.transforms.scale(box, 2, 2, 2)``   # uniform double
         """
-        with pg_preserved_identity():
-            dts = self._resolve_dt(tags, dim)
-            with parts_told(self._model._parent, dts,
-                            "g.model.transforms.scale()", "move"):
-                gmsh.model.occ.dilate(
-                    dts,
-                    cx, cy, cz,
-                    sx, sy, sz,
-                )
-                if sync:
-                    gmsh.model.occ.synchronize()
+        dts = self._resolve_dt(tags, dim)
+        with moved(self._model._parent, dts,
+                   "g.model.transforms.scale()") as dts:
+            gmsh.model.occ.dilate(
+                dts,
+                cx, cy, cz,
+                sx, sy, sz,
+            )
+            if sync:
+                gmsh.model.occ.synchronize()
         self._model._log(f"scale ({sx},{sy},{sz}) about ({cx},{cy},{cz})")
         return self
 
@@ -169,13 +165,12 @@ class _Transforms:
         -------
         ``g.model.transforms.mirror(box, 1, 0, 0, 0)``   # reflect through YZ plane
         """
-        with pg_preserved_identity():
-            dts = self._resolve_dt(tags, dim)
-            with parts_told(self._model._parent, dts,
-                            "g.model.transforms.mirror()", "move"):
-                gmsh.model.occ.mirror(dts, a, b, c, d)
-                if sync:
-                    gmsh.model.occ.synchronize()
+        dts = self._resolve_dt(tags, dim)
+        with moved(self._model._parent, dts,
+                   "g.model.transforms.mirror()") as dts:
+            gmsh.model.occ.mirror(dts, a, b, c, d)
+            if sync:
+                gmsh.model.occ.synchronize()
         self._model._log(f"mirror through plane {a}x + {b}y + {c}z + {d} = 0")
         return self
 
@@ -196,7 +191,7 @@ class _Transforms:
         -------
         ``copies = g.model.transforms.copy([box, sphere])``
         """
-        with pg_preserved_identity():
+        with same_tags(self._model._parent):
             new_dimtags = gmsh.model.occ.copy(self._resolve_dt(tags, dim))
             if sync:
                 gmsh.model.occ.synchronize()
@@ -257,7 +252,7 @@ class _Transforms:
         dt = self._resolve_dt(tags, dim)
         ne = num_elements if num_elements is not None else []
         ht = heights if heights is not None else []
-        with pg_preserved_identity():
+        with same_tags(self._model._parent):
             result: list[tuple[int, int]] = gmsh.model.occ.extrude(
                 dt, dx, dy, dz,
                 numElements=ne,
@@ -315,7 +310,7 @@ class _Transforms:
         dt = self._resolve_dt(tags, dim)
         ne = num_elements if num_elements is not None else []
         ht = heights if heights is not None else []
-        with pg_preserved_identity():
+        with same_tags(self._model._parent):
             result: list[tuple[int, int]] = gmsh.model.occ.revolve(
                 dt, x, y, z, ax, ay, az, angle,
                 numElements=ne,
@@ -397,7 +392,7 @@ class _Transforms:
             out     = g.model.transforms.sweep(section, path, label="curved_beam")
         """
         dt = self._resolve_dt(profiles, dim)
-        with pg_preserved_identity():
+        with same_tags(self._model._parent):
             result: list[tuple[int, int]] = gmsh.model.occ.addPipe(
                 dt, int(path), trihedron=trihedron,
             )
@@ -495,7 +490,7 @@ class _Transforms:
                 "thru_sections requires at least two wires (got "
                 f"{len(wires)})."
             )
-        with pg_preserved_identity():
+        with same_tags(self._model._parent):
             result: list[tuple[int, int]] = gmsh.model.occ.addThruSections(
                 list(wires),
                 makeSolid      = make_solid,

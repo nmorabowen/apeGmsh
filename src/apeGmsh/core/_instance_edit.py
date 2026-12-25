@@ -63,8 +63,11 @@ class InstanceEdit:
               op: str) -> AbstractContextManager[object]:
         """Tell the parts: this one, and those that share a shape with it."""
         from ._parts_fragmentation import parts_told
-        return parts_told(self._registry._parent, dimtags,
-                          f"edit.{verb}() of part {self._inst.label!r}", op)
+        from ._shape_map import moved
+        by = f"edit.{verb}() of part {self._inst.label!r}"
+        if op == "move":
+            return moved(self._registry._parent, dimtags, by)
+        return parts_told(self._registry._parent, dimtags, by, op)
 
     def _refresh_bbox(self) -> None:
         """Recompute the cached bounding box after a transform."""

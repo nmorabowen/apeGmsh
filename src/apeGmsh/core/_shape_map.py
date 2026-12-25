@@ -5,13 +5,15 @@ matter go into the call too:
 
 * :func:`fragment` passes what bounds the inputs, lower shapes first.  The map
   is then exact in every dimension, and the model is the same.
+* :func:`moved` walks what bounds a shape before and after, in the same order.
 
-With nothing named and no parts it only makes the call.
+With nothing named and no parts both only make the call.
 """
 from __future__ import annotations
 
 import warnings
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -112,6 +114,11 @@ class Became:
     #: on the first and on the second.  ``old`` does not have it.
     between: dict[DimTag, tuple[set[DimTag], set[DimTag]]] = field(
         default_factory=dict)
+    #: after a move, when the two sides of *between* are at two places: the
+    #: other sides of the shapes that did not move, and what was moved.
+    #: Otherwise the two are at one place, and a name must hold it once.
+    beyond: set[DimTag] = field(default_factory=set)
+    given: set[DimTag] = field(default_factory=set)
     _with: dict[DimTag, set[DimTag]] = field(default_factory=dict)
 
     def of(self, shapes: Iterable[DimTag]
@@ -126,11 +133,16 @@ class Became:
         known = [e for e in shapes if e in self.old]
         out = {e: None for e in shapes
                if e not in self.old and e not in self.between}
-        # It goes with the shape that the other sides are of.  Alone it stays.
+        # It goes with the shape that the other sides are of.  Alone it stays,
+        # unless it was moved itself.
+        beside = not self.beyond.isdisjoint(out)
         for e in shapes:
             if e in self.between:
                 on, off = self.between[e]
-                out.update(dict.fromkeys(sorted(on if known else off)))
+                mine = known or e in self.given and not beside
+                out.update(dict.fromkeys(sorted(
+                    (on if mine else set())
+                    | (off if beside or not mine else set()))))
         pieces = set().union(*(self.old[e] for e in known))
         fits = {n for p in pieces for n in self._with.get(p, ())
                 if self.new[n] <= pieces}
@@ -425,6 +437,76 @@ def _join(whole: set[DimTag], became: Became, cut: set[DimTag],
     for new in out.old.values():
         out.new.update((n, {n}) for n in new)
     return out
+
+
+def _in_order(shape: DimTag) -> list[tuple[DimTag, int]]:
+    """What bounds *shape* and lies in it, as Gmsh lists it, and how many
+    sides each has."""
+    d, t = shape
+    sides = [] if d == 0 else [
+        (int(k), abs(int(b))) for k, b in gmsh.model.getBoundary(
+            [shape], combined=False, oriented=False)]
+    if d > 1:
+        sides += [(int(k), int(b))
+                  for k, b in gmsh.model.mesh.getEmbedded(d, t)]
+    return [(shape, len(sides)), *(e for side in sides
+                                   for e in _in_order(side))]
+
+
+@contextmanager
+def moved(session: Any, inputs: Sequence[DimTag], by: str
+          ) -> Iterator[Sequence[DimTag]]:
+    """An operation that gives what bounds *inputs* and lies in them new tags.
+    An input that bounds or lies in another one can get a new tag too.
+
+    Gives the inputs in the order that Gmsh needs: after a solid and then a
+    bar in it, ``synchronize()`` can fail with ``Could not fix wire``."""
+    names = _Names(session)
+    if not names:
+        yield inputs
+        return
+    gmsh.model.occ.synchronize()
+    given = {(int(d), int(t)) for d, t in inputs}
+    # Gmsh can list the sides from another one than OCC, or have an embedding
+    # that only the mesh has, and that does not move: OCC decides.
+    ours = closure(given)
+    _read_again(ours | _above(ours))
+    gmsh.model.occ.synchronize()
+    ours = closure(given)
+    near = _above(ours)             # what shares a side with them
+    others = closure(near)
+    # The highest ones keep their tags: the rest is reached through them.
+    of_given = set().union(*(closure([e]) - {e} for e in given))
+    of_near = set().union(*(closure([e]) - {e} for e in near))
+    before = {e: _in_order(e) for e in (given - of_given) | (near - of_near)}
+    _read_again(ours | near)
+    try:
+        yield sorted(given)
+    finally:
+        gmsh.model.occ.synchronize()
+    on: dict[DimTag, set[DimTag]] = {}
+    off: dict[DimTag, set[DimTag]] = {}
+    for e, sides in before.items():
+        for (a, n), (b, m) in zip(sides, _in_order(e), strict=True):
+            if n != m:
+                raise RuntimeError(f"{by}: {e} has other sides now.")
+            (on if e in given else off).setdefault(a, set()).add(b)
+    became = Became({e: n for e, n in on.items() if e not in others},
+                    between={e: (on[e], off[e]) for e in on if e in others},
+                    beyond=others - ours, given=given)
+    # those of a neighbour have new tags too
+    became.old.update((e, n) for e, n in off.items() if e not in on
+                      and n != {e})
+    became.new = {n: {n} for new in became.old.values() for n in new}
+    _tell(session, names, became, by)
+
+
+@contextmanager
+def same_tags(session: Any) -> Iterator[None]:
+    """For a copy or an extrusion: ``synchronize()`` empties the groups."""
+    names = _Names(session, parts=False)
+    yield
+    names.follow(Became(), "the operation")
 
 
 def _tell(session: Any, names: _Names, became: Became, by: str,
