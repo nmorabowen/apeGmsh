@@ -104,6 +104,25 @@ class SectionsBuilder(_HasLogging):
     def __init__(self, parent: "_SessionBase") -> None:
         self._parent = parent
 
+    @contextmanager
+    def _others_kept(self):
+        """Keep the shapes that are in the model now.
+
+        ``slice()`` ends with a sweep of the whole model.  It deletes the
+        plates and lines that are not in ``_metadata`` and have no label or
+        group: the pieces of ``g.parts.fragment_all()``, raw gmsh shapes
+        (#3552).  In here they are in ``_metadata``.
+        """
+        meta = self._parent.model._metadata
+        gmsh.model.occ.synchronize()
+        others = [e for e in gmsh.model.getEntities() if e not in meta]
+        meta.update({e: {} for e in others})
+        try:
+            yield
+        finally:
+            for e in others:
+                meta.pop(e, None)
+
     def _extrude_and_slice(
         self,
         profile: list[int],
@@ -162,7 +181,8 @@ class SectionsBuilder(_HasLogging):
         known = set(meta)
 
         # Creates geometry + labels directly in the current session
-        shapes = build_fn()
+        with self._others_kept():
+            shapes = build_fn()
         entities = _with_bounds(shapes)
 
         # OCC operations (add_rectangle, extrude, fragment, …) create

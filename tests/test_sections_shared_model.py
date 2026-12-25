@@ -170,13 +170,19 @@ def test_the_first_section(g, kind, placed):
 @pytest.mark.parametrize("other", OTHERS)
 @pytest.mark.parametrize("kind", BUILDERS)
 def test_the_section_and_the_others(g, alone, kind, other, placed):
-    want = alone(kind, placed)
     OTHERS[other](g, kind)
     for d in range(4):      # a label and a group on all that is there
         tags = [t for _, t in gmsh.model.getEntities(d)]
         if tags:
             g.labels.add(d, tags, name=f"old{d}")
             g.physical.add(d, tags, name=f"group{d}")
+    _add_and_compare(g, alone, kind, placed)
+
+
+def _add_and_compare(g, alone, kind, placed):
+    """Rule 1: the section is that of an empty model, and what was in the
+    model is the same as before."""
+    want = alone(kind, placed)
     before = _model(g)
 
     inst = _add(g, kind, placed=placed)
@@ -186,9 +192,81 @@ def test_the_section_and_the_others(g, alone, kind, other, placed):
     after = _model(g)
     assert set(after["entities"]) == set(before["entities"]) | own
     assert not own & set(before["entities"])
-    assert before["registered"] <= after["registered"]
+    assert before["registered"] <= after["registered"] \
+        <= before["registered"] | own
     for what in ("entities", "bounds", "labels", "groups", "parts"):
         assert {k: after[what].get(k) for k in before[what]} == before[what]
+
+
+# Shapes that nothing names: ``slice()`` deleted the plates and lines.
+
+def _slab_on_columns(g):
+    with g.parts.part("slab"):
+        g.model.geometry.add_rectangle(-1, -1, .5, 6, 2)
+    _add(g, "W_solid", "c1")
+    _add(g, "W_solid", "c2", translate=(4., 0, 0))
+    g.parts.fragment_all()
+
+
+def _slabs_that_overlap(g):
+    for x in (-1, 1):
+        with g.parts.part(f"slab{x}"):
+            g.model.geometry.add_rectangle(x, -1, 0, 4, 4)
+    g.parts.fragment_all()
+
+
+def _braces_that_cross(g):
+    add = g.model.geometry
+    for a, b in ((0, 3), (3, 0)):
+        with g.parts.part(f"brace{a}"):
+            add.add_line(add.add_point(a, 0, 0), add.add_point(b, 0, 3))
+    g.parts.fragment_all()
+
+
+def _raw(g):
+    occ = gmsh.model.occ
+    occ.addRectangle(-1, -1, 0, 3, 3)
+    occ.addLine(occ.addPoint(0, 0, 0), occ.addPoint(0, 0, 2))
+    occ.addPoint(5, 5, 5)
+    occ.addBox(5, 0, 0, 1, 1, 1)
+    occ.synchronize()
+
+
+UNNAMED = {"slab": _slab_on_columns, "slabs": _slabs_that_overlap,
+           "braces": _braces_that_cross, "raw": _raw}
+
+
+@pytest.mark.parametrize("placed", (False, True), ids=("origin", "placed"))
+@pytest.mark.parametrize("other", UNNAMED)
+@pytest.mark.parametrize("kind", BUILDERS)
+def test_the_section_and_shapes_without_a_name(g, alone, kind, other, placed):
+    UNNAMED[other](g)
+    dim = 1 if other == "braces" else 2
+    names = g.labels._names_by_entity()
+    assert any(e not in g.model._metadata and e not in names
+               and not len(gmsh.model.getAdjacencies(*e)[0])
+               for e in gmsh.model.getEntities(dim))
+    _add_and_compare(g, alone, kind, placed)
+
+
+def test_a_raw_plate_that_is_not_synchronized(g):
+    gmsh.model.occ.addRectangle(5, 5, 0, 2, 2)
+    _add(g, "W_solid")
+    assert [gmsh.model.occ.getMass(2, t) for _, t in gmsh.model.getEntities(2)
+            if not len(gmsh.model.getAdjacencies(2, t)[0])] \
+        == pytest.approx([4.])
+
+
+def test_the_mesh_of_a_slab_after_one_more_section(g):
+    _slab_on_columns(g)
+    _add(g, "W_solid", translate=(9., 0, 0))
+    g.mesh.sizing.set_global_size(.5)
+    g.mesh.generation.generate(3)
+    meshed = 0.
+    for t in g.parts.get("slab").entities[2]:
+        for tags in gmsh.model.mesh.getElements(2, t)[1]:
+            meshed += sum(gmsh.model.mesh.getElementQualities(tags, "volume"))
+    assert meshed == pytest.approx(12.)
 
 
 @pytest.mark.parametrize("kind", BUILDERS)
