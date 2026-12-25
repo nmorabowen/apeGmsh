@@ -68,7 +68,9 @@ target everything by the physical-group names above (`"Steel"`,
   *not* flagged — shell models import that way on purpose. On a *raw*
   import apeGmsh already emits a `WarnGeomImportHealth` advisory for you.
 - **`dedupe=True`** merges coincident entities that STEP assemblies
-  often repeat across bodies. Runs after healing when both are set.
+  often repeat across bodies. Runs after healing when both are set. It is
+  `g.model.queries.remove_duplicates()` and acts on the whole model, not
+  only on the file; a number sets the tolerance.
 - **STEP carries no physical groups.** After `load_step` you always
   define your own. Need named regions to survive the CAD round-trip?
   Export to `.msh` from Gmsh, or use DXF layers (`load_dxf`).

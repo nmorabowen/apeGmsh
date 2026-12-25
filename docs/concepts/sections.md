@@ -60,7 +60,9 @@ Two knobs matter in practice. `translate` and `rotate` place the section
 (built at the origin, using the same axis–angle convention as
 `g.model.transforms.rotate`), and `lc` sets a local target element size on
 the section's points — the default imposes no constraint, so the global size
-governs unless you say otherwise. After placing several members you
+governs unless you say otherwise. A section is the same shape whatever the
+model already holds, and it leaves the other shapes as they are, also where it
+stands on top of them. After placing several members you
 `g.parts.fragment_all()` for a conformal mesh at the joints, exactly as with
 any other geometry.
 

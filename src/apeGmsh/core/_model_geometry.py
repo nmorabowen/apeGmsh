@@ -6,7 +6,9 @@ import gmsh
 import numpy as np
 from numpy import ndarray
 
-from ._geometry_topology import sweep_dangling
+from ._geometry_topology import (
+    carried_along, follow, only_a_tool, others, own_entities, sweep_cut,
+    sweep_dangling)
 from ._helpers import DimTag, EntityRef, Tag
 from .Labels import pg_preserved
 from ._parts_fragmentation import parts_told
@@ -1720,14 +1722,16 @@ class _Geometry:
         Parameters
         ----------
         point : array-like of 3 floats
-            A point on the plane.  The square is centred here.
+            A point on the plane.
         normal_vector : array-like of 3 floats
             Plane normal.  Need not be unit-length — it is normalised
             internally.
         size : float, optional
-            Edge length of the square.  When ``None`` (default), size
-            is picked as ``2 × max(model_bbox_diagonal, 1.0)`` so the
-            square comfortably overhangs the current model.
+            Edge length of the square, which is then centred on
+            ``point``.  When ``None`` (default), the square covers the
+            whole model, wherever it stands: its edge is
+            ``2 × max(model_bbox_diagonal, 1.0)`` and its centre is the
+            point of the plane nearest to the middle of the model.
         label : str, optional
             Human-readable label stored in the internal registry.
         sync : bool, optional
@@ -1763,6 +1767,11 @@ class _Geometry:
             xmin, ymin, zmin, xmax, ymax, zmax = gmsh.model.getBoundingBox(-1, -1)
             diag = float(np.linalg.norm([xmax - xmin, ymax - ymin, zmax - zmin]))
             size = 2.0 * max(diag, 1.0)
+            to_middle = np.array(
+                [xmin + xmax, ymin + ymax, zmin + zmax]) / 2.0 - p
+            centre = p + to_middle - np.dot(to_middle, n) * n
+        else:
+            centre = p
 
         # Orthonormal basis (u, v) spanning the plane.  v does not need
         # explicit normalisation: if ``n`` and ``u`` are unit and
@@ -1777,7 +1786,7 @@ class _Geometry:
 
         half = size / 2.0
         corner_coeffs = [(-half, -half), (half, -half), (half, half), (-half, half)]
-        corners = [p + a * u + b * v for a, b in corner_coeffs]
+        corners = [centre + a * u + b * v for a, b in corner_coeffs]
 
         # Delegate to the existing BRep primitives so the new points,
         # lines, loop, and surface all flow through ``_register`` /
@@ -1834,7 +1843,8 @@ class _Geometry:
         """
         Add an axis-aligned cutting plane, optionally tilted by a rotation.
 
-        Convenience wrapper around :meth:`add_cutting_plane`.  The plane is
+        Convenience wrapper around :meth:`add_cutting_plane`; the surface
+        covers the whole model, wherever it stands.  The plane is
         initially defined as **normal to** ``axis`` (so ``axis='z'`` produces
         a horizontal XY-plane).  It is then:
 
@@ -2087,12 +2097,9 @@ class _Geometry:
         "above/below" semantics should use :meth:`cut_by_plane` (which
         delegates here and adds the classification step).
 
-        After the fragment, :func:`sweep_dangling` reaps any free-floating
-        dim<=2 entities that bound no surviving volume (so callers never
-        see the cutting plane's corner points / edges / trimmed surface
-        as orphans), plus any stale ``_metadata`` entry whose tag was
-        consumed by OCC.  When ``keep_surface=False`` the tool surface
-        itself is forced into the sweep's removal set.
+        With ``keep_surface=False`` the pieces of the surface that bound
+        no solid are removed after the cut, with their edges and points.
+        Every other shape of the model stays as it is.
 
         Parameters
         ----------
@@ -2165,6 +2172,13 @@ class _Geometry:
         tool_dt = [(2, int(surf_tag))]
 
         from ._model_queries import _temporary_tolerance
+        own = set() if keep_surface else own_entities(tool_dt[0])
+        # What else bounds or is an edge of the tool would go with it, so
+        # then the tool is removed after the cut and not by it.
+        with_cut = not keep_surface and only_a_tool(self._model, tool_dt[0])
+        carried = (carried_along(self._model, obj_dt)
+                   if remove_original else {})
+        rest = others([*obj_dt, *carried], own)
         with pg_preserved() as pg, _temporary_tolerance(
             tolerance, keys=("Geometry.ToleranceBoolean",),
         ), parts_told(
@@ -2172,23 +2186,25 @@ class _Geometry:
             "g.model.geometry.cut_by_surface()",
         ) as told:
             out_dimtags, result_map = gmsh.model.occ.fragment(
-                obj_dt,
+                [*obj_dt, *carried],
                 tool_dt,
                 removeObject=remove_original,
-                removeTool=not keep_surface,
+                removeTool=with_cut,
             )
             # Always sync before PG remap — remap needs topology visible.
             gmsh.model.occ.synchronize()
-            pg.set_result(obj_dt + tool_dt, result_map)
-            told.result_map = result_map
+            for dt in [*(obj_dt if remove_original else ()), *own]:
+                self._model._metadata.pop(dt, None)
+            sides = follow(self._model, carried,
+                           result_map[len(obj_dt):-1], rest)
+            result_map = [*result_map[:len(obj_dt)], result_map[-1]]
+            pg.set_result([*obj_dt, *tool_dt, *sides],
+                          [*result_map, *sides.values()])
+            told.result_map, told.sides = result_map, sides
 
         new_volume_tags: list[Tag] = [
             int(t) for (d, t) in out_dimtags if d == 3
         ]
-
-        if remove_original:
-            for t in solid_tags:
-                self._model._metadata.pop((3, int(t)), None)
 
         # Register metadata for new fragments. Label= is only passed
         # when the user explicitly provided one; inherited labels are
@@ -2198,18 +2214,17 @@ class _Geometry:
 
         if keep_surface:
             surviving_surfaces = [
-                int(t) for (d, t) in out_dimtags if d == 2
+                int(t) for (d, t) in out_dimtags
+                if d == 2 and (d, t) in result_map[-1]
             ]
             for t in surviving_surfaces:
                 if (2, t) not in self._model._metadata:
                     self._model._register(2, t, None, 'cut_interface')
 
-        # Reap any free-floating dim<=2 entities OCC left behind.
-        # When the surface is being consumed, force its removal —
-        # add_cutting_plane registers it in _metadata so the default
-        # user-intentional check would preserve it.
-        also = None if keep_surface else {(2, int(surf_tag))}
-        sweep_dangling(self._model, also_remove=also)
+        sweep_cut(self._model, rest, out_dimtags if keep_surface else
+                  [e for m in result_map[:len(obj_dt)] for e in m],
+                  [] if keep_surface else
+                  [*([] if with_cut else tool_dt), *result_map[-1]])
 
         self._model._log(
             f"cut_by_surface(solids={solid_tags}, surface={int(surf_tag)}) "
@@ -2596,6 +2611,24 @@ class _Geometry:
             )
         return dts
 
+    @staticmethod
+    def _meets_axis_plane(
+        targets: list[DimTag], plane_tag: int, axis: Literal['x', 'y', 'z'],
+        coord: float,
+    ) -> bool:
+        """Whether the surface *plane_tag*, in the plane ``axis = coord``,
+        cuts or touches a target."""
+        i = _AXIS_IDX[axis]
+        occ = gmsh.model.occ
+        for d, t in targets:
+            # The box that OCC gives for a bent shape can be too large.
+            box = occ.getBoundingBox(int(d), int(t))
+            if (box[i] - 1e-6 <= coord <= box[i + 3] + 1e-6
+                    and occ.getDistance(2, plane_tag, int(d), int(t))[0]
+                    <= 1e-6):
+                return True
+        return False
+
     def _fragment_targets(
         self,
         obj_dimtags: list[DimTag],
@@ -2610,10 +2643,9 @@ class _Geometry:
         OCC ``fragment`` with the plane as the tool (always consumed),
         preserves physical groups / labels across the split, drops the
         consumed originals from ``_metadata`` and registers each new
-        fragment at its own dimension (so the orphan sweep keeps sliced
-        surfaces / curves, which bound no volume).  Returns the new
-        fragment ``(dim, tag)`` pairs that descend from the *objects*
-        (the trimmed plane remnants are left for the sweep).
+        fragment at its own dimension, and removes the rest of the plane.
+        Returns the new fragment ``(dim, tag)`` pairs that descend from
+        the *objects*.
 
         The OCC ``fragment`` result map — parallel to ``obj_dt + tool_dt``
         — is the only reliable way to separate object fragments from the
@@ -2628,17 +2660,27 @@ class _Geometry:
 
         from ._model_queries import _temporary_tolerance
         gmsh.model.occ.synchronize()
+        own = own_entities(tool_dt[0])
+        carried = carried_along(self._model, obj_dt)
+        rest = others([*obj_dt, *carried], own)
         with pg_preserved() as pg, _temporary_tolerance(
             tolerance, keys=("Geometry.ToleranceBoolean",),
         ), parts_told(
             self._model._parent, obj_dt + tool_dt, "g.model.geometry.slice()",
         ) as told:
             _, result_map = gmsh.model.occ.fragment(
-                obj_dt, tool_dt, removeObject=True, removeTool=True,
+                [*obj_dt, *carried], tool_dt,
+                removeObject=True, removeTool=True,
             )
             gmsh.model.occ.synchronize()
-            pg.set_result(obj_dt + tool_dt, result_map)
-            told.result_map = result_map
+            for dt in [*obj_dt, *own]:
+                self._model._metadata.pop(dt, None)
+            sides = follow(self._model, carried,
+                           result_map[len(obj_dt):-1], rest)
+            result_map = [*result_map[:len(obj_dt)], result_map[-1]]
+            pg.set_result([*obj_dt, *tool_dt, *sides],
+                          [*result_map, *sides.values()])
+            told.result_map, told.sides = result_map, sides
 
         # result_map[i] is the child list of input i; take only the
         # object inputs (the first len(obj_dt) entries), keeping each
@@ -2652,11 +2694,10 @@ class _Geometry:
                     seen.add(dt)
                     new_dimtags.append(dt)
 
-        for d, t in obj_dt:
-            self._model._metadata.pop((d, t), None)
         for d, t in new_dimtags:
             self._model._register(d, t, label, 'slice_fragment')
 
+        sweep_cut(self._model, rest, new_dimtags, result_map[-1])
         return new_dimtags
 
     # ------------------------------------------------------------------
@@ -2681,12 +2722,15 @@ class _Geometry:
 
         Internally creates a temporary cutting plane, fragments the
         target entities, removes the cutting plane (and any trimmed
-        geometry it left behind), and returns the fragments.  Runs
-        :func:`sweep_dangling` after the cut so no orphaned dim<=2
-        geometry survives — even when the cutting plane is coincident
-        with an existing face of the operand.  If the plane is
+        geometry it left behind), and returns the fragments.  Every
+        entity that is not a target stays as it is; one that lies in a
+        target or bounds it is cut with it and keeps its label, group
+        and part.  If the plane is
         coincident with an existing face, :class:`WarnGeomCoincidentFace`
-        fires first as an advisory; the sweep cleans up regardless.
+        fires first as an advisory; the plane is removed regardless.
+        If the plane meets none of the targets, it cuts nothing and
+        :class:`WarnGeomSliceMissed` says so; targets that overlap are
+        still cut by each other.
 
         The plane location is given **either** as ``offset`` (signed
         distance from the global origin along the axis) **or** as
@@ -2786,6 +2830,8 @@ class _Geometry:
 
         # Read the plane geometry *before* the fragment consumes it.
         normal, plane_point = self._resolve_plane_normal(plane_tag, None)
+        missed = not self._meets_axis_plane(
+            obj_dimtags, plane_tag, axis, plane_point[_AXIS_IDX[axis]])
 
         new_dimtags = self._fragment_targets(
             obj_dimtags, plane_tag,
@@ -2793,13 +2839,24 @@ class _Geometry:
             tolerance=tolerance,
         )
 
+        if missed:
+            import warnings
+            from ._geometry_errors import WarnGeomSliceMissed
+            warnings.warn(
+                f"slice: the plane {axis} = {float(plane_point[_AXIS_IDX[axis]])} "
+                f"meets none of the {len(obj_dimtags)} target(s) and cuts "
+                f"none of them. Check offset= or point=.",
+                WarnGeomSliceMissed,
+                stacklevel=2,
+            )
+
         result: list[Tag] | tuple[list[Tag], list[Tag]]
         if classify:
             above, below = self._classify_fragments(
                 new_dimtags, normal, plane_point,
                 label_above=label, label_below=label,
             )
-            if not above or not below:
+            if not missed and (not above or not below):
                 import warnings
                 from ._geometry_errors import WarnGeomOneSidedCut
                 warnings.warn(
@@ -2814,11 +2871,6 @@ class _Geometry:
             result = ([t for _, t in above], [t for _, t in below])
         else:
             result = [t for _, t in new_dimtags]
-
-        # Reap the consumed cutting plane and any dim<=2 debris it left
-        # behind.  Registered fragments (including sliced surfaces /
-        # curves, which bound no volume) are protected by _metadata.
-        sweep_dangling(self._model, also_remove={(2, plane_tag)})
 
         if sync:
             gmsh.model.occ.synchronize()
@@ -2837,12 +2889,12 @@ class _Geometry:
     def find_orphans(self) -> dict[int, list[int]]:
         """Inspect the model for orphan geometry without modifying it.
 
-        Returns the dimtags that :meth:`remove_orphans` (and the
-        post-op sweep that runs internally inside
-        :meth:`slice` / :meth:`cut_by_surface` / :meth:`cut_by_plane`
-        / :meth:`_Boolean.fragment`) would reap: dim<=2 entities that
-        bound no registered volume and are not user-intentional (not
-        in ``model._metadata``, no label).
+        Returns the dimtags that :meth:`remove_orphans` (and
+        :meth:`_Boolean.fragment` with ``cleanup_free=True``) would
+        reap: dim<=2 entities that bound no registered volume and are
+        not user-intentional (not in ``model._metadata``, no label or
+        physical group, not a shape of a part).  What
+        ``g.model.queries.remove()`` leaves of a part is an orphan.
 
         Returns
         -------
@@ -2860,10 +2912,10 @@ class _Geometry:
     ) -> dict[int, list[int]]:
         """Run the orphan sweep manually.
 
-        Identical algorithm to the post-op sweep the cut / fragment
-        operations run internally — exposed so callers can clean up
-        after a hand-written OCC operation or after pickling /
-        re-loading geometry from a side channel.
+        Identical algorithm to the sweep that
+        ``g.model.boolean.fragment(cleanup_free=True)`` runs — exposed
+        so callers can clean up after a hand-written OCC operation or
+        after pickling / re-loading geometry from a side channel.
 
         Parameters
         ----------
