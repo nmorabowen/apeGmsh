@@ -14,8 +14,9 @@ left 4 m². The same happened after `fragment_pair()` and with shapes drawn with
   cylinder? Check loads and supports on it.** The name could lose pieces or go to another edge: the group of an arc of
   3.14 m named a straight edge of the slab. It now has all the pieces and nothing else. This is also so for a part that
   is a side of the solid, as a slab on a pedestal. `g.model.boolean` and `fragment_all()` do not change here.
-- A cut gives the same tags as before, with two exceptions: something lies in the solid that you cut, or two targets touch
-  without a joint and their faces and edges have names. Do you use tags after such a cut? Check them.
+- A cut gives the same tags as before, with three exceptions: something lies in the solid that you cut; two targets touch
+  without a joint and their faces and edges have names; or the plane only touches a bent solid, such as the side of a
+  cylinder, and a face of that solid has a name. Do you use tags after such a cut? Check them.
 - `fragment_all()` and `fragment_pair()` no longer leave records of edges and points that are gone, with which
   `generate()` stopped with `GeometryValidationError`.
 - A cut now removes only the cutting surface, if it does not stay, and what is left of it. A labelled cutting surface
