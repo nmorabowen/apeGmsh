@@ -62,6 +62,7 @@ export const BASE_EVENTS: readonly Event[] = [
   { type: "setDeform", on: false },
   { type: "setDeformScale", scale: 1 },
   { type: "setReferenceGhost", on: false },
+  { type: "setMissingMarkers", on: true },
   { type: "setColourBy", by: "group" },
   { type: "setContourRange", range: "history" },
   { type: "setContourCmap", cmap: "jet" },

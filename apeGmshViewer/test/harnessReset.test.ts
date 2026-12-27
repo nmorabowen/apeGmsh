@@ -27,7 +27,7 @@ const view = (s: State) => ({
   colourBy: s.visibility.colourBy,
   opacity: s.visibility.opacity,
   extrude: s.visibility.extrudeFrames,
-  deform: { on: s.deform.on, scale: s.deform.scale, ghost: s.deform.ghost },
+  deform: { on: s.deform.on, scale: s.deform.scale, ghost: s.deform.ghost, markers: s.deform.markers },
   contour: { source: s.contour.source, field: s.contour.field, component: s.contour.component, range: s.contour.range, gauss: s.contour.gauss, cmap: s.contour.cmap, levels: s.contour.levels, units: s.contour.targetUnits },
   lineDiagram: s.lineDiagram.on,
   cracks: s.cracks.on,
@@ -47,7 +47,7 @@ test("resetView: a store left by every kind of step comes back to the view the m
     const fresh = view(store.get());
     assert.deepEqual(fresh.phase, { kind: "mesh" });
     assert.equal(fresh.colourBy, "group");
-    assert.deepEqual(fresh.deform, { on: false, scale: 1, ghost: false });
+    assert.deepEqual(fresh.deform, { on: false, scale: 1, ghost: false, markers: true });
     assert.deepEqual(fresh.camera, POSE);
     const first = defaultPick(store.get().results!.stages[0]);
     assert.ok(first);
@@ -68,6 +68,7 @@ test("resetView: a store left by every kind of step comes back to the view the m
     store.dispatch({ type: "setDeform", on: true });
     store.dispatch({ type: "setDeformScale", scale: 10 });
     store.dispatch({ type: "setReferenceGhost", on: true });
+    store.dispatch({ type: "setMissingMarkers", on: false });
     store.dispatch({ type: "openWindow", window: "materials" });
     store.dispatch({ type: "addClipPlane", normal: [0, 0, 1] });
     store.dispatch({ type: "selectStage", index: 0 });

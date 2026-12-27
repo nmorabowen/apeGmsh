@@ -72,6 +72,11 @@ export class MissingMarkersLayer {
 
   sync(s: State, blobs: BlobStore, x: SceneInputs): void {
     const onGeometry = s.phase.at?.kind === "geometry";
+    // The user turned them off (the Deformed card's markers): nothing is placed, the count stays stated.
+    if (!s.deform.markers) {
+      this.root.visible = false;
+      return;
+    }
     const pts = s.mesh && x.drawn && x.positions ? missingMarkerPoints(x.positions, s.mesh, blobs, x.drawn) : [];
     const n = pts.length / 3;
     const ring = toHexNumber(themeTokens(x.theme).text);

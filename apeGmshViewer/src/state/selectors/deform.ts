@@ -36,7 +36,7 @@ export type DeformView =
   | ({ state: "loading" } & DeformDraw)
   /** every drawn node has a displacement */
   | ({ state: "ready"; drawn: number } & DeformDraw)
-  /** `missing` drawn nodes have none: drawn undeformed and marked, and the banner says how many */
+  /** `missing` drawn nodes have none: drawn undeformed, marked unless the user turned the markers off, and the banner says how many */
   | ({ state: "partial"; drawn: number; missing: number } & DeformDraw);
 
 /**
@@ -111,7 +111,7 @@ export function deformNotice(s: State): string | null {
   if (v.state === "partial") {
     return (
       `Deformed shape: ${v.missing.toLocaleString()} of ${v.drawn.toLocaleString()} drawn nodes have no displacement at this step ` +
-      "(not recorded, or NaN): they are drawn undeformed and marked, never moved by a displacement of 0."
+      `(not recorded, or NaN): they are drawn undeformed${s.deform.markers ? " and marked" : " (their markers are off)"}, never moved by a displacement of 0.`
     );
   }
   if (v.state === "refused") return `Deformed shape not drawn: ${v.reason}.`;

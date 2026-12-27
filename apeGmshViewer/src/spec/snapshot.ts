@@ -27,7 +27,7 @@ import { defaultOpacity } from "../state/reduce.ts";
 import type { BlobStore } from "../state/blobs.ts";
 import { cmapLabel, isBuiltinCmap, MAGNITUDE, specCmapOf } from "../state/contour.ts";
 import { hiddenByIsolate, hiddenElementsOf, elementsOfDecl } from "../state/search.ts";
-import { compareUserPickOf, compareUserRequestOf } from "../state/selectors.ts";
+import { compareUserPickOf, compareUserRequestOf, deformView } from "../state/selectors.ts";
 import type { Store } from "../state/store.ts";
 import type { BuildingView, CameraPose, DeclPath, Event, Offer, OfferIn, State, Vec3, ViewMemo } from "../state/types.ts";
 import type { ThemeMode } from "../theme/tokens.ts";
@@ -235,7 +235,7 @@ export function viewMemoOf(s: State, pose: CameraPose | null, model: string): Vi
     picks: s.selection.picks,
     visibility: s.visibility,
     contour: { source: c.source, field: c.field, component: c.component, gauss: c.gauss, range: c.range, fixed: c.fixed, cmap: c.cmap, levels: c.levels, sourceUnits: c.sourceUnits, targetUnits: c.targetUnits },
-    deform: { on: s.deform.on, scale: s.deform.scale, ghost: s.deform.ghost },
+    deform: { on: s.deform.on, scale: s.deform.scale, ghost: s.deform.ghost, markers: s.deform.markers },
     clip: { planes: s.clip.planes, applyCuts: s.clip.applyCuts, showGizmos: s.clip.showGizmos, cutFace: s.clip.cutFace, view: s.clip.view, showGrid: s.clip.showGrid },
     lineDiagram: s.lineDiagram.on,
     loads: s.loads.on,
@@ -318,6 +318,7 @@ export function restoreView(store: Store, memo: ViewMemo): void {
   d({ type: "setDeform", on: memo.deform.on });
   d({ type: "setDeformScale", scale: memo.deform.scale });
   d({ type: "setReferenceGhost", on: memo.deform.ghost });
+  d({ type: "setMissingMarkers", on: memo.deform.markers });
   // ADR 0143 S3: the building view goes first, so the memo's planes never meet the budget with the view shown now.
   d({ type: "clearBuildingView" });
   for (const p of store.get().clip.planes) d({ type: "removeClipPlane", id: p.id });
@@ -450,6 +451,7 @@ export function viewShotOf(s: State, pose: CameraPose): { shot: SpecShot; outsid
 
   // Maintainer ruling on #2651: v1 refuses the reference ghost, so a snapshot cannot carry it.
   if (s.deform.on && s.deform.ghost) outside.push("the reference ghost is on; apegmsh-view/1 does not draw it");
+  if (!s.deform.markers && deformView(s).state === "partial") outside.push("the markers on nodes with no displacement are off; apegmsh-view/1 draws them");
   if (s.deform.on && !results) outside.push("the deformed shape is on, with no results step to draw");
   const deform: SpecShot["deform"] = s.deform.on && results ? { scale: s.deform.scale, ghost: false } : null;
 

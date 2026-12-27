@@ -60,6 +60,7 @@ export const replayOf = (s: State): Event[] => [
   { type: "setDeformScale", scale: s.deform.scale },
   { type: "setDeform", on: s.deform.on },
   { type: "setReferenceGhost", on: s.deform.ghost },
+  { type: "setMissingMarkers", on: s.deform.markers },
   { type: "setPhase", at: s.phase.at! },
 ];
 
