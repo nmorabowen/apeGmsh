@@ -1860,7 +1860,8 @@ class LadrunoBondSlip(UniaxialMaterial):
     OpenSees command (Ladruno fork, ``MAT_TAG`` **33002**)::
 
         uniaxialMaterial LadrunoBondSlip tag tau_max s1 s2 s3 tau_f alpha \
-            [-Gf Gf] [-s0 s0]
+            [-Gf Gf] [-s0 s0] [-cyclic] [-cycFric r] [-cycE0 E0] \
+            [-implex] [-capTangent r]
 
     The CEB-FIP / Model Code 2010 monotonic backbone used as the axial
     slot of :class:`LadrunoEmbeddedRebar`: an optional initial linear
@@ -1905,6 +1906,30 @@ class LadrunoBondSlip(UniaxialMaterial):
     s0
         Optional initial-linear-segment slip (``-s0``; must satisfy
         ``0 < s0 < s1``). Omitted -> the fork default (``~0.1·s1``).
+    cyclic
+        ``-cyclic``: an Eligehausen-Popov-Bertero style cyclic rule (each
+        direction keeps its own peak slip; a damage law driven by the
+        dissipated bond energy). Default ``None`` (off, like ``False``):
+        reversals follow a friction slider at the peak stress.
+    cyc_fric
+        ``-cycFric r``: factor on the frictional stress under ``-cyclic``
+        (``>= 0``; fork default 1). Requires ``cyclic=True``.
+    cyc_E0
+        ``-cycE0 E0``: reference energy of the cyclic damage law (``> 0``;
+        fork default the area under the backbone up to ``s3``). Requires
+        ``cyclic=True``.
+    implex
+        ``-implex``: IMPL-EX integration of the softening branch, so the
+        reported tangent is never negative. Default ``None`` (off, like
+        ``False``).
+    cap_tangent
+        ``-capTangent r``: the tangent reported on a flat cap (friction,
+        plateau, IMPL-EX cap) is ``r·k0`` (``> 0``; fork default 1).
+        Requires ``cyclic=True`` or ``implex=True``.
+
+    The five cyclic / IMPL-EX options need a jaabell/OpenSees ``ladruño``
+    build at or after ``74657f85e``. An older build refuses the material
+    (``unknown option``) rather than ignoring them.
     """
 
     tau_max: float
@@ -1915,6 +1940,13 @@ class LadrunoBondSlip(UniaxialMaterial):
     alpha: float
     Gf: float | None = None
     s0: float | None = None
+    # ``None`` (off) rather than ``False``: an omitted option has no argv
+    # slot, so a default instance keeps its params_names (ADR 0114 Q4).
+    cyclic: bool | None = None
+    cyc_fric: float | None = None
+    cyc_E0: float | None = None
+    implex: bool | None = None
+    cap_tangent: float | None = None
 
     def __post_init__(self) -> None:
         if self.tau_max <= 0:
@@ -1944,6 +1976,37 @@ class LadrunoBondSlip(UniaxialMaterial):
                 "LadrunoBondSlip: s0 must satisfy 0 < s0 < s1, got "
                 f"s0={self.s0!r}, s1={self.s1!r}"
             )
+        # The fork only warns and ignores these without their mode; a
+        # setting that does nothing is refused here instead.
+        for label, val in (("cyc_fric", self.cyc_fric),
+                           ("cyc_E0", self.cyc_E0)):
+            if val is not None and not self.cyclic:
+                raise ValueError(
+                    f"LadrunoBondSlip: {label}={val!r} requires cyclic=True "
+                    f"(the fork ignores -cycFric/-cycE0 without -cyclic)."
+                )
+        if self.cyc_fric is not None and self.cyc_fric < 0:
+            raise ValueError(
+                f"LadrunoBondSlip: cyc_fric must be >= 0, got {self.cyc_fric!r}"
+            )
+        # 0 is the fork's "use the backbone area" sentinel, so an explicit
+        # value must be positive.
+        if self.cyc_E0 is not None and self.cyc_E0 <= 0:
+            raise ValueError(
+                f"LadrunoBondSlip: cyc_E0 must be > 0, got {self.cyc_E0!r}"
+            )
+        if self.cap_tangent is not None:
+            if not (self.cyclic or self.implex):
+                raise ValueError(
+                    f"LadrunoBondSlip: cap_tangent={self.cap_tangent!r} "
+                    f"requires cyclic=True or implex=True (the fork ignores "
+                    f"-capTangent otherwise)."
+                )
+            if self.cap_tangent <= 0:
+                raise ValueError(
+                    f"LadrunoBondSlip: cap_tangent must be > 0, got "
+                    f"{self.cap_tangent!r}"
+                )
 
     def _emit(self, emitter: Emitter, tag: int) -> None:
         args: list[float | str] = [
@@ -1953,6 +2016,16 @@ class LadrunoBondSlip(UniaxialMaterial):
             args += ["-Gf", self.Gf]
         if self.s0 is not None:
             args += ["-s0", self.s0]
+        if self.cyclic:
+            args.append("-cyclic")
+            if self.cyc_fric is not None:
+                args += ["-cycFric", self.cyc_fric]
+            if self.cyc_E0 is not None:
+                args += ["-cycE0", self.cyc_E0]
+        if self.implex:
+            args.append("-implex")
+        if self.cap_tangent is not None:
+            args += ["-capTangent", self.cap_tangent]
         emitter.uniaxialMaterial("LadrunoBondSlip", tag, *args)
 
     def dependencies(self) -> tuple[Primitive, ...]:
