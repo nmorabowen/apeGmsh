@@ -99,6 +99,7 @@ from apeGmsh.opensees.analysis.test import (
     EnergyIncr,
     FixedNumIter,
     LadrunoStabilizedUnbalance,
+    NormDispAndUnbalance,
     NormDispIncr,
     NormUnbalance,
     RelativeNormDispIncr,
@@ -776,6 +777,48 @@ class TestRelativeNormDispIncr:
             RelativeNormDispIncr(tol=0.0, max_iter=10)
 
 
+class TestNormDispAndUnbalance:
+    def test_emit(self) -> None:
+        # The order OpenSees reads: both tolerances, then the iterations.
+        e = RecordingEmitter()
+        NormDispAndUnbalance(
+            tol_disp=1e-6, tol_unbalance=1e-3, max_iter=10)._emit(e, tag=1)
+        assert e.calls == [
+            ("test", ("NormDispAndUnbalance", 1e-6, 1e-3, 10, 0, 2), {})
+        ]
+
+    def test_never_emits_max_incr(self) -> None:
+        # A second value after print_flag makes OpenSeesPy overwrite
+        # maxIter and printFlag, so the command ends at normType.
+        e = RecordingEmitter()
+        NormDispAndUnbalance(
+            tol_disp=1e-6, tol_unbalance=1e-3, max_iter=10, print_flag=1,
+        )._emit(e, tag=1)
+        assert e.calls[0][1][3:] == (10, 1, 2)
+
+    @pytest.mark.parametrize("name", ["tol_disp", "tol_unbalance"])
+    def test_zero_tol_raises(self, name: str) -> None:
+        tols = {"tol_disp": 1e-6, "tol_unbalance": 1e-3, name: 0.0}
+        with pytest.raises(ValueError, match=f"{name} must be > 0"):
+            NormDispAndUnbalance(**tols, max_iter=10)
+
+    def test_bad_max_iter_raises(self) -> None:
+        with pytest.raises(ValueError, match="max_iter must be >= 1"):
+            NormDispAndUnbalance(
+                tol_disp=1e-6, tol_unbalance=1e-3, max_iter=0)
+
+    def test_other_norms_are_refused(self) -> None:
+        # OpenSeesPy would drop the value and keep the 2-norm.
+        with pytest.raises(ValueError, match="OpenSeesPy ignores normType"):
+            NormDispAndUnbalance(
+                tol_disp=1e-6, tol_unbalance=1e-3, max_iter=10, norm_type=0)
+
+    def test_dependencies_empty(self) -> None:
+        assert NormDispAndUnbalance(
+            tol_disp=1e-6, tol_unbalance=1e-3, max_iter=10,
+        ).dependencies() == ()
+
+
 class TestTestNamespace:
     def test_norm_disp_incr(self) -> None:
         ops = _make_ops()
@@ -802,6 +845,13 @@ class TestTestNamespace:
         ops = _make_ops()
         t = ops.test.RelativeNormDispIncr(tol=1e-6, max_iter=10)
         assert isinstance(t, RelativeNormDispIncr)
+
+    def test_norm_disp_and_unbalance(self) -> None:
+        ops = _make_ops()
+        t = ops.test.NormDispAndUnbalance(
+            tol_disp=1e-6, tol_unbalance=1e-3, max_iter=10)
+        assert isinstance(t, NormDispAndUnbalance)
+        assert (t.tol_disp, t.tol_unbalance) == (1e-6, 1e-3)
 
 
 # ===========================================================================

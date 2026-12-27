@@ -989,6 +989,8 @@ _CHAIN_MEMBERS: "dict[str, dict[str, Any]]" = {
         "FixedNumIter": lambda o: o.test.FixedNumIter(max_iter=10),
         "RelativeNormDispIncr":
             lambda o: o.test.RelativeNormDispIncr(tol=1e-6, max_iter=10),
+        "NormDispAndUnbalance": lambda o: o.test.NormDispAndUnbalance(
+            tol_disp=1e-6, tol_unbalance=1e-3, max_iter=10),
         "LadrunoStabilizedUnbalance":
             lambda o: o.test.LadrunoStabilizedUnbalance(tol=1e-6, max_iter=10),
     },
@@ -1043,7 +1045,7 @@ _CHAIN_TOKENS: "dict[str, dict[str, tuple[str, ...]]]" = {
     "test": {
         "NormDispIncr": (), "NormUnbalance": (), "EnergyIncr": (),
         "FixedNumIter": (), "RelativeNormDispIncr": (),
-        "LadrunoStabilizedUnbalance": _FORK,
+        "NormDispAndUnbalance": (), "LadrunoStabilizedUnbalance": _FORK,
     },
     "constraints": {
         "Plain": (), "Penalty": (), "Transformation": (), "Lagrange": (),

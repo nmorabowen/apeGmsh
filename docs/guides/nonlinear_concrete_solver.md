@@ -113,6 +113,10 @@ ops.test.NormDispIncr(tol=1e-6, max_iter=20)          # tol is in MODEL length u
 ops.algorithm.KrylovNewton()
 ```
 
+`NormDispIncr` bounds the last correction, not the residual, so it can accept a step that is out of
+equilibrium. `ops.test.NormDispAndUnbalance(tol_disp=…, tol_unbalance=…, max_iter=…)` asks for both;
+`tol_unbalance` is in model force units.
+
 On a **Ladruno fork build with Intel MKL**, `ops.system.Pardiso()` is a drop-in swap for `UmfPack` —
 same unsymmetric storage, bit-identical results, but a threaded factorization. **On 3-D solid models
 the win compounds with size**, so the bigger your model the more it is the right call (fork ADR-75

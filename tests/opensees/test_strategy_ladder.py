@@ -455,3 +455,21 @@ def test_live_ladder_walks_every_rung_on_the_trial_refusal(
     assert rc == MATERIAL_REFUSED_RC
     assert ops.attempts == len(spec.rungs)
     assert len(emitter.strategy_events) == len(spec.rungs) - 1
+
+
+def test_live_ladder_restores_rung0_after_exhaustion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The live runner returns the failing rc, so the caller may cut its
+    # step and call analyze again.  That attempt must start from the
+    # chain's own algorithm, not from the last fallback.
+    ops = _FixedRcOps(MATERIAL_REFUSED_RC)
+    emitter = _live_on(ops, monkeypatch)
+    spec = _spec()
+    one_walk = [*spec.rungs[1:], spec.rungs[0]]
+
+    assert emitter.analyze(steps=1, strategy=spec) == MATERIAL_REFUSED_RC
+    assert ops.algorithms == one_walk
+
+    assert emitter.analyze(steps=1, strategy=spec) == MATERIAL_REFUSED_RC
+    assert ops.algorithms == one_walk * 2

@@ -17,6 +17,7 @@ OpenSees command shapes::
     test EnergyIncr          tol max_iter [print_flag norm_type]
     test FixedNumIter        max_iter    [print_flag norm_type]
     test RelativeNormDispIncr tol max_iter [print_flag norm_type]
+    test NormDispAndUnbalance tol_disp tol_unbalance max_iter [print_flag norm_type]
 
 Note: The file is named ``test.py`` to mirror the OpenSees command
 spelling (``ops.test.NormDispIncr``). Pytest's collection only matches
@@ -39,6 +40,7 @@ __all__ = [
     "EnergyIncr",
     "FixedNumIter",
     "RelativeNormDispIncr",
+    "NormDispAndUnbalance",
     "LadrunoStabilizedUnbalance",
 ]
 
@@ -212,6 +214,68 @@ class RelativeNormDispIncr(ConvergenceTest):
         emitter.test(
             "RelativeNormDispIncr",
             self.tol, self.max_iter, self.print_flag, self.norm_type,
+        )
+
+    def dependencies(self) -> tuple[Primitive, ...]:
+        return ()
+
+
+# ---------------------------------------------------------------------------
+# NormDispAndUnbalance — both the displacement increment and the residual
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class NormDispAndUnbalance(ConvergenceTest):
+    """``test NormDispAndUnbalance tolDisp tolUnbalance maxIter [pFlag normType]``.
+
+    Converges only when BOTH ``||du|| <= tol_disp`` and
+    ``||R|| <= tol_unbalance`` hold, so a step whose last correction is
+    small but whose residual is not is refused, as
+    :class:`NormDispIncr` alone would not do.
+
+    ``norm_type`` must stay 2.  OpenSeesPy (stock and fork) never reads a
+    lone ``normType`` for this test and keeps the 2-norm; only Tcl reads
+    it.  With ``normType`` and the optional ``maxIncr`` both given,
+    OpenSeesPy stores them over ``maxIter`` and ``printFlag``, so
+    ``maxIncr`` is not offered either.
+    """
+
+    tol_disp: float
+    tol_unbalance: float
+    max_iter: int
+    print_flag: int = 0
+    norm_type: int = 2
+
+    def __post_init__(self) -> None:
+        if self.tol_disp <= 0:
+            raise ValueError(
+                "NormDispAndUnbalance: tol_disp must be > 0, "
+                f"got {self.tol_disp}"
+            )
+        if self.tol_unbalance <= 0:
+            raise ValueError(
+                "NormDispAndUnbalance: tol_unbalance must be > 0, "
+                f"got {self.tol_unbalance}"
+            )
+        if self.max_iter < 1:
+            raise ValueError(
+                "NormDispAndUnbalance: max_iter must be >= 1, "
+                f"got {self.max_iter}"
+            )
+        if self.norm_type != 2:
+            raise ValueError(
+                "NormDispAndUnbalance: norm_type must be 2, "
+                f"got {self.norm_type}: OpenSeesPy ignores normType for "
+                "this test and always takes the 2-norm, so the Tcl and "
+                "Python runs of one model would differ"
+            )
+
+    def _emit(self, emitter: "Emitter", tag: int) -> None:
+        _ = tag
+        emitter.test(
+            "NormDispAndUnbalance",
+            self.tol_disp, self.tol_unbalance,
+            self.max_iter, self.print_flag, self.norm_type,
         )
 
     def dependencies(self) -> tuple[Primitive, ...]:

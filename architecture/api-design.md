@@ -84,6 +84,7 @@ ops
 │    .NormDispIncr(*, tol, max_iter, print_flag=0)
 │    .NormUnbalance(*, tol, max_iter, print_flag=0)
 │    .EnergyIncr(*, tol, max_iter, print_flag=0)
+│    .NormDispAndUnbalance(*, tol_disp, tol_unbalance, max_iter, print_flag=0)
 ├─ algorithm                   (namespace)
 │    .Newton(); .ModifiedNewton(); .NewtonLineSearch(...); ...
 ├─ integrator                  (namespace)

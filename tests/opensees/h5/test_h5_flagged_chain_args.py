@@ -97,3 +97,36 @@ def test_bare_solver_still_round_trips(tmp_path: Path) -> None:
     """No options → no ``*_args`` attr at all; the Newmark ``-form``
     tuple still exercises the mixed path on its own."""
     _round_trip({"_name": "UmfPack"}, tmp_path)
+
+
+def test_norm_disp_and_unbalance_round_trips(tmp_path: Path) -> None:
+    """Two float tolerances ahead of three ints: the decks and the decks
+    replayed from the archive all carry the same line."""
+    ops = apeSees(build_two_quad_fem(), default_orientation=None)
+    ops.model(ndm=2, ndf=2)
+    mat = ops.nDMaterial.ElasticIsotropic(E=1e6, nu=0.3, rho=0.0)
+    ops.element.FourNodeQuad(pg="Rock", thickness=1.0, material=mat)
+    ops.element.FourNodeQuad(pg="Fill", thickness=1.0, material=mat)
+    ops.fix(pg="Base", dofs=(1, 1))
+    ops.constraints.Plain()
+    ops.numberer.RCM()
+    ops.system.UmfPack()
+    ops.test.NormDispAndUnbalance(
+        tol_disp=1e-6, tol_unbalance=1e-3, max_iter=50)
+    ops.algorithm.Newton()
+    ops.integrator.LoadControl(dlam=0.1)
+    ops.analysis.Static()
+
+    ops.tcl(str(tmp_path / "bridge.tcl"), progress=False)
+    ops.py(str(tmp_path / "bridge.py"), progress=False)
+    ops.h5(str(tmp_path / "model.h5"))
+    model = OpenSeesModel.from_h5(str(tmp_path / "model.h5"))
+
+    tcl = "test NormDispAndUnbalance 1e-06 0.001 50 0 2"
+    py = "ops.test('NormDispAndUnbalance', 1e-06, 0.001, 50, 0, 2)"
+    for deck in ((tmp_path / "bridge.tcl").read_text(encoding="utf-8"),
+                 model.build("tcl")):
+        assert tcl in deck.splitlines()
+    for deck in ((tmp_path / "bridge.py").read_text(encoding="utf-8"),
+                 model.build("py")):
+        assert py in deck.splitlines()

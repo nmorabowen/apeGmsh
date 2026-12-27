@@ -169,12 +169,13 @@ class ManzariConvergenceTestWarning(UserWarning):
     """
 
 
-#: Convergence tests whose residual IS the displacement increment, and so
-#: inherit the stall.  ``EnergyIncr`` mixes the increment with the
+#: Convergence tests that must drive the displacement increment under its own
+#: tolerance, and so inherit the stall (``NormDispAndUnbalance`` asks for it
+#: as well as for the residual).  ``EnergyIncr`` mixes the increment with the
 #: unbalance and was measured to converge on the same deck, so it is not
 #: here; the force-residual tests are the recommendation, not the problem.
 _DISP_INCREMENT_TESTS: frozenset[str] = frozenset(
-    {"NormDispIncr", "RelativeNormDispIncr"}
+    {"NormDispIncr", "RelativeNormDispIncr", "NormDispAndUnbalance"}
 )
 
 

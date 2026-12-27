@@ -13,7 +13,8 @@ layout under ``SRC/analysis/``:
   SparseSYM, FullGeneral, Diagonal; fork-only threaded Pardiso;
   parallel MPIDiagonal, ParallelProfileSPD)
 * :mod:`.test`                — ``test <Type>`` (NormDispIncr,
-  NormUnbalance, EnergyIncr, FixedNumIter, RelativeNormDispIncr)
+  NormUnbalance, EnergyIncr, FixedNumIter, RelativeNormDispIncr,
+  NormDispAndUnbalance; fork-only LadrunoStabilizedUnbalance)
 * :mod:`.algorithm`           — ``algorithm <Type>`` (Linear, Newton,
   ModifiedNewton, NewtonLineSearch, KrylovNewton, BFGS, Broyden)
 * :mod:`.integrator`          — ``integrator <Type>`` (LoadControl,
@@ -113,6 +114,7 @@ from .test import (
     EnergyIncr,
     FixedNumIter,
     LadrunoStabilizedUnbalance,
+    NormDispAndUnbalance,
     NormDispIncr,
     NormUnbalance,
     RelativeNormDispIncr,
@@ -149,6 +151,7 @@ __all__ = [
     "EnergyIncr",
     "FixedNumIter",
     "RelativeNormDispIncr",
+    "NormDispAndUnbalance",
     "LadrunoStabilizedUnbalance",
     # algorithm
     "Linear",
