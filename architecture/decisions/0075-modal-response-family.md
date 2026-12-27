@@ -199,3 +199,12 @@ upstream — no gate. `_assert_fork_if_required` (OpenSeesTarget
   `Ladruno_implementation/LadrunoModalResponse_guide.md` /
   `LadrunoComplexEigen_guide.md` — the authoritative command
   surfaces and validation oracles.
+
+## Amendment — 2026-12-24 — the archive refuses these methods (#1841)
+
+Append-only. The emission contract and INV-2 say that H5 no-ops on every
+method this ADR adds. Since #3515, `H5Emitter` raises `H5RefusedVerb` for
+`modal_properties`, `modal_response_history`,
+`response_spectrum_analysis` and `eigen_feast`, naming the live call and
+`modal_deck`. There is still no schema bump. ADR 0114's amendment of the
+same date holds the reasons.
