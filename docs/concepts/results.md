@@ -113,6 +113,9 @@ for mode in results.modes:
 A mode shape is just a one-step nodal field, so everything you know about
 reading displacements applies verbatim — the
 [modal-analysis example](../examples/modal-analysis.md) runs this end to end.
+When the solver also wrote the element results of the modes into the `.ladruno`,
+`mode.elements` reads them the same way; otherwise an element read of a mode is
+refused.
 
 ## Reading fields — the same vocabulary you wrote with
 

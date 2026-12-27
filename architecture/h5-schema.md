@@ -2920,6 +2920,45 @@ an empty one, refuses the stamp, and a refused stamp leaves no file.
 `capture_live_modes` refuses an output path with an `.h5` suffix, the
 model archive's.
 
+#### Element results of the modes
+
+A solver may also write the element results of each mode, beside the shapes.
+apeGmsh reads them ([`results/readers/_ladruno_modes.py`](../src/apeGmsh/results/readers/_ladruno_modes.py))
+and does not write them; the fork recorder does not write them either.
+
+```
+MODEL_STAGE[<n>]/RESULTS/ON_ELEMENTS/MODES_OF_VIBRATION/DATA/STEP_<s>/
+    ├── MODE [M]                         int; the <k> of the MODE_<k> each row is, 0-based
+    ├── LAMBDA [M]                       float64; that shape's LAMBDA, to 1e-9 relative
+    └── <result>/<bucket>/               an ordinary element bucket, but
+        ├── ID [nElem x 1]
+        ├── COLUMN_MAP/
+        └── DATA [M x nElem x NUM_COLUMNS]   one row per entry of MODE, no STEP, no TIME
+```
+
+`STEP_<s>` is the step of the shapes, and `MODE` may hold the modes in any order.
+The values are the response to the shape **as written**, so one factor per mode
+(`Gamma Sa / omega^2` for a spectrum) scales its displacements and its forces
+alike. No unit scale applies to either (`Results.to_units` leaves a mode stage raw).
+
+A mode stage then answers `read_elements`, `read_line_stations`, `read_gauss` and
+their listings, and a combination over modes combines element forces by its own rule.
+It refuses, by name:
+
+- any element read, when the file has no such group (as before);
+- a component the group does not hold, and fibres, layers, active masks, energy
+  and envelopes always;
+- a mode that `MODE` does not list, though its shape still reads;
+- the whole set, when `MODE` or `LAMBDA` is missing, repeats a mode, names one with
+  no shape, or disagrees with a shape's `LAMBDA`, or when a `DATA` does not have one
+  row per mode.
+
+The stage that holds the modes ignores the group: it is no result of its own. In a
+partitioned set the parts merge as for any element result; a part without the group
+drops out, and a part that has it but misses the mode refuses. The `rf1` results
+fingerprint does not cover these values. The group's `DATA` is a group, not a
+dataset, so a reader that does not know it finds no streaming result there.
+
 ## `<stem>.user.h5`: user results (ADR 0130)
 
 The set's user file: combinations, the modal table, spectra, user results and
