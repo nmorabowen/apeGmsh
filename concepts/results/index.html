@@ -3763,7 +3763,10 @@ accessor hands them back as mode-scoped <code>Results</code>:</p>
 </span></code></pre></div>
 <p>A mode shape is just a one-step nodal field, so everything you know about
 reading displacements applies verbatim — the
-<a href="../../examples/modal-analysis/">modal-analysis example</a> runs this end to end.</p>
+<a href="../../examples/modal-analysis/">modal-analysis example</a> runs this end to end.
+When the solver also wrote the element results of the modes into the <code>.ladruno</code>,
+<code>mode.elements</code> reads them the same way; otherwise an element read of a mode is
+refused.</p>
 <h2 id="reading-fields-the-same-vocabulary-you-wrote-with">Reading fields — the same vocabulary you wrote with<a class="headerlink" href="#reading-fields-the-same-vocabulary-you-wrote-with" title="Permanent link">&para;</a></h2>
 <p>Reads go through a composite tree that mirrors the FEM broker: <code>results.nodes</code>
 for nodal fields, <code>results.elements</code> for per-element-node forces, and
