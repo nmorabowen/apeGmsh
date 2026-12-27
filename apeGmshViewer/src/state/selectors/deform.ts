@@ -3,6 +3,7 @@ import { type BlobRef, type State } from "../types.ts";
 import { displacementAxes } from "../deform.ts";
 import { resultsPairing } from "../activation.ts";
 import { combinationDeform, combinationSign, stepReadFailure } from "./internal.ts";
+import { referenceKeyOf } from "../reference.ts";
 
 // -- V4d: the deformed shape ----------------------------------------------------
 
@@ -66,7 +67,7 @@ export function deformOf(s: State): { ok: true; draw: DeformDraw } | { ok: false
   const axes = displacementAxes(st, s.ndm);
   if (!axes.ok) return { ok: false, state: axes.kind === "absent" ? "unavailable" : "refused", reason: axes.reason };
   if (!st.nodeIds) return { ok: false, state: "unavailable", reason: `the node ids of stage ${st.name || st.id} are not loaded` };
-  const disp = `read ${s.contour.reads}|${s.results.path}|${st.id}|${at.step}|mesh ${s.mesh.vertexNodes.tri.id}|${axes.datasets.join(",")}`;
+  const disp = `read ${s.contour.reads}|${s.results.path}|${st.id}|${at.step}|mesh ${s.mesh.vertexNodes.tri.id}|${axes.datasets.join(",")}${referenceKeyOf(s)}`;
   return {
     ok: true,
     draw: {

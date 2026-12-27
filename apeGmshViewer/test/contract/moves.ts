@@ -419,6 +419,8 @@ const lineDiagramOn: MoveGen = (c) => {
 
 /** Every control of the line diagram, set to two values it does not hold and put back: the sweep that proves each is read. */
 export function* lineDiagramSweep(state: () => State): Generator<Move> {
+  // Off first when a seeded walk left it on, so "on" turns the switch whatever the walk drew (ADR 0145 D7).
+  if (state().lineDiagram.on) yield move("line diagram off", { type: "setLineDiagram", on: false });
   yield move("line diagram on", { type: "setLineDiagram", on: true });
   for (const k of LINE_DIAGRAM_CONTROLS) {
     const held = state().lineDiagram;
@@ -532,6 +534,11 @@ const moves = {
     const n = here ? (stagesOf(c.state)[here.stage] ?? 0) : 0;
     const options = [...Array(n).keys()].filter((k) => k !== here?.step);
     return here && options.length > 0 ? move("setResultStep", { type: "setResultStep", step: pick(c.rng, options) }) : null;
+  },
+  setReference: (c) => {
+    const here = shown(c.state);
+    if (c.state.reference !== null && (!here || int(c.rng, 2) === 0)) return move("unpin the reference", { type: "setReference", at: null });
+    return here ? move(`pin ${here.stage}/${here.step}`, { type: "setReference", at: { stage: here.stage, step: here.step } }) : null;
   },
   selectStage: (c) => {
     const n = sequenceStages(c.state);
@@ -752,6 +759,7 @@ export const MOVES: Record<Event["type"], MoveGen | MoveSkip> = {
 
   // results.ts
   setResultStep: moves.setResultStep,
+  setReference: moves.setReference,
   resultsLoaded: { skip: FILES + "a results file was read" },
   resultStep: { skip: ANSWER + "the effects' status of the step read" },
   particleSetNamed: { skip: OTHER + "particles" },

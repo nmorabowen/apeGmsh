@@ -94,7 +94,12 @@ Then:
   and the banner says why (the file's own embedded `/model` is not drawn
   yet). A paired file adds **results** to the phase bar, with the time
   scrubber: the results stage, the step slider, the time, play/pause and
-  step -1/+1. Steps are read one at a time in the main process, when shown;
+  step -1/+1, and **pin ref**, which pins the step shown as the reference:
+  the deformed shape and every contour (displacement, strain, stress, a
+  derived scalar) then show the change from it, matched by node and element
+  id. A node or element the reference stage does not have (added after it)
+  counts from zero, the colours span the step shown, and the button names the
+  reference; a click unpins it. Steps are read one at a time in the main process, when shown;
   the file is closed after half a second without a read (so a writer can
   replace it), and a file that changed is re-read before any step is shown;
   the newest request wins. The viewport draws the undeformed mesh unless

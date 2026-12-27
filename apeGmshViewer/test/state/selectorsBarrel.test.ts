@@ -50,7 +50,7 @@ const BARREL_EXPORTS: readonly string[] = [
   "materialTestProtocolOf", "materialTestProtocolText", "materialTestSlotsOf", "materialTestStepsOf", "modelSummary", "noticesOf", "offsetRange",
   "orientationOf", "parseColourValue", "parseCustomCmap", "parseSearchText", "particleCardOf", "particleScaleOf", "pathSegments", "pickChainPlotAtS", "pickSummaryOf", "playMove",
   "principalFieldOf", "principalFieldsOf", "projectHoverNeedle", "rampCss", "rampParts", "rangeKindOf", "rangeOptionsOf", "reactionComponentsOf",
-  "reactionMomentComponentsOf", "recorderDecls", "refusalsOf", "requires3dFrame", "resolveFieldUnits", "resultsPairing", "roleLegendOf",
+  "reactionMomentComponentsOf", "recorderDecls", "referenceLabelOf", "refusalsOf", "requires3dFrame", "resolveFieldUnits", "resultsPairing", "roleLegendOf",
   "runSearchTerms", "sampleCmap", "savedSets", "scaleLabel", "screenExtrusionDirection", "scrubberRow", "searchResultsOf", "selectedElementsOf",
   "setKindOf", "setTargets", "shellCrackFieldOf", "shortValue", "signRampCss", "smartHingeSize", "sourceFailure", "sourceFor", "sourcesHeaderOf",
   "sourcesOf", "spectrumCasesOf", "spotlightViewOf", "springCountOf", "stageCount", "stageIdentity", "stopsOf", "summarizeDrawnBeams",

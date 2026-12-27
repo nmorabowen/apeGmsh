@@ -72,6 +72,8 @@ interface Context {
 
 /** The store paths the key and the measure read (probed in test/contract/lineRange.test.ts). */
 const RANGE_READS = [
+  // `deformView`'s key names a pinned reference (state/reference.ts).
+  "reference",
   // `lineDiagramKeysOf`: the file, the stage and step shown, the component picked.
   "lineDiagram.on",
   "lineDiagram.component",

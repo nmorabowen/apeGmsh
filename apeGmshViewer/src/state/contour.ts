@@ -24,6 +24,7 @@ import type { Combined } from "../combination/evaluate.ts";
 import { hexToRgb, OFFICE, type RGB } from "../theme/tokens.ts";
 import type { NodeTopology } from "./extrapolation.ts";
 import { DERIVED_SCALARS, derivedTensorOf, planeDigestOf, type DerivedName, type DerivedTensor, type TensorFamily } from "./tensor.ts";
+import { referenceKeyOf } from "./reference.ts";
 import { CMAP_NAMES, type BuiltinCmap, type ContourCmap, type CustomCmapId, type RampId, type ContourRange, type ContourScan, type ContourSource, type ContourState, type DeclPath, type Decl, type GaussGroup, type GaussMode, type ResultsStage, type State } from "./types.ts";
 export { CMAP_NAMES };
 
@@ -270,7 +271,18 @@ export function contourKeysOf(s: State): { step: string; scan: string } | null {
   // a model re-read with another plane type or ν measures and scans again, never reusing the old range.
   const derived = st && c.source === "element" ? elementComponentOf(st, c.field, c.component)?.component.derived : undefined;
   const component = derived ? `${c.component}|plane:${planeDigestOf(s.decls)}` : c.component;
-  return st ? contourKeys(s.results.path, st.id, at.step, field, component) : null;
+  if (!st) return null;
+  const keys = contourKeys(s.results.path, st.id, at.step, field, component);
+  // The step's values are relative to a pinned reference (state/reference.ts): its range is of those values.
+  return { ...keys, step: keys.step + referenceKeyOf(s) };
+}
+
+/**
+ * The range a contour of the results is coloured over: with a reference pinned, "history" is "this step",
+ * because the history is scanned as stored, never relative to the reference.
+ */
+export function rangeShownOf(s: Pick<State, "reference" | "contour">): Pick<ContourState, "range" | "fixed"> {
+  return s.reference && s.contour.range === "history" ? { range: "step", fixed: s.contour.fixed } : s.contour;
 }
 
 /** A component key as a sentence names it: `magnitude`, or the dataset name. */
@@ -696,7 +708,7 @@ export const RANGE_MODES: readonly { range: ContourRange; label: string }[] = [
  * no history"), and a difference ranges over the step shown; every other
  * contour ranges over its stage's history or the step shown, by the mode.
  */
-export type RangeKind = "steps" | "user" | "combination" | "difference";
+export type RangeKind = "steps" | "user" | "combination" | "difference" | "relative";
 
 /**
  * The range kind of the contour `contourView` (selectors.ts) draws, read from
@@ -709,6 +721,7 @@ export function rangeKindOf(s: State): RangeKind {
   if (s.variants.shown !== null) return "user";
   if (s.phase.at?.kind === "combination") return "combination";
   if (s.contour.source === "user") return "user";
+  if (s.reference) return "relative";
   return "steps";
 }
 
@@ -740,6 +753,9 @@ export function rangeOptionsOf(kind: RangeKind, range: ContourRange): readonly R
       break;
     case "difference":
       one = { label: "this step", title: "a difference is read at the step shown only: there is no history to range over", back: "step" };
+      break;
+    case "relative":
+      one = { label: "this step", title: "relative to the pinned reference, the colours span the step shown: the history is not scanned relative to it", back: "step" };
       break;
     default: {
       const unknown: never = kind;

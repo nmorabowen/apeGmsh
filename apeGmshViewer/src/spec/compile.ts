@@ -62,6 +62,8 @@ export const BASE_EVENTS: readonly Event[] = [
   { type: "setDeform", on: false },
   { type: "setDeformScale", scale: 1 },
   { type: "setReferenceGhost", on: false },
+  // apegmsh-view/1 has no reference key: a shot draws the values as stored.
+  { type: "setReference", at: null },
   { type: "setColourBy", by: "group" },
   { type: "setContourRange", range: "history" },
   { type: "setContourCmap", cmap: "jet" },

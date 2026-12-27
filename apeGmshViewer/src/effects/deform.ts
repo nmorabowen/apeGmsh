@@ -99,6 +99,8 @@ export function deformJob(blobs: BlobStore, step: () => StepData | null): JobSpe
       "decls",
       "sequence",
       "stageElements",
+      // A pinned reference: the displacement key names it (state/reference.ts).
+      "reference",
     ],
     // The key names the results read, the step, the mesh (its blob ids) and the hidden set; what it cannot name is the model's reads the drawn set is made
     // from (`elementMaskOf` -> `inactiveElements` -> `activationNow`): the groups and elements, and the stage activation. (`lineage` and the model's zone

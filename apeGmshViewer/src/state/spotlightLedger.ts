@@ -147,6 +147,7 @@ export const SPOTLIGHT_EVENT_LEDGER: { readonly [K in EventType]: EventLedgerEnt
   setColourBy: { kind: "expose", command: "set-colour-by", description: "Set mesh colouring mode (by group, by role, or contour)" },
   setPhase: { kind: "expose", command: "set-phase", description: "Switch phase on the phase axis (geometry, mesh, or results stage)" },
   setResultStep: { kind: "expose", command: "set-result-step", description: "Jump to a results time step" },
+  setReference: { kind: "expose", command: "toggle-reference", description: "Pin the results step shown as the reference the deformed shape and contours are measured from, or unpin it" },
   inspectorPin: { kind: "expose", command: "inspector-pin", description: "Pin a declaration to the inspector" },
   inspectorUnpin: { kind: "expose", command: "inspector-unpin", description: "Unpin a declaration from the inspector" },
   openWindow: { kind: "expose", command: "open-window", description: "Open a model-definition or search window" },

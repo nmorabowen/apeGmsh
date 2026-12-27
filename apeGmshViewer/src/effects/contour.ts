@@ -61,6 +61,8 @@ const MEASURE_READS = [
   "lineage",
   "decls",
   "mesh.triElement.id",
+  // A pinned reference: the step key names it (state/reference.ts).
+  "reference",
 ] as const;
 
 /** What the contour on screen is measured on (`contourMeasureOf`). */
@@ -160,7 +162,8 @@ export type ScanProgress = Parameters<NonNullable<Bridge["onScanProgress"]>>[0] 
 
 /** The scan key wanted: the history range of the field measured, or null. */
 function scanWanted(s: State): string | null {
-  return s.contour.range === "history" ? (contourMeasureOf(s)?.keys.scan ?? null) : null;
+  // With a reference pinned the colours span the step (`rangeShownOf`): no history is scanned.
+  return s.contour.range === "history" && s.reference === null ? (contourMeasureOf(s)?.keys.scan ?? null) : null;
 }
 
 /**

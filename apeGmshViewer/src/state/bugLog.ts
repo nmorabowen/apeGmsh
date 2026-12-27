@@ -37,7 +37,7 @@ export const EVENT_KIND: Readonly<Record<EventType, Kind>> = {
   setResultStep: action, resultsLoaded: answer, resultStep: answer, setPlaying: action,
   setContourField: action, setContourGauss: action, contourElementJoin: answer, setContourRange: action, setContourCmap: action,
   setContourLevels: action, setContourUnits: action, contourStepRange: answer, contourScan: answer,
-  setDeform: action, setDeformScale: action, setReferenceGhost: action, deformMeasured: answer,
+  setDeform: action, setDeformScale: action, setReferenceGhost: action, setReference: action, deformMeasured: answer,
   setLineDiagram: action, setLineDiagramComponent: action, setLineDiagramScale: action, setLineDiagramPlane: action,
   setLineDiagramCmap: action, setLineDiagramFill: action, setLineDiagramFlipSign: action, setLineDiagramRange: action,
   lineDiagramStepRange: answer, lineDiagramScan: answer,
