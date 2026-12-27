@@ -163,6 +163,15 @@ booleans, `slice()`, `cut_by_plane()`, `cut_by_surface()`,
 `g.parts.get(label).edit`. After a fuse, the label of each part in it names the
 whole fused body.
 
+Its faces, edges and points follow through `fragment_all()`, `fragment_pair()`,
+`g.model.boolean.fragment`, `make_conformal()`, `remove_duplicates()`, `slice()`
+and the two cuts by a plane or a surface. Physical groups and labels follow in
+the same way. So you can name the face of a footing first and fragment later: a
+load on the name acts on the whole face, also if it is several faces now. After
+`g.model.boolean.cut`, `intersect` or `fuse`, `fuse_group()`, or a move of a shape
+that shares faces with another, name faces and edges again: the names from before
+can lack some.
+
 After `g.model.queries.remove()` a part gives the nodes of what is left of it.
 If you remove a solid and its faces are still in the model, those are the faces:
 the label of an excavated block names the walls of the soil around it. If nothing
@@ -173,8 +182,8 @@ In two cases, name what you need with a physical group or a label instead:
 - **`g.model.io.heal_shapes()` and direct calls of `gmsh.model.occ`** do not say
   what they changed. The part then gives all nodes in the box it had, which can
   include nodes of other parts, with a `PartShapeChangedWarning`.
-- **A part that is a face or an edge of a solid** does not follow it through an
-  operation that cuts or joins that face. A constraint, support or nodal load on
+- **A part that is a face or an edge of a solid** does not follow it through a
+  cut, an intersection or a fuse that changes that face. A constraint, support or nodal load on
   the part then raises.
 
 Sometimes separate bodies are

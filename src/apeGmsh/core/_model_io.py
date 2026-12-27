@@ -10,7 +10,6 @@ import gmsh
 
 from ._helpers import Tag, TagsLike
 from ._geometry_errors import WarnGeomHealSkipsSewing, WarnGeomImportHealth
-from .Labels import pg_preserved
 
 if TYPE_CHECKING:
     from .Model import Model
@@ -682,11 +681,8 @@ class _DXFImporter:
         and curves that bound none of them keep their tags.
         """
         from ._model_queries import merge_duplicates
-        with pg_preserved() as pg:
-            inputs, result, images = merge_duplicates(self._model._parent)
-            if len(inputs) > 1:
-                pg.set_result(inputs, images, result=result)
-            gmsh.model.occ.synchronize()
+        inputs, _, images = merge_duplicates(self._model._parent)
+        gmsh.model.occ.synchronize()
         if any(dim > 1 for dim, _ in inputs):
             return None
         return {

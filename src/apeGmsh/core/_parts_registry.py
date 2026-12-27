@@ -1639,11 +1639,6 @@ class PartsRegistry(_PartsFragmentationMixin):
                     _top_level_entities(list(raw)),
                     tolerance=heal_tol, sync=True,
                 )
-        if dedupe:
-            dedupe_tol = None if dedupe is True else float(dedupe)
-            self._parent.model.queries.remove_duplicates(
-                tolerance=dedupe_tol, sync=True,
-            )
         if will_mutate:
             raw = [
                 (d, t)
@@ -1653,6 +1648,18 @@ class PartsRegistry(_PartsFragmentationMixin):
                     - snapshot.get(d, set())
                 )
             ]
+        if dedupe:      # as a part, it follows its shapes
+            tolerance = None if dedupe is True else float(dedupe)
+            new: dict[int, list[int]] = {}
+            for d, t in raw:
+                new.setdefault(d, []).append(t)
+            inst = self._register_instance(Instance(label, part_name, None, new))
+            try:
+                self._parent.model.queries.remove_duplicates(
+                    tolerance=tolerance, sync=True)
+            finally:
+                del self._instances[label]
+            raw = [(d, t) for d, ts in inst.entities.items() for t in ts]
         elif not heal:
             # Raw import: surface a non-mutating health advisory so the
             # assembly path gets the same signal as g.model.io.load_step.

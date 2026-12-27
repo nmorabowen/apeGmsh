@@ -128,6 +128,13 @@ keeps its names. A plate that shares a face or
 an edge with the body is not split with it, and the two meshes no longer match
 there: call `g.parts.fragment_all()` after the last split.
 
+`g.model.boolean.fragment` divides every shape in the call. If one of them lies in
+or on a body that is not in the call, and the tool would divide that body too, it
+raises a `ValueError` that names the body, and changes nothing. Put the body in
+the call as well, or use `slice`, which divides only its targets. This is so in a
+model without names too. Names given before a split or a fragment keep all their
+faces and edges.
+
 There is no Void solid type: mark a tool with `as_void=True`
 (or author it with `add_void_sweep` / `add_void_loft`) and subtract it before
 you mesh. Leftover void tools fail loud at `generate()`.

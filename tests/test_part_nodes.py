@@ -306,25 +306,22 @@ def test_a_model_whose_only_part_has_no_elements_says_why(g):
 @pytest.mark.parametrize("verb", (
     lambda c: c.bc("roof"), lambda c: c.tie("lo", "roof", tolerance=2.)),
     ids=("bc", "tie"))
-def test_a_part_of_a_face_that_a_boolean_replaced_raises(g, verb, n_parts):
-    """``fragment_all(dim=3)`` does not say what became of a face, and
-    ``partition()`` gives its tag to an entity somewhere else."""
+def test_a_part_of_a_face_follows_it_through_a_fragment(g, verb, n_parts):
+    """The part is the roof of the upper cube, on a plain and on a
+    partitioned mesh."""
     for i, name in enumerate(("lo", "up")):
         g.model.geometry.add_box(0, 0, i, 1, 1, 1)
         g.parts.register(name, [(3, i + 1)])
     g.parts.register("roof", [(2, 12)])
     g.parts.fragment_all(dim=3)
-    assert (2, 12) not in gmsh.model.getEntities()
     _mesh(g, .4)
+    roof = _inside((2, (0, 0, 2, 1, 1, 2)))
     if n_parts:
         g.mesh.partitioning.partition(n_parts)
-        assert (2, 12) in gmsh.model.getEntities()
-    now = (r"Surfaces \[12\] come from partition\(\)" if n_parts
-           else "Surface 12 is not in the model")
     verb(g.constraints)
-    with pytest.raises(ValueError, match=(
-            rf"^Target 'roof': {now}\. g.parts.fragment_all\(\) replaced the one of")):
-        g.mesh.queries.get_fem_data()
+    slave, master = _bound(g.mesh.queries.get_fem_data())
+    assert slave == roof
+    assert not master & roof
 
 
 @pytest.mark.parametrize("n_parts", (0, 6))

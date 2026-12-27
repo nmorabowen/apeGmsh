@@ -352,6 +352,7 @@ def _resolve_string_to_dimtags(
     if parts_comp is not None:
         inst = getattr(parts_comp, '_instances', {}).get(name)
         if inst is not None:
+            parts_comp._refuse_emptied(inst)
             part_hits = [
                 (int(d), int(t))
                 for d, tags in inst.entities.items()
@@ -490,6 +491,7 @@ def _resolve_string(
     if parts_comp is not None:
         inst = getattr(parts_comp, '_instances', {}).get(name)
         if inst is not None:
+            parts_comp._refuse_emptied(inst)
             if dim is not None:
                 part_tags = [int(t) for t in inst.entities.get(dim, [])]
             else:
