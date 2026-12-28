@@ -1,6 +1,6 @@
 """The ``mpm`` primitive family: the fork's MPM engine as bridge declarations.
 
-ADR 0134 (D1, D2, D6-D8). The Ladruno fork drives a Material Point Method run
+ADR 0134 (D1, D2, D6-D8, Amendment 7). The Ladruno fork drives a Material Point Method run
 with one ``mpm`` command and its sub-commands (fork guide
 ``Ladruno_implementation/232_ladruno_mpm_guide.md``, parser
 ``SRC/domain/pattern/ladrunoMPM/OPS_LadrunoMPM.cpp``). Each member here is
@@ -31,6 +31,10 @@ member                    fork line
 :class:`Output`           ``mpm output <path> [-every N | -dt dt] [-fields ..]
                           [-compress k] [-flush s]``
 :class:`Stage`            ``mpm stage <matTag> <s>``
+:class:`Mode`             ``mpm mode quasiStatic|implicit -matrixFree``
+:class:`Solver`           ``mpm solver matrixFree -tol <t> -maxIter <n>
+                          -krylov <m> -precond twoLevel|block
+                          [-coarseAfter <n>]``
 :class:`Analyze`          ``mpm analyze <n> <dt>``
 ========================  ===================================================
 
@@ -48,13 +52,17 @@ load pattern ``<tag>``). It is allocated in the ``mpm`` kind and written
 above every ``pattern`` tag and every other member's ``mpm`` tag of the
 model (:func:`host_tag`); ``apeSees.tag_for(grid)`` answers that tag.
 
+Without a :class:`Mode` the deck runs the fork's explicit engine (mode F);
+with one it runs the implicit, matrix-free engine (mode A, Amendment 7).
+
 MPM is deck-only (D1, D7): the live route refuses any model that declares a
 member, before the domain is touched.
 """
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Sequence
+import warnings
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
@@ -84,14 +92,19 @@ __all__ = [
     "Gridvel",
     "GridvelAffine",
     "MassCutoff",
+    "Mode",
     "Output",
     "Safety",
+    "Solver",
     "Stage",
     "TimeSeries",
     "Units",
     "Wall",
     "MPMError",
+    "MPMThreadsWarning",
+    "MODES",
     "OUTPUT_FIELDS",
+    "PRECONDS",
     "STAGES",
 ]
 
@@ -101,6 +114,18 @@ FACES: dict[int, tuple[str, ...]] = {
     3: ("xmin", "xmax", "ymin", "ymax", "zmin", "zmax"),
 }
 BASES = ("gimp", "linear")
+#: The implicit modes :class:`Mode` selects; leaving it out is the explicit one.
+MODES = ("quasiStatic", "implicit")
+#: The preconditioners :class:`Solver` offers. The fork's ``diag`` is not one:
+#: no apeGmsh model needs it.
+PRECONDS = ("twoLevel", "block")
+#: ``-coarseAfter`` when :class:`Solver` is not told: the coarse grid from the
+#: first iteration. The one place this default lives; every deck writes it out.
+COARSE_AFTER = 0
+#: The fork's GMRES cycles per linear solve (``maxRestarts`` in
+#: ``LadrunoMPMMatrixFree.h``). apeGmsh writes no ``-restarts``, and
+#: ``integration_ladruno/test_mpm_mode_live.py`` reads this value back.
+FORK_KRYLOV_RESTARTS = 4
 #: The particle fields ``mpm output -fields`` admits in v1 (fork guide,
 #: "Commands"); no ``STATE_*`` token is admitted.
 OUTPUT_FIELDS = ("POSITION", "VELOCITY", "STRESS", "STRAIN", "VOLUME",
@@ -119,6 +144,11 @@ STAGES: dict[type[NDMaterial], tuple[int, ...]] = {
 
 class MPMError(ValueError):
     """An ``mpm`` declaration, or a set of them, the bridge refuses."""
+
+
+class MPMThreadsWarning(UserWarning):
+    """A run of an implicit MPM model (:class:`Mode`) will use one thread,
+    because ``LADRUNO_THREADS`` is not set (:func:`warn_one_thread`)."""
 
 
 def _finite(name: str, value: float) -> float:
@@ -403,11 +433,11 @@ class Gridvel(MPM):
     The fork's ``track`` option is not offered: its semantics may change
     with fork #1112 (ADR 0134 Amendment 3). Neither is ``setAffine``.
 
-    **Mode F only.** apeGmsh emits the fork's explicit engine (mode F),
-    which applies every form in both projections since
-    ``ladruno-v20261118b`` (fork #1109, D18). Mode A's rules (the
-    ``constraints`` handler a non-zero value needs, ``condForce``) do not
-    apply to an apeGmsh deck.
+    **Every mode.** The explicit engine applies every form in both
+    projections since ``ladruno-v20261118b`` (fork #1109, D18), and so does
+    the matrix-free one of :class:`Mode`. ``v`` is a velocity in every mode:
+    a step moves the nodes by ``v * dt``, so in ``quasiStatic`` it is a
+    displacement per unit of pseudo time.
 
     Refused here, by name: a name that is not one bare Tcl word (whitespace
     or one of ``$ [ ] ; " \\ { }``), a box whose corners disagree in length
@@ -522,7 +552,7 @@ class GridvelAffine(MPM):
     between ``mpm analyze`` calls) is not offered: an apeGmsh deck declares
     one ``L``.
 
-    **Mode F only**, as :class:`Gridvel`. Refused here, by name: a name that
+    **Every mode**, as :class:`Gridvel`. Refused here, by name: a name that
     is not one bare Tcl word (as :class:`Gridvel`), a bad box, an ``L`` that
     is not ndm x ndm for the box's ndm, a ``ref`` of the wrong length, and a
     string where a number or a sequence of numbers belongs. At emit,
@@ -629,7 +659,10 @@ class TimeSeries(MPM):
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Damping(MPM):
     """``mpm damping local <alpha>``: local non-viscous damping,
-    ``0 <= alpha < 1``, for quasi-static runs."""
+    ``0 <= alpha < 1``, which brings an explicit run to rest.
+
+    Explicit engine only: :func:`mpm_block` refuses it beside a
+    :class:`Mode`, whose ``quasiStatic`` finds the state at rest directly."""
 
     alpha: float
 
@@ -684,7 +717,8 @@ class Flip(MPM):
 @dataclass(frozen=True, kw_only=True, slots=True)
 class MassCutoff(MPM):
     """``mpm massCutoff <c_m>``: a grid node is active iff its mass exceeds
-    ``c_m * max m_p`` (fork default 1e-10)."""
+    ``c_m * max m_p``. The fork's default is 1e-10 in the explicit engine
+    and 5e-2 with a :class:`Mode`; a value given here replaces both."""
 
     c: float
 
@@ -708,7 +742,9 @@ class MassCutoff(MPM):
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Safety(MPM):
     """``mpm safety <s>``: a step is refused iff ``dt > s * dt_c``,
-    ``0 < s <= 1`` (fork default 0.5)."""
+    ``0 < s <= 1`` (fork default 0.5). Explicit engine only: an implicit
+    step has no such limit, so :func:`mpm_block` refuses it beside a
+    :class:`Mode`."""
 
     s: float
 
@@ -886,8 +922,133 @@ class Stage(MPM):
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
+class Mode(MPM):
+    """``mpm mode quasiStatic|implicit -matrixFree``: the fork's implicit
+    engine (mode A), solved without assembling a matrix (Amendment 7).
+
+    * ``"quasiStatic"``: every step is an equilibrium, without inertia; the
+      ``dt`` of :class:`Analyze` is pseudo time. For settlements and slopes.
+    * ``"implicit"``: every step is a Newmark step with inertia (average
+      acceleration, 0.5 / 0.25). For shaking.
+
+    Without this member the deck runs the explicit engine, the fork's
+    default. The mode holds for the whole run: the fork fixes it at the first
+    step, so the weight of a model that is shaken in ``implicit`` is also
+    built up in ``implicit``. Without :class:`TimeSeries` the whole of
+    :class:`Gravity` acts in the first step, whatever ``dt`` is.
+
+    :func:`mpm_block` refuses, by name: a mode without a :class:`Solver`, a
+    second mode, a mode after an :class:`Analyze` that runs steps,
+    :class:`Wall`, :class:`Damping` and :class:`Safety` (explicit engine
+    only), :class:`Flip` in ``quasiStatic`` (it has no velocity), and a
+    LadrunoSANISAND body. The bridge refuses ordinary analysis commands
+    beside it.
+    """
+
+    kind: str
+
+    def __post_init__(self) -> None:
+        if self.kind not in MODES:
+            raise MPMError(f"Mode.kind must be one of {MODES}, got "
+                           f"{self.kind!r}; the explicit engine is the default, "
+                           f"so leave out ops.mpm.mode for it")
+
+    def args(self) -> tuple[int | float | str, ...]:
+        return ("mode", self.kind, "-matrixFree")
+
+    def _emit(self, emitter: "Emitter", tag: int) -> None:
+        _ = tag
+        emitter.command("mpm", *self.args())
+
+    def dependencies(self) -> tuple[Primitive, ...]:
+        return ()
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Solver(MPM):
+    """``mpm solver matrixFree -tol <t> -maxIter <n> -krylov <m> -precond
+    twoLevel|block [-coarseAfter <n>]``: how a :class:`Mode` step is solved
+    (Newton with GMRES).
+
+    The deck holds every value, given or not, because the fork's own defaults
+    (1e-9, 25, 40, ``block``) do not suit large models and may change.
+
+    * ``tol``: Newton stops when the residual is below ``tol`` times the
+      larger of the step's first residual and the external force.
+    * ``max_iter``: the Newton iterations one step may take.
+    * ``krylov``: the GMRES iterations between restarts. Each one keeps two
+      vectors of the size of the grid's unknowns, so a large value costs
+      memory.
+    * ``precond``: ``"twoLevel"`` adds a coarse grid to the node blocks, which
+      pays on large models and wide yielding; ``"block"`` is the node blocks
+      alone. It changes how fast a step is solved, not its answer.
+    * ``coarse_after``: with ``"twoLevel"``, the iterations one linear solve
+      spends on the node blocks before the coarse grid joins; ``None`` writes
+      :data:`COARSE_AFTER`. A value of ``krylov * 4`` or more is refused: the
+      coarse grid would never start, and the fork does not say so.
+
+    The thread count is not in the deck (ADR 0110): it comes from the
+    environment variable ``LADRUNO_THREADS`` of the run (one thread without
+    it; :func:`warn_one_thread`).
+    """
+
+    tol: float = 1.0e-5
+    max_iter: int = 60
+    krylov: int = 200
+    precond: str = "twoLevel"
+    coarse_after: int | None = None
+
+    def __post_init__(self) -> None:
+        tol = _finite("Solver.tol", self.tol)
+        if not 0.0 < tol < 1.0:
+            raise MPMError(f"Solver.tol must be > 0 and < 1, got {self.tol!r}")
+        object.__setattr__(self, "tol", tol)
+        _int("Solver.max_iter", self.max_iter, low=1)
+        _int("Solver.krylov", self.krylov, low=1)
+        if self.precond not in PRECONDS:
+            raise MPMError(f"Solver.precond must be one of {PRECONDS}, got "
+                           f"{self.precond!r}")
+        if self.coarse_after is not None:
+            if self.precond != "twoLevel":
+                raise MPMError(
+                    f"Solver.coarse_after belongs to precond='twoLevel' (the "
+                    f"fork refuses -coarseAfter without it); leave it out with "
+                    f"precond={self.precond!r}")
+            _int("Solver.coarse_after", self.coarse_after, low=0)
+        most = self.krylov * FORK_KRYLOV_RESTARTS
+        if self.precond == "twoLevel" and self._after() >= most:
+            raise MPMError(
+                f"Solver.coarse_after={self._after()} never starts the coarse "
+                f"grid: it must be below krylov * {FORK_KRYLOV_RESTARTS} = "
+                f"{most}, the most iterations the fork gives one linear solve "
+                f"(fork #1496)")
+
+    def _after(self) -> int:
+        return COARSE_AFTER if self.coarse_after is None else self.coarse_after
+
+    def args(self) -> tuple[int | float | str, ...]:
+        out: list[int | float | str] = [
+            "solver", "matrixFree", "-tol", self.tol, "-maxIter", self.max_iter,
+            "-krylov", self.krylov, "-precond", self.precond]
+        if self.precond == "twoLevel":
+            out += ["-coarseAfter", self._after()]
+        return tuple(out)
+
+    def _emit(self, emitter: "Emitter", tag: int) -> None:
+        _ = tag
+        emitter.command("mpm", *self.args())
+
+    def dependencies(self) -> tuple[Primitive, ...]:
+        return ()
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
 class Analyze(MPM):
-    """``mpm analyze <n> <dt>``: ``n`` explicit steps of size ``dt``."""
+    """``mpm analyze <n> <dt>``: ``n`` steps of size ``dt``.
+
+    Explicit steps, or the implicit steps of a :class:`Mode`; in
+    ``quasiStatic`` ``dt`` is pseudo time, which only the time series and the
+    velocities of a gridvel read."""
 
     steps: int
     dt: float
@@ -913,7 +1074,8 @@ class Analyze(MPM):
 #: The family's contract list (``tests/families.py``).
 ALL_MPM: tuple[type[MPM], ...] = (
     Grid, Body, Fix, Wall, Gridvel, GridvelAffine, Gravity, TimeSeries,
-    Damping, Flip, MassCutoff, Safety, Units, Output, Stage, Analyze,
+    Damping, Flip, MassCutoff, Safety, Units, Output, Stage, Mode, Solver,
+    Analyze,
 )
 
 
@@ -939,12 +1101,18 @@ def mpm_block(members: Sequence[MPM], *, ndm: int) -> tuple[MPM, ...]:
     LadrunoSANISAND stage of another value precedes it with no analyze
     between (the fork's SANISAND flag is class-wide).
 
-    A LadrunoSANISAND body is refused, by name: the fork refuses SANISAND
-    particles in explicit mode F on a gimp or linear grid at ``mpm analyze``
-    (WP-232k, rule K0; :data:`FORK_SANISAND_BASIS_REFUSAL`), and those are
-    the only bases :class:`Grid` admits. ``tests/opensees/mpm/
+    A :class:`Mode` and a :class:`Solver` are refused, by name, one without
+    the other, twice, or after an analyze that runs steps; and a mode beside
+    a member it does not read (Amendment 7): :class:`Wall`, :class:`Damping`,
+    :class:`Safety`, and :class:`Flip` in ``quasiStatic``.
+
+    A LadrunoSANISAND body is refused, by name. Without a mode: the fork
+    refuses SANISAND particles in explicit mode F on a gimp or linear grid at
+    ``mpm analyze`` (WP-232k, rule K0; :data:`FORK_SANISAND_BASIS_REFUSAL`),
+    and those are the only bases :class:`Grid` admits. ``tests/opensees/mpm/
     test_mpm_stage.py`` fails when a B-spline basis is admitted, so the
-    refusal is narrowed to gimp and linear with it.
+    refusal is narrowed to gimp and linear with it. With a mode: no apeGmsh
+    test runs SANISAND there yet.
 
     The fork also refuses, on a B-spline grid, a gridvel box that reaches
     the ghost layer behind a ``fix`` face (fork WP-232i B10). No apeGmsh
@@ -1003,15 +1171,23 @@ def mpm_block(members: Sequence[MPM], *, ndm: int) -> tuple[MPM, ...]:
         raise MPMError(f"mpm gridvel names must be unique (the fork refuses a "
                        f"second gridvel of one name); repeated: {gv_dup}")
     _refuse_stages(rest, bodies)
+    _refuse_mode(rest)
+    has_mode = any(isinstance(m, Mode) for m in rest)
     for b in bodies:
-        if type(b.material) is LadrunoSANISAND:
-            # Every basis Grid admits (BASES) is one the fork refuses here.
+        if type(b.material) is not LadrunoSANISAND:
+            continue
+        if has_mode:
             raise MPMError(
-                f"mpm body {b.name!r} is LadrunoSANISAND, and the fork refuses "
-                f"SANISAND particles in explicit mode F on a gimp or linear "
-                f"grid at mpm analyze ({FORK_SANISAND_BASIS_REFUSAL!r}; "
-                f"WP-232k rule K0). apeGmsh emits mode F and its Grid admits "
-                f"{BASES} only, so no apeGmsh deck can run it")
+                f"mpm body {b.name!r} is LadrunoSANISAND: with ops.mpm.mode "
+                f"this material is not offered yet, because no apeGmsh test "
+                f"covers it")
+        # Every basis Grid admits (BASES) is one the fork refuses here.
+        raise MPMError(
+            f"mpm body {b.name!r} is LadrunoSANISAND, and the fork refuses "
+            f"SANISAND particles in explicit mode F on a gimp or linear "
+            f"grid at mpm analyze ({FORK_SANISAND_BASIS_REFUSAL!r}; "
+            f"WP-232k rule K0). Without ops.mpm.mode the deck runs mode F, "
+            f"and Grid admits {BASES} only")
     return (grid, *bodies, *rest)
 
 
@@ -1067,6 +1243,81 @@ def _refuse_stages(rest: Sequence[MPM], bodies: Sequence[Body]) -> None:
             f"no step would run at that stage. Declare each ops.mpm.stage "
             f"before the analyze it applies to; an analyze of 0 steps runs "
             f"none (ADR 0134 Amendment 4)")
+
+
+#: The members a :class:`Mode` run does not read, and what to do instead.
+_EXPLICIT_ONLY: dict[type[MPM], str] = {
+    Wall: ("ops.mpm.wall works in the explicit engine only; with ops.mpm.mode "
+           "hold the face with ops.mpm.fix"),
+    Damping: ("ops.mpm.damping (local damping) works in the explicit engine "
+              "only; leave it out with ops.mpm.mode"),
+    Safety: ("ops.mpm.safety scales the explicit step limit and has no effect "
+             "with ops.mpm.mode; leave it out"),
+}
+
+
+def _refuse_mode(rest: Sequence[MPM]) -> None:
+    """The :class:`Mode` and :class:`Solver` refusals of :func:`mpm_block`.
+
+    The fork refuses some of these pairs, warns about others and ignores the
+    rest, and which it does depends on the build, so they are refused here.
+    A run with a mode and no solver line would take the fork's defaults
+    (:class:`Solver`), so apeGmsh asks for one.
+    """
+    modes = [m for m in rest if isinstance(m, Mode)]
+    solvers = [m for m in rest if isinstance(m, Solver)]
+    for word, found in (("mode", modes), ("solver", solvers)):
+        if len(found) > 1:
+            raise MPMError(f"an MPM model declares ops.mpm.{word} at most once")
+    if solvers and not modes:
+        raise MPMError(
+            "ops.mpm.solver has no effect in the explicit engine; add "
+            "ops.mpm.mode('quasiStatic') or ops.mpm.mode('implicit'), or "
+            "leave it out")
+    if not modes:
+        return
+    mode = modes[0]
+    if not solvers:
+        raise MPMError(
+            f"ops.mpm.mode({mode.kind!r}) needs ops.mpm.solver(): apeGmsh "
+            f"writes the solver settings into the deck, because the fork's "
+            f"defaults do not suit large models")
+    stepped = False
+    for m in rest:
+        if isinstance(m, Analyze) and m.steps > 0:
+            stepped = True
+        elif stepped and isinstance(m, Mode):
+            raise MPMError(
+                "ops.mpm.mode is declared after an ops.mpm.analyze that runs "
+                "steps; the fork fixes the mode at the first step. Declare it "
+                "before the first analyze")
+        elif stepped and isinstance(m, Solver):
+            raise MPMError(
+                "ops.mpm.solver is declared after an ops.mpm.analyze that runs "
+                "steps, so those would be solved with the fork's defaults. "
+                "Declare it before the first analyze")
+        why = _EXPLICIT_ONLY.get(type(m))
+        if why is not None:
+            raise MPMError(why)
+        if mode.kind == "quasiStatic" and isinstance(m, Flip):
+            raise MPMError(
+                "ops.mpm.flip has no effect with ops.mpm.mode('quasiStatic'), "
+                "which has no velocity; leave it out")
+
+
+def warn_one_thread(members: Sequence[MPM], env: Mapping[str, str]) -> None:
+    """Warn before a run of an implicit model that will use one thread.
+
+    The matrix-free solver takes its thread count from ``LADRUNO_THREADS`` in
+    the environment ``env`` of the run, and the fork reads a missing or empty
+    value as one thread, without a word."""
+    if (not any(isinstance(m, Mode) for m in members)
+            or env.get("LADRUNO_THREADS", "").strip()):
+        return
+    warnings.warn(
+        "this MPM run uses one thread, because LADRUNO_THREADS is not set. Set "
+        "it before the run, for example os.environ['LADRUNO_THREADS'] = '12'",
+        MPMThreadsWarning, stacklevel=3)
 
 
 def host_tag(
@@ -1226,7 +1477,8 @@ class _MPMNS:
         """``mpm gridvel ... v``: a prescribed grid velocity in a box.
 
         ``box = (lo, hi)``; ``v`` holds a number or ``"free"`` per
-        component. Mode F only; see :class:`Gridvel`."""
+        component. In ``quasiStatic`` it is per unit of pseudo time; see
+        :class:`Gridvel`."""
         # The member normalises (and refuses) each argument by name.
         prim = Gridvel(name=name, box=cast(Any, box), v=cast(Any, v),
                        start=start, translate=translate,
@@ -1241,8 +1493,7 @@ class _MPMNS:
     ) -> GridvelAffine:
         """``mpm gridvel ... affine``: grid velocity ``L (x - ref)`` in a box.
 
-        ``box = (lo, hi)``; ``L`` by rows. Mode F only; see
-        :class:`GridvelAffine`."""
+        ``box = (lo, hi)``; ``L`` by rows. See :class:`GridvelAffine`."""
         prim = GridvelAffine(name=name, box=cast(Any, box), L=cast(Any, L),
                              ref=cast(Any, ref))
         self._refuse_gridvel_name(prim.name)
@@ -1263,7 +1514,9 @@ class _MPMNS:
         return prim
 
     def damping(self, alpha: float) -> Damping:
-        """``mpm damping local``: local non-viscous damping."""
+        """``mpm damping local``: local non-viscous damping.
+
+        Explicit engine only: refused beside :meth:`mode`."""
         prim = Damping(alpha=alpha)
         self._add(prim)
         return prim
@@ -1281,7 +1534,7 @@ class _MPMNS:
         return prim
 
     def safety(self, s: float) -> Safety:
-        """``mpm safety``: the time-step safety factor."""
+        """``mpm safety``: the safety factor on the explicit time step."""
         prim = Safety(s=s)
         self._add(prim)
         return prim
@@ -1318,8 +1571,40 @@ class _MPMNS:
         self._add(prim)
         return prim
 
+    def _refuse_second(self, cls: type[MPM], word: str) -> None:
+        if any(isinstance(p, cls) for p in self._bridge._primitives):
+            raise MPMError(f"apeSees.mpm.{word}: this model already declares "
+                           f"ops.mpm.{word}")
+
+    def mode(self, kind: str) -> Mode:
+        """``mpm mode``: run the implicit engine, matrix-free.
+
+        ``"quasiStatic"`` has no inertia; ``"implicit"`` takes Newmark steps.
+        Without this call the run is explicit. It needs :meth:`solver`; see
+        :class:`Mode`."""
+        prim = Mode(kind=kind)
+        self._refuse_second(Mode, "mode")
+        self._add(prim)
+        return prim
+
+    def solver(
+        self, *, tol: float = 1.0e-5, max_iter: int = 60, krylov: int = 200,
+        precond: str = "twoLevel", coarse_after: int | None = None,
+    ) -> Solver:
+        """``mpm solver matrixFree``: how a :meth:`mode` step is solved.
+
+        The defaults suit large models; see :class:`Solver` for each value."""
+        prim = Solver(tol=tol, max_iter=max_iter, krylov=krylov,
+                      precond=precond, coarse_after=coarse_after)
+        self._refuse_second(Solver, "solver")
+        self._add(prim)
+        return prim
+
     def analyze(self, steps: int, dt: float) -> Analyze:
-        """``mpm analyze``: ``steps`` explicit steps of size ``dt``."""
+        """``mpm analyze``: ``steps`` steps of size ``dt``.
+
+        Explicit steps, or those of the :meth:`mode` declared; in
+        ``quasiStatic`` ``dt`` is pseudo time."""
         prim = Analyze(steps=steps, dt=dt)
         self._add(prim)
         return prim

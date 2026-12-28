@@ -63,6 +63,7 @@ _MPM_STOCK = "tests/opensees/mpm/test_mpm_live_refusal.py::"
 _MPM_FORK = "tests/opensees/integration_ladruno/test_mpm_deck_fork.py::"
 _MPM_GRIDVEL = "tests/opensees/integration_ladruno/test_mpm_gridvel_live.py::"
 _MPM_STAGE = "tests/opensees/integration_ladruno/test_mpm_stage_live.py::"
+_MPM_MODE = "tests/opensees/integration_ladruno/test_mpm_mode_live.py::"
 
 
 def _mpm_row(member: str, stock: str, fork: str,
@@ -138,6 +139,11 @@ ROWS: tuple[WarrantRow, ...] = (
     # ADR 0134 Amendment 4 (#3120): the fork's soil stage walk, mode F.
     _mpm_row("Stage", "stage", "stage_walks_the_druckerprager_particles",
              _MPM_STAGE),
+    # ADR 0134 Amendment 7: the matrix-free implicit engine, on node blocks.
+    _mpm_row("Mode", "mode", "mode_quasistatic_column_stands_under_its_weight",
+             _MPM_MODE),
+    _mpm_row("Solver", "solver", "solver_settings_reach_the_engine",
+             _MPM_MODE),
     _mpm_row("Analyze", "analyze", "analyze_takes_every_step"),
 )
 

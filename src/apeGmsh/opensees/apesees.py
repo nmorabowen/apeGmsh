@@ -222,7 +222,8 @@ from ._internal.ns import (
 from ._internal.aem_gate import begin_aem, validate_aem_solver
 from .aem import _AEMNS, Blocks as _AEMBlocks
 from .mpm import Grid as _MPMGrid
-from .mpm import MPMError, _MPMNS, mpm_block
+from .mpm import MPMError, _MPMNS, mpm_block, warn_one_thread
+from .mpm import Mode as _MPMMode
 from .mpm import host_tag as _mpm_host_tag
 from ._internal.tag_allocator import TagAllocator
 from ._internal.tag_plan import (
@@ -1394,6 +1395,10 @@ class BuiltModel:
         """The ``mpm`` members in registration order (ADR 0134)."""
         return tuple(p for p in self.primitives if isinstance(p, MPM))
 
+    def mpm_mode(self) -> bool:
+        """Whether the model declares ``ops.mpm.mode`` (ADR 0134 Amendment 7)."""
+        return any(isinstance(p, _MPMMode) for p in self.primitives)
+
     def _mpm_host_tag(self, grid: _MPMGrid) -> int:
         """The grid's emitted tag (:func:`.mpm.host_tag`): above every
         ``pattern`` tag and every other ``mpm`` member's tag, fixed by the
@@ -1451,9 +1456,16 @@ class BuiltModel:
                 "decks are serial (ADR 0134 D1). Emit it flat: "
                 "ops.tcl(path, flat=True).")
         try:
-            return mpm_block(members, ndm=self.ndm)
+            block = mpm_block(members, ndm=self.ndm)
         except MPMError as exc:
             raise BridgeError(f"apeSees: {exc} (ADR 0134).") from None
+        chain = sorted({type(p).__name__ for p in self.primitives
+                        if _is_analysis_chain_primitive(p)})
+        if chain and self.mpm_mode():
+            raise BridgeError(
+                "apeSees: ops.mpm.mode runs its own matrix-free solve and reads "
+                f"no analysis commands; remove {', '.join(chain)} (ADR 0134).")
+        return block
 
     def _emit_mpm(self, emitter: Emitter, block: "Sequence[MPM]") -> None:
         """Emit the ``mpm`` block, each member under its declaration (K1-6)."""
@@ -10199,6 +10211,19 @@ class apeSees(
         return prepare_particle_set(
             bm.fem, bm.mpm_commands(), path, model_units=self._units)
 
+    @staticmethod
+    def _refuse_mpm_analyze_steps(
+        bm: BuiltModel, analyze_steps: int | None, verb: str,
+    ) -> None:
+        """An implicit MPM deck takes no ordinary ``analyze`` (ADR 0134
+        Amendment 7): the engine reads no analysis commands, and the appended
+        lines would run after the MPM ones."""
+        if analyze_steps is not None and bm.mpm_mode():
+            raise BridgeError(
+                f"apeSees.{verb}: analyze_steps= appends an ordinary analyze, "
+                "which an MPM model with ops.mpm.mode cannot run; declare "
+                "ops.mpm.analyze(steps, dt).")
+
     def tcl(
         self,
         path: str,
@@ -10299,6 +10324,7 @@ class apeSees(
                 "(ADR 0061). Drop one of the two flags."
             )
         bm = self.build()
+        self._refuse_mpm_analyze_steps(bm, analyze_steps, "tcl")
         emitter = TclEmitter(backend=deck_backend(self._opensees))
         emitter._emit_progress = bool(progress)
         emitter._run_record = analyze_steps is not None
@@ -10403,6 +10429,7 @@ class apeSees(
         if not run:
             return None
 
+        warn_one_thread(bm.mpm_members(), os.environ)
         self._read_state = DroppedSession(
             DECK_RUN_CAUSE.format(verb="ops.tcl(..., run=True)"))
         deck_run = begin_deck_run(
@@ -10479,6 +10506,7 @@ class apeSees(
                 "A1–A3); use ops.tcl(path, stream=True) instead."
             )
         bm = self.build()
+        self._refuse_mpm_analyze_steps(bm, analyze_steps, "py")
         emitter = PyEmitter(backend=deck_backend(self._opensees))
         emitter._emit_progress = bool(progress)
         emitter._run_record = analyze_steps is not None
@@ -10506,6 +10534,7 @@ class apeSees(
         if not run:
             return None
 
+        warn_one_thread(bm.mpm_members(), os.environ)
         self._read_state = DroppedSession(
             DECK_RUN_CAUSE.format(verb="ops.py(..., run=True)"))
         deck_run = begin_deck_run(

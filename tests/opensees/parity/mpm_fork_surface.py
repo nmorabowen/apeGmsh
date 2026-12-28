@@ -34,8 +34,8 @@ SNAPSHOT_KEYS = frozenset({"fork_tag", "fork_sha", "source", "function",
 
 _SET = ("the particle set (ADR 0134 Contract 1) carries it per particle; "
         "apeGmsh never writes per-particle commands into a deck")
-_MODE_A = ("mode A (implicit / quasiStatic, fork WP-232f) only; apeGmsh emits "
-           "the explicit engine (mode F) and has no `mode` member")
+_MODE_A = ("mode A only (implicit / quasiStatic, fork WP-232f); apeGmsh has "
+           "no member for it yet")
 _TWO_PHASE = ("two-phase saturated u-p particles (fork WP-232l, #1116): not "
               "adopted; apeGmsh has no two-phase MPM member and no ADR decision "
               "to offer one yet")
@@ -61,12 +61,10 @@ NOT_OFFERED: dict[str, str] = {
                           "per-step driver loop, not a declaration"),
     "shift": ("translates a seeded body before the first step; apeGmsh "
               "seeds bodies from their physical groups where they stand"),
-    "mode": ("selects mode A (implicit / quasiStatic, fork WP-232f); apeGmsh "
-             "emits the explicit engine (mode F), the fork's default"),
     "pforce": ("mode A only, refused in mode F since fork WP-232k (#1109); "
-               "apeGmsh emits mode F"),
+               "apeGmsh has no member for it yet"),
     "condForce": ("mode A only, refused in mode F (a gridvel reaction query); "
-                  "apeGmsh emits mode F"),
+                  "apeGmsh has no member for it yet"),
     "cut": f"the step-cut retry policy: {_MODE_A}",
     "emptyNodes": f"the empty-support policy: {_MODE_A}",
     "tagBase": f"the particle element tag bases: {_MODE_A}",
@@ -94,8 +92,6 @@ NOT_OFFERED: dict[str, str] = {
     "contact": ("frictional contact between two particle bodies (fork WP-232m): "
                 "no apeGmsh member yet, and offering it is a follow-up with no "
                 "ADR decision"),
-    "solver": ("the direct or matrix-free Newton-Krylov solve (fork WP-306), "
-               f"which the fork refuses in explicit mode: {_MODE_A}"),
 }
 
 

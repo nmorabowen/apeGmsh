@@ -292,6 +292,7 @@ def test_sanisand_stages_the_class_wide_flag_admits_pass_to_rule_k0(
 
 
 # -- rule K0: SANISAND particles in mode F need a B-spline grid ---------------
+# (without ops.mpm.mode; test_mpm_mode.py holds the refusal beside one)
 
 @pytest.mark.parametrize("basis", [None, "gimp", "linear"])
 def test_a_sanisand_body_on_a_gimp_or_linear_grid_refuses(
