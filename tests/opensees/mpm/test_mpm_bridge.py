@@ -32,6 +32,9 @@ from apeGmsh.opensees._mpm import (
     StaleParticleSetWarning,
 )
 from apeGmsh.opensees.emitter import h5_reader
+from apeGmsh.opensees.pattern import Plain
+from apeGmsh.opensees.pattern.pattern import GROUND_MOTION_PATTERNS
+from tests.opensees.contract.test_pattern_contract import ALL_PATTERNS
 
 from ._meshes import grid_nodes, make_fem, quads
 
@@ -366,6 +369,50 @@ def test_model_wide_refusals(tmp_path: Path, case: str, match: str) -> None:
     with pytest.raises((BridgeError, mpm_mod.MPMError), match=match):
         ops.tcl(str(tmp_path / "case1.tcl"))
     _no_files(tmp_path)
+
+
+def _ground_motion(ops: apeSees, pattern: str) -> None:
+    if pattern == "UniformExcitation":
+        ops.pattern.UniformExcitation(direction=1, series="ramp")
+    else:
+        ops.pattern.H5DRM(h5drm="motions.h5drm")
+
+
+@pytest.mark.parametrize("pattern", ["UniformExcitation", "H5DRM"])
+@pytest.mark.parametrize("dialect", ["tcl", "py", "h5", "stream"])
+def test_a_ground_motion_pattern_refuses_beside_mpm_members(
+    tmp_path: Path, pattern: str, dialect: str,
+) -> None:
+    """The fork takes the deck and the particles never feel the motion, so
+    the emit refuses, whichever is declared first, and writes nothing."""
+    ops = _bridge()
+    _ground_motion(ops, pattern)
+    _declare(ops)
+    out = str(tmp_path / f"case1.{'tcl' if dialect == 'stream' else dialect}")
+    with pytest.raises(BridgeError, match=(
+            rf"ops\.pattern\.{pattern}, which does not act on MPM particles"
+            r".*ops\.mpm\.gridvel")):
+        if dialect == "stream":
+            ops.tcl(out, stream=True)
+        else:
+            getattr(ops, dialect)(out)
+    _no_files(tmp_path)
+
+
+@pytest.mark.parametrize("pattern", ["UniformExcitation", "H5DRM"])
+def test_a_ground_motion_pattern_without_mpm_members_still_emits(
+    tmp_path: Path, pattern: str,
+) -> None:
+    ops = _bridge()
+    _ground_motion(ops, pattern)
+    ops.tcl(str(tmp_path / "fe.tcl"))
+    assert f"pattern {pattern} " in (tmp_path / "fe.tcl").read_text(encoding="utf-8")
+
+
+def test_every_pattern_is_plain_or_a_ground_motion() -> None:
+    """A new pattern class must say whether an MPM model refuses it: it joins
+    ``GROUND_MOTION_PATTERNS``, or this test names it as one that may stay."""
+    assert set(ALL_PATTERNS) - set(GROUND_MOTION_PATTERNS) == {Plain}
 
 
 def test_a_second_grid_or_units_refuses_at_the_call() -> None:

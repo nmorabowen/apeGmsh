@@ -448,6 +448,14 @@ touched, and so do a partitioned or per-rank emit and a staged model
 (staged MPM is not in this version). A fork v1 run also needs every FE node fixed: fix the seeding mesh's nodes
 with `ops.fix`.
 
+A ground-motion pattern (`ops.pattern.UniformExcitation`, `ops.pattern.H5DRM`)
+is refused beside any `mpm` member. It loads the finite element nodes, which an
+MPM run never solves, so the particles do not feel it and the engine does not
+always say so. To move the base, prescribe its velocity with `ops.mpm.gridvel`
+over the nodes of the grid's lower face, with one constant value or a
+`profile=` trapezoid. Do not `fix` the same component on that face, because the
+engine refuses two values on one node.
+
 ## Stock engine defects
 
 Three stock OpenSees behaviours give a converged wrong answer with no
