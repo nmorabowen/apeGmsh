@@ -1,0 +1,3 @@
+### ADDED — ADR 0147 (Proposed): the bridge to the fork's limit analysis
+
+ADR 0147 proposes how apeGmsh will write problems for the Ladruno fork's `limitAnalysis` command. Text only, no code. A `LimitProblem` takes a `FEMData` and named declarations and writes the problem file `<stem>.la.h5`, with a short run script and no OpenSees deck. It refuses what the engine cannot see, such as an outer face without a declared condition or a footing component that a load query leaves out, and reports what may be wrong. Only a value certified by the fork's independent checker may be called a bound. Reading results waits for the fork's results page. The engine (nmorabowen/OpenSees#1696) is merged in the fork, but no fork release contains it yet.
