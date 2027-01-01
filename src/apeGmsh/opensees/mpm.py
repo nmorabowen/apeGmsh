@@ -121,8 +121,8 @@ MODES = ("quasiStatic", "implicit")
 PRECONDS = ("twoLevel", "block")
 #: The GMRES iterations after which the coarse grid joins in a deck without
 #: ``-coarseAfter``: the fork's own default (``coarseAfter`` in
-#: ``LadrunoMPMMatrixFree.h``, kept by the timings of fork #1625). apeGmsh never
-#: writes it; it only refuses a ``krylov`` that cannot reach it.
+#: ``LadrunoMPMMatrixFree.h``). apeGmsh never writes it; it only refuses a
+#: ``krylov`` that cannot reach it.
 #: ``integration_ladruno/test_mpm_mode_live.py`` reads this value back.
 FORK_COARSE_AFTER = 80
 #: The fork's GMRES cycles per linear solve (``maxRestarts`` in

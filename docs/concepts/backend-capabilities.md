@@ -432,7 +432,7 @@ It needs a fork release that carries `mpm` (`ladruno-v20261114`, build
 | `ops.mpm.output(path, ...)` | `mpm output <path> ...` | the particle results, a `.ladruno` file |
 | `ops.mpm.stage(material, stage)` | `mpm stage <matTag> <s>` | stages every particle of `material` for the analyses declared after it: `DruckerPrager` 0 / 1 / 2, `LadrunoSANISAND` 0 / 1 (class-wide: it stages every SANISAND particle); a stage needs an `analyze` of at least one step after it and a body that uses the material. A `LadrunoSANISAND` body is refused, because the fork's explicit engine runs SANISAND particles on a B-spline grid only and `grid` admits gimp and linear; beside `mode` it is not offered yet |
 | `ops.mpm.mode(kind)` | `mpm mode quasiStatic\|implicit -matrixFree` | the implicit engine, for settlements and slopes (`"quasiStatic"`, no inertia) or shaking (`"implicit"`, Newmark); without it the run is explicit; needs `solver` |
-| `ops.mpm.solver(tol=, max_iter=, krylov=, precond=, coarse_after=)` | `mpm solver matrixFree -tol .. -maxIter .. -krylov .. -precond twoLevel\|block [-coarseAfter ..]` | how a `mode` step is solved; the deck holds every value; `precond="twoLevel"`, the default, needs a fork build with the coarse grid (fork #1484), and `"block"` runs on `ladruno-v20261216` |
+| `ops.mpm.solver(tol=, max_iter=, krylov=, precond=, coarse_after=)` | `mpm solver matrixFree -tol .. -maxIter .. -krylov .. -precond twoLevel\|block [-coarseAfter ..]` | how a `mode` step is solved; the deck holds every value, except that `coarse_after` is written only when given; `precond="twoLevel"`, the default, needs a fork build with the coarse grid (fork #1484), and `"block"` runs on `ladruno-v20261216` |
 | `ops.mpm.analyze(steps, dt)` | `mpm analyze <n> <dt>` | with `mode("quasiStatic")`, `dt` is pseudo time |
 
 Declare `mode` and `solver` before the first `analyze`. The implicit engine
@@ -443,6 +443,18 @@ from the environment variable `LADRUNO_THREADS` and uses one thread without it.
 `ops.tcl(path, run=True)` and `ops.py(path, run=True)` then warn
 (`MPMThreadsWarning`); `ops.run_remote()` does not, because the variable is set
 on the cluster.
+
+With `precond="twoLevel"`, `coarse_after` is the number of iterations a linear
+solve spends before the coarse grid joins. It changes the time of a run, not its
+answer, and no single value suits every model. Left out, the fork's default of
+80 holds, which is right for small settlements: there `coarse_after=0`, the
+coarse grid from the start, took up to 46 % more time. Give `coarse_after=0` for
+static slopes and for static models of 65,000 particles and more, where it took
+9 to 41 % less. For shaking, leave it out when the step is below about
+`8 h / cp`, where `h` is the cell size and `cp = sqrt((K + 4G/3) / rho)` the
+P-wave speed; in longer steps neither value is the better one throughout. A
+model has one `solver`, so its weight stage and its record share the value. With
+a `krylov` of 20 or less the default is never reached, and the call refuses it.
 
 MPM is **deck-only**. `ops.tcl(path)` and `ops.py(path)` seed the bodies
 and write `<deck stem>.particles.h5` beside the deck, and the deck reads it

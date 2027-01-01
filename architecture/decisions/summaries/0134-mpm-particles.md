@@ -42,9 +42,10 @@ The full ADR is [../0134-mpm-particles.md](../0134-mpm-particles.md); this page 
    - History against output `TIME`, or its change from the first output (displacement).
    - Global series (fork WP-309) agreed at `RESULTS/ON_DOMAIN/<series>`, minor 5; plotted next.
 7. **(2026-12-28, Proposed)** `Mode` and `Solver` members: the fork's implicit engine, matrix-free
-   only. The deck holds every solver value. Refused beside a mode: `Wall`, `Damping`, `Safety`,
-   `Flip` in `quasiStatic`, a LadrunoSANISAND body, ordinary analysis commands and `analyze_steps=`.
-   A local run warns when `LADRUNO_THREADS` is not set.
+   only. The deck holds every solver value but `-coarseAfter`, written only when given: no value is
+   safe for every model (fork #1625), so the fork's 80 holds. One `Solver` per model. Refused beside a
+   mode: `Wall`, `Damping`, `Safety`, `Flip` in `quasiStatic`, a LadrunoSANISAND body, ordinary
+   analysis commands and `analyze_steps=`. A local run warns when `LADRUNO_THREADS` is not set.
 
 ## Where it lives
 

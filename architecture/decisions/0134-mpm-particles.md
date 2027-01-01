@@ -669,23 +669,32 @@ declaration order:
 
 - **Matrix-free only.** The fork's mode A also has an assembled solver. It is not offered: it needs
   the analysis chain, and it stops being practical at the sizes the engine is for.
-- **The deck holds every solver value**, given or not. The fork's own defaults (`-tol 1e-9`,
-  `-maxIter 25`, `-krylov 40`, `block`) do not suit large models and may change, and a deck must say
+- **The deck holds `-tol`, `-maxIter`, `-krylov` and `-precond`**, given or not. The fork's own
+  defaults (`1e-9`, `25`, `40`, `block`) do not suit large models and may change, and a deck must say
   what it ran with. For the same reason a `Mode` without a `Solver` is refused.
-- **`-coarseAfter`** has one default, `mpm.COARSE_AFTER`, now 0: the coarse grid from the first
-  iteration. The fork's default is 80. Which value should be the default is being measured, and this
-  constant follows that result.
+- **`-coarseAfter` is written only when given**, so the fork's default of 80 iterations holds
+  otherwise. The timings of fork #1625 found no value that is safe for every model. Against 80, a
+  value of 0 (the coarse grid from the first iteration) took 9 to 41 % less time on static models of
+  65,000 particles and more. But it took 46 % more on a settlement of 2,048 particles, 11 % more on
+  one of 16,384, and 18 to 24 % more in shaking with steps of `4 h / cp`. A default by mode failed for
+  the same reason. The docstring of `Solver` says when to give 0.
+- **One `Solver` per model.** The weight stage of a shaken model in `implicit` gained 9 to 19 % from
+  0, and its record wants 80, which takes two solver lines with an `Analyze` between them. The fork
+  accepts that; apeGmsh does not offer it yet. A second line must then always write `-coarseAfter`,
+  because the fork keeps the settings it has: left out there, the value is the earlier one, not 80.
 - **No argument for the fork's other options** (`-precond diag`, `-restarts`, `-newmark`, `-jvp`).
   They stay at the fork's defaults until a model needs them.
 
 **Refused by apeGmsh, by name.** At construction: a `kind` that is not one of the two; a `tol`
 outside (0, 1); a `max_iter` or `krylov` below 1; a `precond` that is not one of the two; a
-`coarse_after` with `block` or below 0; and one of `krylov * 4` or more, which the fork accepts
-although its coarse grid then never starts (4 is the fork's default number of restarts). At the call,
-a second mode or solver. At emit (`mpm_block`):
+`coarse_after` with `block` or below 0; and a coarse grid that never starts, which the fork accepts
+without a word. That is a `coarse_after` of `krylov * 4` or more (4 is the fork's default number of
+restarts), or a `krylov` of 20 or less without one, because the fork then waits for 80 iterations. At
+the call, a second mode or solver. At emit (`mpm_block`):
 
 - a `Mode` without a `Solver`, or a `Solver` without a `Mode`;
-- either of them after an `Analyze` of at least one step, because the fork fixes the mode there;
+- a `Mode` after an `Analyze` of at least one step, because the fork fixes the mode there, and a
+  `Solver` there, because the steps before it would run with the fork's defaults;
 - `Wall`, `Damping` or `Safety` beside a `Mode`, and `Flip` beside `quasiStatic`: the implicit
   engine does not read them, and what the fork says about it depends on the build;
 - a `LadrunoSANISAND` body beside a `Mode`: no apeGmsh test runs one there yet.
@@ -706,7 +715,8 @@ neither a `constraints` handler nor `condForce`. In Amendment 4, "apeGmsh emits 
 
 **The pin.** `ladruno-v20261216` (3775e2685) has the matrix-free solver with `block`. It refuses
 `-precond twoLevel` and `-coarseAfter`, by name; both came with fork #1484. So this amendment waits
-for a fork release that contains it (D7), and the coarse-grid test skips on that one sha until then.
+for a fork release that contains it (D7), and the two coarse-grid tests skip on that one sha until
+then.
 
 **Oracles.** The parity test (D8) gains both fork lines on all five emitters, and the fork-surface
 gate moves `mode` and `solver` to the members. Each member has a warrant row that runs on the pin
@@ -723,3 +733,6 @@ column of 160 particles and closed forms:
 - A step that cannot converge stops the deck. `DruckerPrager` staged 0 and then 2 leaves the elastic
   lateral ratio `ν/(1−ν)` for one on its cone.
 - `twoLevel` and `block` agree to 1e-6 of the base stress, and the engine reports a coarse grid.
+- On a column ten times as high, a deck without `-coarseAfter` takes exactly the iterations of one
+  that writes 80, and 81 takes one more. The engine does not report the value, so this is how the
+  test notices when the fork changes its default.
