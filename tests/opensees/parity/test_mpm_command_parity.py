@@ -143,25 +143,26 @@ CASES: list[tuple[Any, int, str, tuple[Any, ...]]] = [
     (mpm.Stage(material=DP, stage=2), 3, "mpm stage 5 2", ("stage", 5, 2)),
     (mpm.Stage(material=SAND, stage=1), 3, "mpm stage 6 1", ("stage", 6, 1)),
     # ``OPS_LadrunoMPM.cpp`` ``sub == "mode"`` and ``sub == "solver"`` (ADR
-    # 0134 Amendment 7). The solver's five values are written, given or not.
+    # 0134 Amendment 7). The solver's first four values are written, given or
+    # not; ``-coarseAfter`` only when given, and 0 is a value.
     (mpm.Mode(kind="quasiStatic"), 3, "mpm mode quasiStatic -matrixFree",
      ("mode", "quasiStatic", "-matrixFree")),
     (mpm.Mode(kind="implicit"), 3, "mpm mode implicit -matrixFree",
      ("mode", "implicit", "-matrixFree")),
     (mpm.Solver(), 3,
      "mpm solver matrixFree -tol 1e-05 -maxIter 60 -krylov 200 "
-     f"-precond twoLevel -coarseAfter {mpm.COARSE_AFTER}",
+     "-precond twoLevel",
      ("solver", "matrixFree", "-tol", 1e-5, "-maxIter", 60, "-krylov", 200,
-      "-precond", "twoLevel", "-coarseAfter", mpm.COARSE_AFTER)),
+      "-precond", "twoLevel")),
     (mpm.Solver(precond="block"), 3,
      "mpm solver matrixFree -tol 1e-05 -maxIter 60 -krylov 200 -precond block",
      ("solver", "matrixFree", "-tol", 1e-5, "-maxIter", 60, "-krylov", 200,
       "-precond", "block")),
-    (mpm.Solver(tol=1e-7, max_iter=30, krylov=100, coarse_after=80), 3,
+    (mpm.Solver(tol=1e-7, max_iter=30, krylov=100, coarse_after=0), 3,
      "mpm solver matrixFree -tol 1e-07 -maxIter 30 -krylov 100 "
-     "-precond twoLevel -coarseAfter 80",
+     "-precond twoLevel -coarseAfter 0",
      ("solver", "matrixFree", "-tol", 1e-7, "-maxIter", 30, "-krylov", 100,
-      "-precond", "twoLevel", "-coarseAfter", 80)),
+      "-precond", "twoLevel", "-coarseAfter", 0)),
     (mpm.Analyze(steps=5000, dt=2.0e-4), 3, "mpm analyze 5000 0.0002",
      ("analyze", 5000, 0.0002)),
 ]

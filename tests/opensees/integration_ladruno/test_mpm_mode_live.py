@@ -15,10 +15,12 @@ fixed in x and the base fixed, so every closed form is one of uniaxial strain.
   particles start with zero acceleration, so the first step of an average
   acceleration scheme counts half.
 * **the engine holds the settings the deck writes**, read back from it.
+* **a deck without -coarseAfter runs with the fork's own default**, which the
+  engine does not report: it shows in the iterations of a long linear solve.
 
 These run on the pin with ``precond="block"``. Its parser has no
-``-precond twoLevel`` (fork #1484), so the one test of the coarse grid skips
-there, and no warrant row is that test.
+``-precond twoLevel`` (fork #1484), so the two tests of the coarse grid skip
+there, and no warrant row is one of them.
 """
 from __future__ import annotations
 
@@ -44,9 +46,9 @@ pytestmark = pytest.mark.ladruno_fork
 
 _FORK_IMPORT = (
     "from apeGmsh.opensees.emitter.live import get_ops\nops = get_ops()\n")
-#: The pin that predates ``-precond twoLevel`` (fork #1484). Delete it, and
-#: the branch that reads it, with the pin bump. The whole sha, so a later build
-#: that loses the option fails and does not skip.
+#: The pin that predates ``-precond twoLevel`` (fork #1484). Delete it, and the
+#: two branches that read it, with the pin bump. The whole sha, so a later
+#: build that loses the option fails and does not skip.
 _PIN_WITHOUT_COARSE_GRID = "3775e268551c247befb78c809ca7e9745c43cd6d"
 
 H, PPC, RHO, GRAV = 0.1, 2, 1000.0, 9.81
@@ -66,7 +68,8 @@ import json as _json
 def _q(*a):
     out = ops.mpm(*a)
     return [float(v) for v in (out if isinstance(out, (list, tuple)) else [out])]
-_said = {"config": _q("debug", "matrixFreeConfig")}
+_said = {"config": _q("debug", "matrixFreeConfig"),
+         "krylov": _q("info", "mfKrylovIters")[0]}
 try:
     _said["coarse"] = _q("info", "mfCoarseBuilds")[0]
 except Exception:
@@ -85,8 +88,9 @@ def _env() -> "dict[str, str]":
 
 
 def _column(kind: str, *, sides: bool = True, base: bool = True,
-            weak: bool = False, **solver: Any) -> apeSees:
-    nodes, ids = grid_nodes((2, 5), (0.0, 0.0), (W, HC))
+            weak: bool = False, tall: int = 1, **solver: Any) -> apeSees:
+    """The column, ``tall`` times as high as ``HC``."""
+    nodes, ids = grid_nodes((2, 5 * tall), (0.0, 0.0), (W, tall * HC))
     ops = apeSees(make_fem(nodes, {"Column": quads(ids)}), units="N_m_s",
                   _artifacts=False)
     ops.model(ndm=2, ndf=2)
@@ -98,7 +102,7 @@ def _column(kind: str, *, sides: bool = True, base: bool = True,
     else:
         ops.nDMaterial.ElasticIsotropic(E=E, nu=NU, name="soil")
     ops.fix(pg="Column", dofs=[1, 1])          # no free FE DOF (fork v1)
-    ops.mpm.grid(origin=(0.0, 0.0), h=H, cells=(4, 13))
+    ops.mpm.grid(origin=(0.0, 0.0), h=H, cells=(4, 10 * tall + 3))
     ops.mpm.body("Column", material="soil", density=RHO, ppc=PPC)
     if sides:
         ops.mpm.fix("xmin", "x")
@@ -286,7 +290,8 @@ def test_the_coarse_grid_gives_the_block_answer_on_fork(
 ) -> None:
     """The two preconditioners solve one system: the stresses agree, and the
     engine says that it built a coarse grid, without which the comparison
-    would say nothing. Not a warrant row: it skips on the pin."""
+    would say nothing. It is asked for at once: this column needs 20
+    iterations. Not a warrant row: it skips on the pin."""
     from apeGmsh.opensees.emitter.live import get_backend_build
 
     if get_backend_build() == _PIN_WITHOUT_COARSE_GRID:
@@ -297,12 +302,44 @@ def test_the_coarse_grid_gives_the_block_answer_on_fork(
         assert "-precond" in proc.stdout + proc.stderr
         pytest.skip("this fork release refuses -precond twoLevel (fork #1484)")
     runs = {
-        p: _run(tmp_path, p, lambda p=p: _column("quasiStatic", tol=1e-7, precond=p),
+        p: _run(tmp_path, p, lambda p=p, kw=kw: _column(
+                    "quasiStatic", tol=1e-7, precond=p, **kw),
                 _weigh(1, 1.0), "quasi-static")
-        for p in mpm_mod.PRECONDS}
+        for p, kw in (("twoLevel", {"coarse_after": 0}), ("block", {}))}
     assert runs["block"]["config"][15] == 1.0
     assert runs["twoLevel"]["config"][15] == 2.0
     assert runs["block"]["coarse"] == 0.0 and runs["twoLevel"]["coarse"] >= 1.0
     diff = np.abs(runs["block"]["STRESS"][-1] - runs["twoLevel"]["STRESS"][-1]).max()
     record_property("two_level_rel_diff", float(diff) / (RHO * GRAV * HC))
     assert diff < 1e-6 * RHO * GRAV * HC
+
+
+def test_the_fork_default_of_coarse_after_is_the_one_apegmsh_checks_on_fork(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record_property: Any,
+) -> None:
+    """A deck without ``-coarseAfter`` takes exactly the iterations of one that
+    writes :data:`apeGmsh.opensees.mpm.FORK_COARSE_AFTER`, and each later
+    start costs one iteration more. So this fails when the fork changes its
+    default, and when apeGmsh writes another value. The column is ten times as
+    high, because the linear solve must last longer than the default. One
+    thread, so that the count repeats. Not a warrant row: it skips on the pin."""
+    from apeGmsh.opensees.emitter.live import get_backend_build
+
+    if get_backend_build() == _PIN_WITHOUT_COARSE_GRID:
+        pytest.skip("this fork release refuses -precond twoLevel (fork #1484)")
+    monkeypatch.setenv("LADRUNO_THREADS", "1")
+    after = mpm_mod.FORK_COARSE_AFTER
+
+    def iterations(name: str, **solver: int) -> float:
+        run = _run(tmp_path, name,
+                   lambda: _column("quasiStatic", tall=10, precond="twoLevel",
+                                   **solver),
+                   _weigh(1, 1.0), "quasi-static")
+        assert run["coarse"] >= 1.0
+        assert ("-coarseAfter" in run["deck"]) == bool(solver)
+        return float(run["krylov"])
+
+    left_out = iterations("left_out")
+    record_property("coarse_after_default_iterations", left_out)
+    assert left_out == iterations("default", coarse_after=after)
+    assert left_out + 1 == iterations("later", coarse_after=after + 1)

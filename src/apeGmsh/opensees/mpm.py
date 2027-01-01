@@ -119,9 +119,12 @@ MODES = ("quasiStatic", "implicit")
 #: The preconditioners :class:`Solver` offers. The fork's ``diag`` is not one:
 #: no apeGmsh model needs it.
 PRECONDS = ("twoLevel", "block")
-#: ``-coarseAfter`` when :class:`Solver` is not told: the coarse grid from the
-#: first iteration. The one place this default lives; every deck writes it out.
-COARSE_AFTER = 0
+#: The GMRES iterations after which the coarse grid joins in a deck without
+#: ``-coarseAfter``: the fork's own default (``coarseAfter`` in
+#: ``LadrunoMPMMatrixFree.h``, kept by the timings of fork #1625). apeGmsh never
+#: writes it; it only refuses a ``krylov`` that cannot reach it.
+#: ``integration_ladruno/test_mpm_mode_live.py`` reads this value back.
+FORK_COARSE_AFTER = 80
 #: The fork's GMRES cycles per linear solve (``maxRestarts`` in
 #: ``LadrunoMPMMatrixFree.h``). apeGmsh writes no ``-restarts``, and
 #: ``integration_ladruno/test_mpm_mode_live.py`` reads this value back.
@@ -970,8 +973,9 @@ class Solver(MPM):
     twoLevel|block [-coarseAfter <n>]``: how a :class:`Mode` step is solved
     (Newton with GMRES).
 
-    The deck holds every value, given or not, because the fork's own defaults
-    (1e-9, 25, 40, ``block``) do not suit large models and may change.
+    The deck holds ``tol``, ``max_iter``, ``krylov`` and ``precond``, given or
+    not, because the fork's own defaults (1e-9, 25, 40, ``block``) do not suit
+    large models and may change. It holds ``coarse_after`` only when given.
 
     * ``tol``: Newton stops when the residual is below ``tol`` times the
       larger of the step's first residual and the external force.
@@ -983,9 +987,25 @@ class Solver(MPM):
       pays on large models and wide yielding; ``"block"`` is the node blocks
       alone. It changes how fast a step is solved, not its answer.
     * ``coarse_after``: with ``"twoLevel"``, the iterations one linear solve
-      spends on the node blocks before the coarse grid joins; ``None`` writes
-      :data:`COARSE_AFTER`. A value of ``krylov * 4`` or more is refused: the
-      coarse grid would never start, and the fork does not say so.
+      spends on the node blocks before the coarse grid joins. It changes the
+      time of a run, not its answer, and no single value suits every model
+      (timings in fork #1625):
+
+      - static slopes, and static models of 65,000 particles and more: give
+        ``0``, the coarse grid from the first iteration. It took 9 to 41 % less
+        time at those sizes.
+      - small settlements: leave it out. ``0`` took 46 % more time with 2,048
+        particles and 11 % more with 16,384.
+      - shaking: leave it out when the step is below about ``8 h / cp``, with
+        ``h`` the cell size and ``cp = sqrt((K + 4 G / 3) / rho)`` the P-wave
+        speed. ``0`` took 18 to 24 % more time at ``4 h / cp``. In longer
+        steps neither value is the better one throughout.
+
+      ``None`` writes no ``-coarseAfter``, so the fork's default holds
+      (:data:`FORK_COARSE_AFTER`). A model has one solver, so a shaken model
+      uses one value for its weight and its record. A coarse grid that would
+      never start is refused, because the fork does not say so: that is a value
+      of ``krylov * 4`` or more, or a ``krylov`` of 20 or less without one.
 
     The thread count is not in the deck (ADR 0110): it comes from the
     environment variable ``LADRUNO_THREADS`` of the run (one thread without
@@ -1015,23 +1035,31 @@ class Solver(MPM):
                     f"fork refuses -coarseAfter without it); leave it out with "
                     f"precond={self.precond!r}")
             _int("Solver.coarse_after", self.coarse_after, low=0)
+        if self.precond != "twoLevel":
+            return
         most = self.krylov * FORK_KRYLOV_RESTARTS
-        if self.precond == "twoLevel" and self._after() >= most:
+        if self.coarse_after is None:
+            if FORK_COARSE_AFTER >= most:
+                raise MPMError(
+                    f"Solver.krylov={self.krylov} never starts the coarse grid: "
+                    f"without coarse_after the fork starts it after "
+                    f"{FORK_COARSE_AFTER} iterations, and it gives one linear "
+                    f"solve at most krylov * {FORK_KRYLOV_RESTARTS} = {most} "
+                    f"(fork #1496). Raise krylov, give a smaller coarse_after, "
+                    f"or use precond='block'")
+        elif self.coarse_after >= most:
             raise MPMError(
-                f"Solver.coarse_after={self._after()} never starts the coarse "
-                f"grid: it must be below krylov * {FORK_KRYLOV_RESTARTS} = "
-                f"{most}, the most iterations the fork gives one linear solve "
+                f"Solver.coarse_after={self.coarse_after} never starts the "
+                f"coarse grid: it must be below krylov * {FORK_KRYLOV_RESTARTS} "
+                f"= {most}, the most iterations the fork gives one linear solve "
                 f"(fork #1496)")
-
-    def _after(self) -> int:
-        return COARSE_AFTER if self.coarse_after is None else self.coarse_after
 
     def args(self) -> tuple[int | float | str, ...]:
         out: list[int | float | str] = [
             "solver", "matrixFree", "-tol", self.tol, "-maxIter", self.max_iter,
             "-krylov", self.krylov, "-precond", self.precond]
-        if self.precond == "twoLevel":
-            out += ["-coarseAfter", self._after()]
+        if self.coarse_after is not None:
+            out += ["-coarseAfter", self.coarse_after]
         return tuple(out)
 
     def _emit(self, emitter: "Emitter", tag: int) -> None:
@@ -1593,7 +1621,9 @@ class _MPMNS:
     ) -> Solver:
         """``mpm solver matrixFree``: how a :meth:`mode` step is solved.
 
-        The defaults suit large models; see :class:`Solver` for each value."""
+        ``coarse_after=0`` saves time on static slopes and on static models of
+        65,000 particles and more; leave it out for small settlements and for
+        shaking. See :class:`Solver` for each value."""
         prim = Solver(tol=tol, max_iter=max_iter, krylov=krylov,
                       precond=precond, coarse_after=coarse_after)
         self._refuse_second(Solver, "solver")

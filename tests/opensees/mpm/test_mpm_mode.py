@@ -32,7 +32,7 @@ from ._meshes import grid_nodes, make_fem, quads
 H = 0.1
 REFUSED = (BridgeError, mpm_mod.MPMError)
 SOLVER_TCL = ("mpm solver matrixFree -tol 1e-05 -maxIter 60 -krylov 200 "
-              "-precond twoLevel -coarseAfter 0")
+              "-precond twoLevel")
 SAND_KW = dict(
     G0=264.32, nu=0.3129, e_init=0.6944, Mc=1.3309, c=0.71, lambda_c=0.027,
     e0=0.83, ksi=0.45, P_atm=101.0, m=0.005, h0=1.3, Ch=0.968, nb=3.5,
@@ -86,19 +86,27 @@ def test_mode_and_solver_write_the_fork_lines(tmp_path: Path, kind: str) -> None
     assert py[-3:] == [
         f"ops.mpm('mode', '{kind}', '-matrixFree')",
         "ops.mpm('solver', 'matrixFree', '-tol', 1e-05, '-maxIter', 60, "
-        "'-krylov', 200, '-precond', 'twoLevel', '-coarseAfter', 0)",
+        "'-krylov', 200, '-precond', 'twoLevel')",
         "ops.mpm('analyze', 10, 0.1)"]
 
 
-def test_block_writes_no_coarse_after(tmp_path: Path) -> None:
-    """The fork refuses ``-coarseAfter`` without the coarse grid."""
-    ops = _implicit(_bridge(), precond="block")
+@pytest.mark.parametrize("solver,tail", [
+    ({}, "twoLevel"),
+    ({"coarse_after": 0}, "twoLevel -coarseAfter 0"),
+    ({"coarse_after": 80}, "twoLevel -coarseAfter 80"),
+    ({"precond": "block"}, "block"),
+])
+def test_the_deck_holds_coarse_after_only_when_given(
+    tmp_path: Path, solver: "dict[str, Any]", tail: str,
+) -> None:
+    """Left out, the fork's default holds. ``0`` is a value, not "left out",
+    and so is the fork's own 80. The fork refuses the option beside ``block``."""
+    ops = _implicit(_bridge(), **solver)
     ops.mpm.analyze(1, 1.0)
     ops.tcl(str(tmp_path / "a.tcl"))
     text = (tmp_path / "a.tcl").read_text(encoding="utf-8")
-    assert ("mpm solver matrixFree -tol 1e-05 -maxIter 60 -krylov 200 "
-            "-precond block") in text.splitlines()
-    assert "-coarseAfter" not in text
+    assert _mpm_lines(text, "mpm solver") == [
+        f"mpm solver matrixFree -tol 1e-05 -maxIter 60 -krylov 200 -precond {tail}"]
 
 
 def test_a_deck_without_mode_is_unchanged(tmp_path: Path) -> None:
@@ -155,6 +163,9 @@ def test_the_archive_replays_mode_and_solver(tmp_path: Path) -> None:
     (lambda: mpm_mod.Solver(coarse_after=800),
      r"Solver\.coarse_after=800 never starts the coarse grid: it must be below "
      r"krylov \* 4 = 800"),
+    (lambda: mpm_mod.Solver(krylov=20),
+     r"Solver\.krylov=20 never starts the coarse grid: without coarse_after the "
+     r"fork starts it after 80 iterations, .* at most krylov \* 4 = 80 "),
 ])
 def test_mode_and_solver_arguments_refuse_by_name(
     make: Callable[[], Any], match: str,
@@ -168,14 +179,12 @@ def test_the_last_useful_coarse_after_is_admitted() -> None:
     assert mpm_mod.Solver(krylov=1, coarse_after=3).args()[-1] == 3
 
 
-def test_a_default_coarse_after_beyond_the_krylov_limit_refuses(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The default is checked as a given value is, whatever it becomes."""
-    monkeypatch.setattr(mpm_mod, "COARSE_AFTER", 80)
-    assert mpm_mod.Solver().args()[-1] == 80
-    with pytest.raises(mpm_mod.MPMError, match="coarse_after=80 never starts"):
-        mpm_mod.Solver(krylov=20)
+def test_the_smallest_krylov_that_reaches_the_fork_default_is_admitted() -> None:
+    """21 * 4 = 84 iterations reach the fork's 80; 20 * 4 do not. A smaller
+    ``krylov`` is fine with a value it reaches, or without a coarse grid."""
+    assert mpm_mod.Solver(krylov=21).args()[-1] == "twoLevel"
+    assert mpm_mod.Solver(krylov=20, coarse_after=0).args()[-1] == 0
+    assert mpm_mod.Solver(krylov=20, precond="block").args()[-1] == "block"
 
 
 def test_a_second_mode_or_solver_refuses_at_the_call() -> None:
