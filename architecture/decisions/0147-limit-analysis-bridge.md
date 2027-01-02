@@ -313,7 +313,7 @@ regenerated. A problem file is small: 0.3 MB for the example.
 | problem and script | the hash in the script, compared at run time (D1) |
 | problem and program, result, certificate | the hash that each fork file carries |
 | problem and model | the order rule of D3: row `i` is the i-th id in ascending order. A reader rebuilds the arrays from the `FEMData`, compares them exactly with the file, and refuses a difference. No id map is stored |
-| result and model, for the viewer | `fem_hash` in `INFO/PROVENANCE` (ADRs 0122, 0133), stamped only after the comparison above. `fem_hash` names the mesh, not the problem: two problems on one mesh share it |
+| result and model, for the viewer | `fem_hash` in `INFO/PROVENANCE` (ADRs 0122, 0133), stamped only after the comparison above, and only if the model's node ids are 1 to N in the order of the rows: the viewer joins nodal values by id and compares no coordinates, so with other ids it would draw them at wrong nodes without a warning. `fem_hash` names the mesh, not the problem: two problems on one mesh share it |
 
 **How the two implementations stay equal:**
 
@@ -382,7 +382,8 @@ version.** An amendment does, from the fork's page and its fixtures. These rules
      version is always printed;
    - the engine accepted the problem. Checker 0.3.2 can certify a false bound for a file that the engine refuses
      (nmorabowen/OpenSees#1719; the repair, 0.3.3, is the open PR #1773). The evidence is a result that the engine wrote with
-     the same problem hash, because the engine loads a problem only after its own checks.
+     the same problem hash, because the engine loads a problem only after its own checks. The result names its producer, but anyone
+     can write that name: this rule guards against a mistake, not against a forgery.
 6. **A bound carries its claim**: query, value, floor, domain claim, criterion, associated flow, interface law,
    formulation and checker version. The contract's two caps are part of it (§§7 and 17.5). An Upper holds up to its floor for
    stresses whose mean part is at most `TOL_STRESS_CAP` times its `reference_stress`. A Lower holds up to its floor against
