@@ -1,6 +1,6 @@
 # ADR 0147 — Limit analysis in apeGmsh: a problem file from `FEMData`, a short run script, and bounds only from certificates
 
-**Status:** Proposed (2027-01-01). Text only, no code. The maintainer accepts it (ADR 0121 D4).
+**Status:** Proposed (2027-01-01). Text only, no code. The maintainer accepts it (ADR 0121 D4). The owner answered Q1 to Q4 on 2027-01-02.
 
 **Owner:** nmora
 
@@ -24,7 +24,7 @@ associated flow. It looks for a Lower and an Upper of one load multiplier, `lamb
 - **Part 1** (#1696) reads a problem file `<stem>.la.h5`, checks it and exports the conic program. Its
   sub-commands are `problem`, `export`, `info` and `reset`. It does not solve.
 - **Part 2** does not exist. It will solve both programs and write `.ladruno`. Its solve steps are a draft
-  document (nmorabowen/OpenSees#1772, open), and its results page is not written.
+  document (nmorabowen/OpenSees#1772, open), and so is its results page (nmorabowen/OpenSees#1794, open).
 - **The checker** is a Python program in the fork's tests, independent of the engine. It reads a problem
   and a result and writes a certificate. **A number is a bound only after the checker certifies it.**
 
@@ -98,7 +98,7 @@ where a decision rests on them.
   - same hash already there: the file is left as it is;
   - another limit problem there: replaced, and the report names the old hash. It is refused only when a certificate beside
     it names the old hash, because that certificate would lose its problem. `overwrite=True` replaces it all the same;
-  - any other file there: refused, always. The files page refuses unknown names, so the file cannot say who wrote it, and
+  - any other file there: refused, always. The files page refuses unknown names, so today the file cannot say who wrote it, and
     ADR 0134's rule, which reads a `GENERATOR`, cannot be used;
   - a script is replaced if it starts with this writer's banner, which says not to edit it. Any other script is refused.
 - **Emission only, serial only.** apeGmsh does not call `limitAnalysis` in its own process, and there is
@@ -106,7 +106,7 @@ where a decision rests on them.
   it at `wipe`. This follows ADR 0121 D2.
 - **`model.h5` does not carry the declarations**, unlike those of ADR 0134 D2. The problem file is the full record of the
   problem as the engine sees it. What the user declared as `c`, `phi`, the match and `part=` is in the user's script, the
-  report and the comments of the run script (Q3). To write a problem again, run the script that declared it, with the session's
+  report and the comments of the run script, and in the file once the fork has the group of Q3. To write a problem again, run the script that declared it, with the session's
   `FEMData` or with `FEMData.from_h5`.
 
 *Rejected: a sidecar of the `apeSees` deck, as in ADR 0134.* A particle set belongs to a deck that also
@@ -181,7 +181,7 @@ print(report)
   `command()`, allocates no tag and has no row in `model.h5`. The script is a text of its own, not a deck of the five emitters,
   but it uses the bridge's existing helpers for the build check and for quoting.
   ADR 0114 D3 and the census of ADR 0121 D4 are therefore untouched. Three parts of ADR 0136 took the same route.
-  ADR 237 recommends new families, so this point goes to the owner (Q1).
+  ADR 237 recommended new families; the owner decided for this form (Q1).
 
 *Rejected: a namespace `ops.limit` with an `mpm`-style family.* A family gives tags, order among primitives, five emitters
 and archive rows. A limit problem uses none of them, and `ops` would need a rule for a model that declares both a deck and a
@@ -351,7 +351,7 @@ than `limitAnalysis`. It moves in a PR of its own, through T, the coordinator of
   it, with a warrant row, in the PR that adds a fork member. `LimitProblem` only writes files, which is never gated, and has
   no live path where apeGmsh could raise. So the script refuses instead, and a fork build older than `limitAnalysis` gets the
   same error. The writer lands before that, without a row, as Inventory (not warranted). It also lands before the pin, while
-  ADR 237 §17.2 makes primitives wait for it. The owner decides on both (Q4).
+  ADR 237 §17.2 makes primitives wait for it. The owner allowed both (Q4).
 - **The stock test.** `live-stock` runs the Python script in process and pins the error that names the fork. That lane has
   no Tcl binary, so for Tcl only the emitted text is checked there.
 - **Warrant.** Two rows in `tests/opensees/warrant_rows.py`, `limitAnalysis.problem` and
@@ -362,7 +362,7 @@ than `limitAnalysis`. It moves in a PR of its own, through T, the coordinator of
 
 ### D6 — Reading results: the rules now, the layout later
 
-The fork's results layout is only proposed (ADR 237 §6). **This ADR fixes no group, attribute, label or minor
+The fork's results layout is a draft (`237f_limit_results.md`, nmorabowen/OpenSees#1794). **This ADR fixes no group, attribute, label or minor
 version.** An amendment does, from the fork's page and its fixtures. These rules hold now, for every later slice:
 
 1. **Two words.** A value from `.ladruno` is an **estimate**, whatever the solver status says. Only
@@ -398,15 +398,13 @@ Until the amendment, apeGmsh offers no function that returns a limit value.
 JSON verdict on that file and holds no field.
 
 **Who runs the checker.** apeGmsh does not run it, does not copy it and never writes a certificate. Three
-versions are already withdrawn, and a copy in apeGmsh would keep an old one alive. Today no text of the fork says
-how a user gets it, so this is a question for the owner (Q2).
+versions are already withdrawn, and a copy in apeGmsh would keep an old one alive. The fork will ship it with its
+releases, and the user runs it (Q2).
 
 **What the amendment must settle:** how certificates are found or passed; where the list of valid checker versions comes from;
-how the bracket and method-report rules, which the reader needs, are kept equal to the fork's; the name of the stage
-attribute for the bound; `KIND` stays `static`, since the viewer refuses a file with an unknown one; where the default Upper's
-velocity goes, because it has ten values per element and the proposed nodal bucket holds one per node; the spelling of names,
-because today's Python reader gives an empty slab for `velocity` in lower case; the minor version; and how a `.ladruno`
-becomes the checker's result record.
+how the bracket and method-report rules, which the reader needs, are kept equal to the fork's; and what apeGmsh takes from the fork's page once it is merged. The
+draft already answers the stage attribute for the bound, `KIND` (`static`), the default Upper's velocity (ten vectors per element, in
+an element bucket), the spelling of names and the way back to the checker's record. The minor version is given at its merge.
 
 ### D7 — Relation to ADR 0136, and what is out of scope
 
@@ -450,15 +448,16 @@ One PR each, base `main`, in this order. The owner merges.
 | Slice | Scope and owned files | Gate | Needs |
 |---|---|---|---|
 | **L0** | This ADR as Proposed, the index, a changelog fragment. Text only | the owner merges | – |
-| **A** | Acceptance: the Status, the index, the pointers in ADRs 0112, 0023, 0113 and 0121 | the owner's own act | L0, Q1, Q4 |
+| **A** | Acceptance: the Status, the index, the pointers in ADRs 0112, 0023, 0113 and 0121 | the owner's own act | L0 |
 | **L1** | `opensees/limit.py`, `opensees/_limit/`; `write()`, the report, all refusals; `tests/opensees/limit/`, `tests/fixtures/limit/` | INV-1 to INV-7, and INV-10 for its texts. The PR also records one run of the example's file on a local fork build, as a single check and not as the test of an invariant | A |
 | **L2** | `apeGmshViewer/src/main/pairing.ts`: `.la.h5` is refused by name | its unit test; `case.h5` opens as before | A |
 | **P** | `FORK_PIN` to a release with #1696, its four keys together (T's PR) | `live-fork` green on the PR head | a fork release |
 | **L3** | `py()` and `tcl()` in `_limit/_script.py`; two warrant rows; a guide page; a row in `docs/concepts/backend-capabilities.md`; the skill | INV-8 and INV-9 in their lanes, and INV-10 for its texts; fork tests in `tests/opensees/live/` | L1, P |
-| **L4** | Amendment: the results layout, the solve lines. Text only | the owner accepts | the fork's results page, Q2 |
+| **L4** | Amendment: the results layout, the solve lines. Text only | the owner accepts | the fork's results page merged |
 | **L5** | `results.limit`: `results/_limit.py`, `results/readers/_ladruno_limit.py` | INV-10 on the fork's fixtures | L4, part 2 in the pin |
 
-L1 and L2 are independent of each other, and neither waits for part 2. What matters for L1: **for the same problem, a model
+The group `PROVENANCE` (Q3) is added to the writer in a PR of its own once the fork's page lists it. That PR also says what happens when
+only the group differs, since the hash does not cover it. L1 and L2 are independent of each other, and neither waits for part 2. What matters for L1: **for the same problem, a model
 written by apeGmsh has the same hash as the contract's own builder, and the fork engine accepts the file.**
 
 ## Consequences
@@ -469,14 +468,14 @@ written by apeGmsh has the same hash as the contract's own builder, and the fork
   will add the bracket and method-report rules.
 - Until part 2 and the checker's route exist, apeGmsh can state problems but shows no collapse load.
 
-## Questions for the owner
+## Questions, answered by the owner on 2027-01-02
 
-| | Question | Recommendation |
+| | Question | Answer |
 |---|---|---|
-| **Q1** | New `limit` families, as ADR 237 recommends (O6), or no registry entry and a class outside `ops`? | **No registry entry** (D2). If the owner prefers families, D1 and D2 change, D3, D4 and D6 stay |
-| **Q2** | How does an apeGmsh user get and run the checker? | **The fork ships it with its release, and the user runs it.** apeGmsh only reads certificates. Needed before L4 |
-| **Q3** | Ask the fork for an optional, unhashed `PROVENANCE` group of text attributes in `.la.h5`: generator, `fem_hash`, and `c`, `phi`, the match and `part`? | **Yes, and before the first fork release with the engine.** After that it needs format version 2, because a released version 1 reader refuses unknown names. L1 does not wait for it |
-| **Q4** | May the stock refusal be in the run script only, and may the file writer land before the pin and without a warrant row (D5)? | **Yes.** The writer calls no engine, so there is nothing to refuse until a script runs. If not, L1 waits for P and lands with L3 |
+| **Q1** | New `limit` families, as ADR 237 recommended (O6), or no registry entry and a class outside `ops`? | **No registry entry** (D2) |
+| **Q2** | How does an apeGmsh user get and run the checker? | **The fork ships it with its releases, and the user runs it.** apeGmsh only reads certificates |
+| **Q3** | Ask the fork for an optional, unhashed `PROVENANCE` group of text attributes in `.la.h5`: generator, `fem_hash`, and `c`, `phi`, the match and `part`? | **Yes, before the first fork release with the engine.** After that it would need format version 2, because a released version 1 reader refuses unknown names. L1 does not wait for it, and until the group is in the fork the writer does not write it |
+| **Q4** | May the stock refusal be in the run script only, and may the file writer land before the pin and without a warrant row (D5)? | **Yes.** The writer calls no engine, so there is nothing to refuse until a script runs |
 
 ## References
 
