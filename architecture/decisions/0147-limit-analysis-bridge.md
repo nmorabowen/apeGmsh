@@ -23,8 +23,8 @@ associated flow. It looks for a Lower and an Upper of one load multiplier, `lamb
 
 - **Part 1** (#1696) reads a problem file `<stem>.la.h5`, checks it and exports the conic program. Its
   sub-commands are `problem`, `export`, `info` and `reset`. It does not solve.
-- **Part 2** does not exist. It will solve both programs and write `.ladruno`. Its solve steps are a draft
-  document (nmorabowen/OpenSees#1772, open), and so is its results page (nmorabowen/OpenSees#1794, open).
+- **Part 2** is being written (nmorabowen/OpenSees#1805). It will solve both programs and write `.ladruno`. Its solve
+  steps (nmorabowen/OpenSees#1772) and its results page (nmorabowen/OpenSees#1794) are merged in the fork.
 - **The checker** is a Python program in the fork's tests, independent of the engine. It reads a problem
   and a result and writes a certificate. **A number is a bound only after the checker certifies it.**
 
@@ -362,7 +362,7 @@ than `limitAnalysis`. It moves in a PR of its own, through T, the coordinator of
 
 ### D6 — Reading results: the rules now, the layout later
 
-The fork's results layout is a draft (`237f_limit_results.md`, nmorabowen/OpenSees#1794). **This ADR fixes no group, attribute, label or minor
+The fork's results layout is merged (`237f_limit_results.md`, nmorabowen/OpenSees#1794), but nothing writes it yet. **This ADR fixes no group, attribute, label or minor
 version.** An amendment does, from the fork's page and its fixtures. These rules hold now, for every later slice:
 
 1. **Two words.** A value from `.ladruno` is an **estimate**, whatever the solver status says. Only
@@ -381,7 +381,7 @@ version.** An amendment does, from the fork's page and its fixtures. These rules
      valid versions. An unknown version is not accepted. An installed apeGmsh cannot learn of a later withdrawal, so the
      version is always printed;
    - the engine accepted the problem. Checker 0.3.2 can certify a false bound for a file that the engine refuses
-     (nmorabowen/OpenSees#1719; the repair, 0.3.3, is the open PR #1773). The evidence is a result that the engine wrote with
+     (nmorabowen/OpenSees#1719, repaired in 0.3.3 by nmorabowen/OpenSees#1773). The evidence is a result that the engine wrote with
      the same problem hash, because the engine loads a problem only after its own checks. The result names its producer, but anyone
      can write that name: this rule guards against a mistake, not against a forgery.
 6. **A bound carries its claim**: query, value, floor, domain claim, criterion, associated flow, interface law,
@@ -402,9 +402,9 @@ versions are already withdrawn, and a copy in apeGmsh would keep an old one aliv
 releases, and the user runs it (Q2).
 
 **What the amendment must settle:** how certificates are found or passed; where the list of valid checker versions comes from;
-how the bracket and method-report rules, which the reader needs, are kept equal to the fork's; and what apeGmsh takes from the fork's page once it is merged. The
-draft already answers the stage attribute for the bound, `KIND` (`static`), the default Upper's velocity (ten vectors per element, in
-an element bucket), the spelling of names and the way back to the checker's record. The minor version is given at its merge.
+how the bracket and method-report rules, which the reader needs, are kept equal to the fork's; and what apeGmsh takes from the fork's page. The
+page already answers the stage attribute for the bound, `KIND` (`static`), the default Upper's velocity (ten vectors per element, in
+an element bucket), the spelling of names and the way back to the checker's record. Its minor version is 6, and its mesh has the element class `33030-LadrunoLimitTet10`.
 
 ### D7 — Relation to ADR 0136, and what is out of scope
 
