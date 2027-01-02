@@ -160,3 +160,4 @@ An ADR over 40 KB has a decision summary of at most 60 lines in `summaries/` und
 | [0142](0142-aem-blocks-and-interfaces.md) | AEM in apeGmsh: the block-interface set beside the deck, AEM results in `.ladruno`, and a unified three.js viewer layer | Accepted |
 | [0145](0145-apegmshviewer-render-contract.md) | apeGmshViewer render contract: one derivation per value, frames follow the scene, oracles that agents cannot skip | Accepted |
 | [0146](0146-aem-model-side.md) | AEM in apeGmsh, the model side: block graph, dual-mesher, and Mode A as the main route | Accepted |
+| [0147](0147-limit-analysis-bridge.md) | Limit analysis in apeGmsh: a problem file from `FEMData`, a short run script, and bounds only from certificates | Proposed |
