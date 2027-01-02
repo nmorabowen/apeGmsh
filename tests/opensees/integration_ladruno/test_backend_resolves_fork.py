@@ -79,8 +79,8 @@ def test_backend_info_parses_the_ladruno_schema() -> None:
         pytest.skip("fork build predates ops.ladrunoSchema (fork PR #972)")
     info = get_backend_info()
     assert info.schema is not None, "ladrunoSchema read as unknown"
-    # FORK_PIN ladruno-v20261216 (3775e2685: its LadrunoSchema.h is
-    # byte-identical to ladruno-v20261123b's, so kSchemaVersion stays 1)
+    # FORK_PIN ladruno-v20270102 (9589ac474: its LadrunoSchema.h gains five
+    # capabilities since ladruno-v20261216, and kSchemaVersion stays 1)
     # answers v1 (fork
     # WP-185, apeGmsh#2517): v0 plus ``capabilities``.
     assert info.schema.schema_version == 1

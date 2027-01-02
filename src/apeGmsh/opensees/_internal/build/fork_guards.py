@@ -343,7 +343,12 @@ FORK_BUILD_HAS_C83: dict[str, bool] = {
     # committed as fork 4a5ea8355 (build files and a test, no source).
     # tests/opensees/live/test_ladruno_c83_features_live.py passes on it.
     "4b55b87cdf5c8343968b9de59ab78de460f13389": True,
-    # FORK_PIN ladruno-v20261216 (3775e2685): c83ee812e is its ancestor
+    # FORK_PIN ladruno-v20270102 (9589ac474): c83ee812e is its ancestor
+    # (GitHub compare: ahead 2486, behind 0). It is 3775e2685 plus 1327
+    # commits. Its ladrunoSchema lists asdShellPDelta and
+    # feastModalProperties.
+    "9589ac474dc1cd3943cce96b6e15db0c1f996b7e": True,
+    # ladruno-v20261216 (3775e2685): c83ee812e is its ancestor
     # (GitHub compare: ahead 1159, behind 0). It is 3eb195bbc plus 571
     # commits, ending in the WP-306 MPM hardening merge.
     "3775e268551c247befb78c809ca7e9745c43cd6d": True,
@@ -517,7 +522,11 @@ FORK_BUILD_HAS_MEMBRANE_WP208: dict[str, bool] = {
     # tests/opensees/live/test_ladruno_membrane_diaphragm_live.py passes
     # on it.
     "4b55b87cdf5c8343968b9de59ab78de460f13389": True,
-    # FORK_PIN ladruno-v20261216 (3775e2685): b6d3e3d21 is its ancestor
+    # FORK_PIN ladruno-v20270102 (9589ac474): b6d3e3d21 is its ancestor
+    # (GitHub compare: ahead 2484, behind 0). It is 3775e2685 plus 1327
+    # commits. Its ladrunoSchema lists membraneDiaphragmOptions.
+    "9589ac474dc1cd3943cce96b6e15db0c1f996b7e": True,
+    # ladruno-v20261216 (3775e2685): b6d3e3d21 is its ancestor
     # (GitHub compare: ahead 1157, behind 0). It is 3eb195bbc plus 571
     # commits, ending in the WP-306 MPM hardening merge.
     "3775e268551c247befb78c809ca7e9745c43cd6d": True,
@@ -682,7 +691,11 @@ FORK_BUILD_HAS_BEAM3D_PARTIAL_LOAD: dict[str, bool] = {
     # tests/opensees/live/test_beam_uniform_3d_trapezoid_live.py passes
     # on it.
     "4b55b87cdf5c8343968b9de59ab78de460f13389": True,
-    # FORK_PIN ladruno-v20261216 (3775e2685): 34df942c7 is its ancestor
+    # FORK_PIN ladruno-v20270102 (9589ac474): 34df942c7 is its ancestor
+    # (GitHub compare: ahead 2514, behind 0). It is 3775e2685 plus 1327
+    # commits. Its ladrunoSchema lists beam3dPartialLoad.
+    "9589ac474dc1cd3943cce96b6e15db0c1f996b7e": True,
+    # ladruno-v20261216 (3775e2685): 34df942c7 is its ancestor
     # (GitHub compare: ahead 1187, behind 0). It is 3eb195bbc plus 571
     # commits, ending in the WP-306 MPM hardening merge.
     "3775e268551c247befb78c809ca7e9745c43cd6d": True,
@@ -877,7 +890,11 @@ FORK_BUILD_HAS_FORCE_BEAM_PARTIAL_LOAD: dict[str, bool] = {
     # tests/opensees/live/test_beam_uniform_3d_trapezoid_live.py passes
     # forceBeamColumn on it.
     "4b55b87cdf5c8343968b9de59ab78de460f13389": True,
-    # FORK_PIN ladruno-v20261216 (3775e2685): f4c791df6 is its ancestor
+    # FORK_PIN ladruno-v20270102 (9589ac474): f4c791df6 is its ancestor
+    # (GitHub compare: ahead 6559, behind 0). It is 3775e2685 plus 1327
+    # commits. Its ladrunoSchema lists forceBeamPartialLoad.
+    "9589ac474dc1cd3943cce96b6e15db0c1f996b7e": True,
+    # ladruno-v20261216 (3775e2685): f4c791df6 is its ancestor
     # (GitHub compare: ahead 5232, behind 0). It is 3eb195bbc plus 571
     # commits, ending in the WP-306 MPM hardening merge.
     "3775e268551c247befb78c809ca7e9745c43cd6d": True,

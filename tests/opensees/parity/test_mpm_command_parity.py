@@ -416,17 +416,22 @@ def test_refresh_refuses_a_dispatch_the_usage_line_does_not_name() -> None:
         r.extract_subcommands(_PARSER % 'if (sub == "affine") return 0;')
 
 
-def test_refresh_admits_a_dispatch_the_usage_line_is_known_to_omit() -> None:
+def test_refresh_admits_a_dispatch_the_usage_line_is_known_to_omit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     r = _refresh_script()
-    assert "solver" in r.USAGE_LINE_OMITS
+    monkeypatch.setattr(r, "USAGE_LINE_OMITS", frozenset({"solver"}))
     assert r.extract_subcommands(_PARSER % 'if (sub == "solver") return 0;') == [
         "body", "grid", "solver", "stage"]
 
 
-def test_refresh_refuses_a_stale_usage_line_omission() -> None:
+def test_refresh_refuses_a_stale_usage_line_omission(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Once the fork's usage line names an omitted subcommand, the allowance
     is refused, so it cannot outlive the gap it records."""
     r = _refresh_script()
+    monkeypatch.setattr(r, "USAGE_LINE_OMITS", frozenset({"solver"}))
     parser = (_PARSER % 'if (sub == "solver") return 0;').replace(
         '"stage> ..."', '"stage|solver> ..."')
     with pytest.raises(r.SurfaceError, match=r"usage line now names \['solver'\]"):
