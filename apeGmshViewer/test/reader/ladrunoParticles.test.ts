@@ -1126,7 +1126,7 @@ for (const basis of ["bspline4", "bspline", "BSPLINE2", "quadratic"]) {
 
 // -- the §2.6 field catalogue, and PORE_PRESSURE (fork WP-232l, P12; #3121) ----------------------
 //
-// The oracle is the fork's checker at the pin `ladruno-v20261123b` (`3eb195bbc`), vendored in
+// The oracle is the fork's checker of release `ladruno-v20261123b` (`3eb195bbc`), vendored in
 // tests/fixtures/mpm/fork_3eb195bbc/: its `PARTICLE_FIELDS` refuses a reserved field whose COMPONENTS
 // differ from the catalogue's (C2-CAT, an empty one too) and checks no other name. The fixture
 // particles_pore_pressure_v1m2.ladruno is particles_v1m2 with a PORE_PRESSURE group in the writer's
@@ -1202,7 +1202,7 @@ function fieldCopy(name: string, field: string, comps: string, data: Float64Arra
 
 const zeros = (ncol: number) => new Float64Array(S_ROWS * ncol);
 
-test("the catalogue is the pin's PARTICLE_FIELDS (ladruno_format.py at 3eb195bbc), PORE_PRESSURE and ACCELERATION included", () => {
+test("the catalogue is the PARTICLE_FIELDS of the vendored ladruno_format.py (3eb195bbc), PORE_PRESSURE and ACCELERATION included", () => {
   const pin = pinCatalogue();
   assert.equal(Object.keys(pin).length, 10);
   assert.deepEqual(RESERVED, pin);

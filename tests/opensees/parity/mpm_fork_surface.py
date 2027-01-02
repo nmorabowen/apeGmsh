@@ -95,7 +95,7 @@ NOT_OFFERED: dict[str, str] = {
                 "no apeGmsh member yet, and offering it is a follow-up with no "
                 "ADR decision"),
     "solver": ("the direct or matrix-free Newton-Krylov solve (fork WP-306), "
-               f"which the fork refuses in explicit mode: {_MODE_A}"),
+               f"which the explicit engine does not read: {_MODE_A}"),
     "tangent": ("the full or reduced particle matrix (fork WP-318), read by the "
                 f"implicit engine: {_MODE_A}"),
     "seam": ("finite-element nodes tied to the particles in one implicit "
