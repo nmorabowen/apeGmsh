@@ -1,6 +1,7 @@
 # ADR 0134 — MPM in apeGmsh: the particle set beside the deck, particle results in `.ladruno`, a three.js points layer (summary)
 
-**Status:** Accepted (2026-11-13, owner on #2976), with Amendments 1–4. Amendment 5 (2026-12-16) is Proposed.
+**Status:** Accepted (2026-11-13, owner on #2976), with Amendments 1–4. Amendments 5 (2026-12-16)
+and 7 (2026-12-28) are Proposed.
 The full ADR is [../0134-mpm-particles.md](../0134-mpm-particles.md); this page is its decision summary
 (the ADR passed 40 KB with Amendment 5).
 
@@ -35,14 +36,16 @@ The full ADR is [../0134-mpm-particles.md](../0134-mpm-particles.md); this page 
    Particles card of apeGmshViewer's left rail.
    - A particle is named by its id. Main finds its row per output by one guessed `ID` read, then
      a binary search (`rowOf`); it never reads an output's whole arrays. At most 16 picks.
-   - Doors `particles:pick` (body and every field at one output) and `particles:history` (one
-     field over the stage, `NaN` where absent), both through `setFile`.
+   - Doors `particles:pick` and `particles:history` (`NaN` where absent), both through `setFile`.
    - Body colour and filter use the file's `BODY_ID` and `BODIES` names, with palette slots in
      body order. A hidden body is neither drawn nor picked, and the banner names it.
-   - History on the shared chart against output `TIME`, with a switch that plots the change from
-     the first output (displacement).
-   - Global series (fork WP-309) agreed at `RESULTS/ON_DOMAIN/<series>`, minor 5; plotting them
-     is the next slice.
+   - History against output `TIME`, or its change from the first output (displacement).
+   - Global series (fork WP-309) agreed at `RESULTS/ON_DOMAIN/<series>`, minor 5; plotted next.
+7. **(2026-12-28, Proposed)** `Mode` and `Solver` members: the fork's implicit engine, matrix-free
+   only. The deck holds every solver value but `-coarseAfter`, written only when given: no value is
+   safe for every model (fork #1625), so the fork's 80 holds. One `Solver` per model. Refused beside a
+   mode: `Wall`, `Damping`, `Safety`, `Flip` in `quasiStatic`, a LadrunoSANISAND body, ordinary
+   analysis commands and `analyze_steps=`. A local run warns when `LADRUNO_THREADS` is not set.
 
 ## Where it lives
 

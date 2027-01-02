@@ -3967,7 +3967,7 @@
       "symbol": "ops.model"
     },
     "ops.mpm.analyze": {
-      "doc": "``mpm analyze``: ``steps`` explicit steps of size ``dt``.",
+      "doc": "``mpm analyze``: ``steps`` steps of size ``dt``.",
       "signature": "analyze(steps: 'int', dt: 'float') -> 'Analyze'",
       "skill": "references/opensees-bridge.md",
       "symbol": "ops.mpm.analyze"
@@ -4026,6 +4026,12 @@
       "skill": "references/opensees-bridge.md",
       "symbol": "ops.mpm.massCutoff"
     },
+    "ops.mpm.mode": {
+      "doc": "``mpm mode``: run the implicit engine, matrix-free.",
+      "signature": "mode(kind: 'str') -> 'Mode'",
+      "skill": "references/opensees-bridge.md",
+      "symbol": "ops.mpm.mode"
+    },
     "ops.mpm.output": {
       "doc": "``mpm output``: the particle results file (``.ladruno``).",
       "signature": "output(path: 'str', *, every: 'int | None' = None, dt: 'float | None' = None, fields: 'Sequence[str] | None' = None, compress: 'int | None' = None, flush: 'float | None' = None) -> 'Output'",
@@ -4033,10 +4039,16 @@
       "symbol": "ops.mpm.output"
     },
     "ops.mpm.safety": {
-      "doc": "``mpm safety``: the time-step safety factor.",
+      "doc": "``mpm safety``: the safety factor on the explicit time step.",
       "signature": "safety(s: 'float') -> 'Safety'",
       "skill": "references/opensees-bridge.md",
       "symbol": "ops.mpm.safety"
+    },
+    "ops.mpm.solver": {
+      "doc": "``mpm solver matrixFree``: how a :meth:`mode` step is solved.",
+      "signature": "solver(*, tol: 'float' = 1e-05, max_iter: 'int' = 60, krylov: 'int' = 200, precond: 'str' = 'twoLevel', coarse_after: 'int | None' = None) -> 'Solver'",
+      "skill": "references/opensees-bridge.md",
+      "symbol": "ops.mpm.solver"
     },
     "ops.mpm.stage": {
       "doc": "``mpm stage``: stage every particle of the nDMaterial ``material``",

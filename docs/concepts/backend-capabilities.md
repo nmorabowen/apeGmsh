@@ -419,19 +419,42 @@ It needs a fork release that carries `mpm` (`ladruno-v20261114`, build
 | `ops.mpm.grid(origin=, h=, cells=, basis=)` | `mpm grid <tag> -origin .. -h .. -cells .. [-basis ..]` | one per model; its tag is written above every `pattern` tag and every other member's tag, and `ops.tag_for(grid)` returns it |
 | `ops.mpm.body(pg, material=, density=, ppc=, name=)` | none: the body is seeded into the particle set | lattice seeding of the physical group's `tri3` / `quad4` / `tet4` / `hex8` elements; every body shares one `ppc` |
 | `ops.mpm.fix(face, components)` | `mpm fix <face> <components>` | |
-| `ops.mpm.wall(face, mu)` | `mpm wall <face> <mu>` | |
-| `ops.mpm.gridvel(name, box, v, start=, translate=, profile=)` | `mpm gridvel <name> box <lo..> <hi..> v <v..> [start ..] [translate ..] [profile <t0> <Tr> <t1>]` | prescribes the grid velocity on the nodes inside `box = (lo, hi)`, a component of `v` may be `"free"`; needs `ladruno-v20261118b` or later, which applies it in mode F (earlier releases ignore it); `translate` needs `start` or `profile`; no `track` |
+| `ops.mpm.wall(face, mu)` | `mpm wall <face> <mu>` | explicit engine only: refused beside `mode` |
+| `ops.mpm.gridvel(name, box, v, start=, translate=, profile=)` | `mpm gridvel <name> box <lo..> <hi..> v <v..> [start ..] [translate ..] [profile <t0> <Tr> <t1>]` | prescribes the grid velocity on the nodes inside `box = (lo, hi)`, a component of `v` may be `"free"`; needs `ladruno-v20261118b` or later, which applies it in the explicit engine too (earlier releases ignore it there); with `quasiStatic`, `v` is per unit of pseudo time; `translate` needs `start` or `profile`; no `track` |
 | `ops.mpm.gridvelAffine(name, box, L, ref=)` | `mpm gridvel <name> box <lo..> <hi..> affine <L> [ref ..]` | prescribes `L (x - ref)`, `L` given by rows; same release; no `setAffine` |
 | `ops.mpm.gravity(*g)` | `mpm gravity <g..>` | |
 | `ops.mpm.timeSeries(series)` | `mpm timeSeries <tsTag>` | |
-| `ops.mpm.damping(alpha)` | `mpm damping local <alpha>` | |
-| `ops.mpm.flip(alpha)` | `mpm flip <alpha>` | |
+| `ops.mpm.damping(alpha)` | `mpm damping local <alpha>` | explicit engine only: refused beside `mode` |
+| `ops.mpm.flip(alpha)` | `mpm flip <alpha>` | refused beside `mode("quasiStatic")`, which has no velocity |
 | `ops.mpm.massCutoff(c)` | `mpm massCutoff <c>` | |
-| `ops.mpm.safety(s)` | `mpm safety <s>` | |
+| `ops.mpm.safety(s)` | `mpm safety <s>` | explicit engine only: refused beside `mode` |
 | `ops.mpm.units(L, F, T, system=)` | `mpm units <L> <F> <T> [-system ..]` | without it the particle set takes the bridge's `units=`; each symbol, and `system`, is one word |
 | `ops.mpm.output(path, ...)` | `mpm output <path> ...` | the particle results, a `.ladruno` file |
-| `ops.mpm.stage(material, stage)` | `mpm stage <matTag> <s>` | stages every particle of `material` for the analyses declared after it: `DruckerPrager` 0 / 1 / 2, `LadrunoSANISAND` 0 / 1 (class-wide: it stages every SANISAND particle); a stage needs an `analyze` of at least one step after it and a body that uses the material. A `LadrunoSANISAND` body is refused, because the fork runs SANISAND particles in mode F on a B-spline grid only and `grid` admits gimp and linear |
-| `ops.mpm.analyze(steps, dt)` | `mpm analyze <n> <dt>` | |
+| `ops.mpm.stage(material, stage)` | `mpm stage <matTag> <s>` | stages every particle of `material` for the analyses declared after it: `DruckerPrager` 0 / 1 / 2, `LadrunoSANISAND` 0 / 1 (class-wide: it stages every SANISAND particle); a stage needs an `analyze` of at least one step after it and a body that uses the material. A `LadrunoSANISAND` body is refused, because the fork's explicit engine runs SANISAND particles on a B-spline grid only and `grid` admits gimp and linear; beside `mode` it is not offered yet |
+| `ops.mpm.mode(kind)` | `mpm mode quasiStatic\|implicit -matrixFree` | the implicit engine, for settlements and slopes (`"quasiStatic"`, no inertia) or shaking (`"implicit"`, Newmark); without it the run is explicit; needs `solver` |
+| `ops.mpm.solver(tol=, max_iter=, krylov=, precond=, coarse_after=)` | `mpm solver matrixFree -tol .. -maxIter .. -krylov .. -precond twoLevel\|block [-coarseAfter ..]` | how a `mode` step is solved; the deck holds every value, except that `coarse_after` is written only when given; `precond="twoLevel"`, the default, needs a fork build with the coarse grid (fork #1484), and `"block"` runs on `ladruno-v20261216` |
+| `ops.mpm.analyze(steps, dt)` | `mpm analyze <n> <dt>` | with `mode("quasiStatic")`, `dt` is pseudo time |
+
+Declare `mode` and `solver` before the first `analyze`. The implicit engine
+solves without assembling a matrix, so it reads no `constraints`, `numberer`,
+`system`, `test`, `algorithm`, `integrator` or `analysis`, and the emit refuses
+them beside `mode`, as it refuses `analyze_steps=`. It takes its thread count
+from the environment variable `LADRUNO_THREADS` and uses one thread without it.
+`ops.tcl(path, run=True)` and `ops.py(path, run=True)` then warn
+(`MPMThreadsWarning`); `ops.run_remote()` does not, because the variable is set
+on the cluster.
+
+With `precond="twoLevel"`, `coarse_after` is the number of iterations a linear
+solve spends before the coarse grid joins. It changes the time of a run, not its
+answer, and no single value suits every model. Left out, the fork's default of
+80 holds, which is right for small settlements: there `coarse_after=0`, the
+coarse grid from the start, took up to 46 % more time. Give `coarse_after=0` for
+static slopes and for static models of 65,000 particles and more, where it took
+9 to 41 % less. For shaking, leave it out when the step is below about
+`8 h / cp`, where `h` is the cell size and `cp = sqrt((K + 4G/3) / rho)` the
+P-wave speed; in longer steps neither value is the better one throughout. A
+model has one `solver`, so its weight stage and its record share the value. With
+a `krylov` of 20 or less the default is never reached, and the call refuses it.
 
 MPM is **deck-only**. `ops.tcl(path)` and `ops.py(path)` seed the bodies
 and write `<deck stem>.particles.h5` beside the deck, and the deck reads it

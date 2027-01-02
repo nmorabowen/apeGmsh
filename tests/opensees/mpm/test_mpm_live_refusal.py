@@ -137,6 +137,23 @@ def test_live_refuses_mpm_stage_naming_the_fork() -> None:
         ops.run()
 
 
+def _mode(ops: apeSees) -> None:
+    ops.mpm.mode("quasiStatic")
+    ops.mpm.solver()
+
+
+def test_live_refuses_mpm_mode_naming_the_fork() -> None:
+    ops = _with(_mode)
+    with pytest.raises(RuntimeError, match="Mode.*the Ladruno fork's mpm engine"):
+        ops.run()
+
+
+def test_live_refuses_mpm_solver_naming_the_fork() -> None:
+    ops = _with(_mode)
+    with pytest.raises(RuntimeError, match="Solver.*the Ladruno fork's mpm engine"):
+        ops.run()
+
+
 def test_live_refuses_mpm_analyze_naming_the_fork() -> None:
     ops = _with(lambda ops: ops.mpm.analyze(10, 1.0e-4))
     with pytest.raises(RuntimeError, match="Analyze.*the Ladruno fork's mpm engine"):

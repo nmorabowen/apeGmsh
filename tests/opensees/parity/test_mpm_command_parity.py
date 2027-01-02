@@ -1,6 +1,7 @@
 """Chain M link M3: every ``mpm`` member on all five emitters (ADR 0134 D8;
 ``Gridvel`` / ``GridvelAffine`` by Amendment 3, at fork cfe478254; ``Stage``
-by Amendment 4, at fork 3eb195bbc).
+by Amendment 4, at fork 3eb195bbc; ``Mode`` / ``Solver`` by Amendment 7, at
+fork 3775e2685, ``-precond twoLevel`` of which needs a later fork, #1484).
 
 Each member of :mod:`apeGmsh.opensees.mpm` reaches every emitter through
 ``command("mpm", ...)`` (ADR 0114 D2), so it states one fork command line
@@ -49,7 +50,8 @@ from tests.opensees.parity import mpm_fork_surface as surface
 ALL_MPM = [
     mpm.Grid, mpm.Body, mpm.Fix, mpm.Wall, mpm.Gridvel, mpm.GridvelAffine,
     mpm.Gravity, mpm.TimeSeries, mpm.Damping, mpm.Flip, mpm.MassCutoff,
-    mpm.Safety, mpm.Units, mpm.Output, mpm.Stage, mpm.Analyze,
+    mpm.Safety, mpm.Units, mpm.Output, mpm.Stage, mpm.Mode, mpm.Solver,
+    mpm.Analyze,
 ]
 assert ALL_MPM == list(mpm.ALL_MPM)
 
@@ -140,6 +142,27 @@ CASES: list[tuple[Any, int, str, tuple[Any, ...]]] = [
     (mpm.Stage(material=DP, stage=0), 3, "mpm stage 5 0", ("stage", 5, 0)),
     (mpm.Stage(material=DP, stage=2), 3, "mpm stage 5 2", ("stage", 5, 2)),
     (mpm.Stage(material=SAND, stage=1), 3, "mpm stage 6 1", ("stage", 6, 1)),
+    # ``OPS_LadrunoMPM.cpp`` ``sub == "mode"`` and ``sub == "solver"`` (ADR
+    # 0134 Amendment 7). The solver's first four values are written, given or
+    # not; ``-coarseAfter`` only when given, and 0 is a value.
+    (mpm.Mode(kind="quasiStatic"), 3, "mpm mode quasiStatic -matrixFree",
+     ("mode", "quasiStatic", "-matrixFree")),
+    (mpm.Mode(kind="implicit"), 3, "mpm mode implicit -matrixFree",
+     ("mode", "implicit", "-matrixFree")),
+    (mpm.Solver(), 3,
+     "mpm solver matrixFree -tol 1e-05 -maxIter 60 -krylov 200 "
+     "-precond twoLevel",
+     ("solver", "matrixFree", "-tol", 1e-5, "-maxIter", 60, "-krylov", 200,
+      "-precond", "twoLevel")),
+    (mpm.Solver(precond="block"), 3,
+     "mpm solver matrixFree -tol 1e-05 -maxIter 60 -krylov 200 -precond block",
+     ("solver", "matrixFree", "-tol", 1e-5, "-maxIter", 60, "-krylov", 200,
+      "-precond", "block")),
+    (mpm.Solver(tol=1e-7, max_iter=30, krylov=100, coarse_after=0), 3,
+     "mpm solver matrixFree -tol 1e-07 -maxIter 30 -krylov 100 "
+     "-precond twoLevel -coarseAfter 0",
+     ("solver", "matrixFree", "-tol", 1e-7, "-maxIter", 30, "-krylov", 100,
+      "-precond", "twoLevel", "-coarseAfter", 0)),
     (mpm.Analyze(steps=5000, dt=2.0e-4), 3, "mpm analyze 5000 0.0002",
      ("analyze", 5000, 0.0002)),
 ]
@@ -290,13 +313,14 @@ def test_fork_surface_every_fork_subcommand_is_a_member_or_a_row() -> None:
 def test_fork_surface_members_and_rows_partition_the_fork() -> None:
     """The partition at ladruno-v20261123b, spelled out so a review sees it.
     ``gridvel`` is a member since #3064 (``Gridvel`` and ``GridvelAffine``
-    both emit it); ``stage`` is a member since #3120 (``Stage``)."""
+    both emit it); ``stage`` is a member since #3120 (``Stage``); ``mode`` and
+    ``solver`` are members by ADR 0134 Amendment 7."""
     assert MEMBER_SUBS == {
         "analyze", "body", "damping", "fix", "flip", "gravity", "grid",
-        "gridvel", "massCutoff", "output", "safety", "stage", "timeSeries",
-        "units", "wall"}
-    assert "gridvel" not in surface.NOT_OFFERED
-    assert "stage" not in surface.NOT_OFFERED
+        "gridvel", "massCutoff", "mode", "output", "safety", "solver", "stage",
+        "timeSeries", "units", "wall"}
+    for offered in ("gridvel", "stage", "mode", "solver"):
+        assert offered not in surface.NOT_OFFERED
     assert set(surface.NOT_OFFERED) == set(FORK_SUBS) - MEMBER_SUBS
 
 

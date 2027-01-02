@@ -249,9 +249,13 @@ def test_the_bspline_ghost_case_is_unreachable_from_an_apegmsh_deck() -> None:
     assert "ghost layer behind a ``fix`` face" in (mpm_mod.mpm_block.__doc__ or "")
 
 
-def test_the_docstrings_say_mode_f_only() -> None:
-    for cls in (mpm_mod.Gridvel, mpm_mod.GridvelAffine):
-        assert "**Mode F only" in (cls.__doc__ or "")
+def test_the_docstrings_say_every_mode() -> None:
+    """Both forms act with ``ops.mpm.mode`` too (ADR 0134 Amendment 7)."""
+    for text in (mpm_mod.Gridvel.__doc__, mpm_mod.GridvelAffine.__doc__):
+        assert "**Every mode" in (text or "")
+    for text in (mpm_mod.Gridvel.__doc__, mpm_mod.GridvelAffine.__doc__,
+                 mpm_mod._MPMNS.gridvel.__doc__, mpm_mod._MPMNS.gridvelAffine.__doc__):
+        assert "mode f only" not in (text or "").lower()
 
 
 # -- the deck and the archive -------------------------------------------------
