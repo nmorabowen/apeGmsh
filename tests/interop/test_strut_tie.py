@@ -663,8 +663,12 @@ def test_asd_material_rises_past_the_prediction_with_a_bearing_path() -> None:
     - factor 100: 0.1-0.6 % out of equilibrium in local runs, on either side
       of the check.
 
-    Up to 0.9 mm, at the default, the largest ratio is 0.07 % locally, and
-    the load is past 1.05 × the prediction (about 560 kN per side)."""
+    Up to 0.9 mm, at the default, the load is past 1.05 × the prediction
+    (about 561 kN per side). Round-off picks the largest ratio: with the
+    target displacement changed by a few 1e-9 or less, 54 runs each gave at
+    most 0.07 % on fork 79e062367, and on ladruno-v20270102 0.12 % in 7 runs,
+    with the same load (560.9 to 561.1 kN). So the limit here is 0.25 %,
+    half of what ``strut_tie_pushover`` itself accepts."""
     model = _load("cook_mitchell_corbel.stm.json")
     bars = _load("cook_mitchell_bars.json")
     result = strut_tie_pushover(
@@ -679,7 +683,7 @@ def test_asd_material_rises_past_the_prediction_with_a_bearing_path() -> None:
     )
     curve = result.overlays["fe_curve"]
     per_side = curve["capacity"] / 2.0
-    assert curve["equilibrium"]["max_relative_unbalance"] < 0.2 * 5e-3
+    assert curve["equilibrium"]["max_relative_unbalance"] < 0.5 * 5e-3
     assert curve["material"] == "asd"
     assert curve["backend"] in ("ladruno-fork", "stock-openseespy")
     assert curve["element"] == "Tri31"
