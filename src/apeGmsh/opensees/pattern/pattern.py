@@ -1058,3 +1058,9 @@ class H5DRM(Pattern):
             self.x0[0], self.x0[1], self.x0[2],
         )
         emitter.pattern_close()
+
+
+#: The ground-motion patterns. They load the finite element domain, which an
+#: ``mpm analyze`` never solves, so a model with ``mpm`` members refuses them
+#: (``BuiltModel._mpm_block``, ADR 0134).
+GROUND_MOTION_PATTERNS: tuple[type[Pattern], ...] = (UniformExcitation, H5DRM)

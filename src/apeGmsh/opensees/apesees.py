@@ -224,6 +224,7 @@ from .aem import _AEMNS, Blocks as _AEMBlocks
 from .mpm import Grid as _MPMGrid
 from .mpm import MPMError, _MPMNS, mpm_block
 from .mpm import host_tag as _mpm_host_tag
+from .pattern.pattern import GROUND_MOTION_PATTERNS
 from ._internal.tag_allocator import TagAllocator
 from ._internal.tag_plan import (
     TagMode,
@@ -1426,7 +1427,9 @@ class BuiltModel:
         MPM decks are serial and unstaged (ADR 0134 D1; the fork refuses
         ``mpm`` in OpenSeesSP / OpenSeesMP): a partitioned model refuses
         unless it is a composed one emitted flat, and a staged model
-        refuses. The member-set refusals are :func:`.mpm.mpm_block`'s.
+        refuses. So does a ground-motion pattern: the fork accepts it and
+        the particles never feel it. The member-set refusals are
+        :func:`.mpm.mpm_block`'s.
         """
         if self.stage_records:
             # A staged MPM run (the fork's ``parameter ... loadPattern``
@@ -1450,6 +1453,16 @@ class BuiltModel:
                 "partitions it (a composed model's per-rank fan-out); MPM "
                 "decks are serial (ADR 0134 D1). Emit it flat: "
                 "ops.tcl(path, flat=True).")
+        motions = sorted({type(p).__name__ for p in self.primitives
+                          if isinstance(p, GROUND_MOTION_PATTERNS)})
+        if motions:
+            raise BridgeError(
+                f"apeSees: the model declares mpm members and "
+                f"ops.pattern.{' and ops.pattern.'.join(motions)}, which does "
+                "not act on MPM particles: the run would finish as if the "
+                "ground never moved. Remove the pattern and move the base "
+                "with ops.mpm.gridvel, which prescribes a grid velocity, "
+                "constant or a trapezoid in time (ADR 0134).")
         try:
             return mpm_block(members, ndm=self.ndm)
         except MPMError as exc:
