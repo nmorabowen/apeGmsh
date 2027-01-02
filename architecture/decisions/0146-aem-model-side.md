@@ -31,6 +31,9 @@ The results side of AEM is on `main` and specified. The model side is not:
 The fork does not block this work: `FORK_PIN` (`ladruno-v20261216`) contains the Mode A elements and
 Contract 2 minor 4. It predates the fork's PR nmorabowen/OpenSees#1338, so explicit Mode A needs a later pin.
 
+**Note, 2027-01-02:** the pin is now `ladruno-v20270102` (`9589ac474`). It contains #1338 and the `-principal`
+option (fork #1489), so the nightly fork lane runs the tests of that option.
+
 ### Open findings in the fork that this ADR refers to
 
 A review of the fork's AEM code on 2026-12-21 left five open findings. This ADR uses their labels:
@@ -372,4 +375,5 @@ uses the fork's formula, sampling and margin of 1e-9, and a live test puts faces
 - **The block stress is that of the last step,** and zero in the first. Apply the load in several steps.
 - **Parallel builds refuse `-principal`,** because a block on a partition boundary would miss faces. The bridge
   already refuses partitioned AEM models.
-- **`FORK_PIN` does not have the option yet,** so the nightly fork lane skips its tests.
+- **`FORK_PIN` does not have the option yet,** so the nightly fork lane skips its tests. (No longer true since
+  2027-01-02: see the note under Context.)

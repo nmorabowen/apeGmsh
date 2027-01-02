@@ -95,7 +95,20 @@ NOT_OFFERED: dict[str, str] = {
                 "no apeGmsh member yet, and offering it is a follow-up with no "
                 "ADR decision"),
     "solver": ("the direct or matrix-free Newton-Krylov solve (fork WP-306), "
-               f"which the fork refuses in explicit mode: {_MODE_A}"),
+               f"which the explicit engine does not read: {_MODE_A}"),
+    "tangent": ("the full or reduced particle matrix (fork WP-318), read by the "
+                f"implicit engine: {_MODE_A}"),
+    "seam": ("finite-element nodes tied to the particles in one implicit "
+             f"analysis (fork WP-232n): {_MODE_A}"),
+    "opening": ("DruckerPrager soil that keeps its opening as a gap (fork "
+                "WP-320): no apeGmsh member yet, and offering it is a "
+                "follow-up with no ADR decision"),
+    "baseAcceleration": ("the record of an earthquake along one axis (fork "
+                         "#1639): no apeGmsh member yet, and offering it is a "
+                         "follow-up with no ADR decision"),
+    "tie": ("the two sides of an axis tied, for a level site (fork #1669): no "
+            "apeGmsh member yet, and offering it is a follow-up with no ADR "
+            "decision"),
 }
 
 

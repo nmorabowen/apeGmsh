@@ -340,6 +340,8 @@ the format only through a fork PR.
 "The pin" is the fork release that `FORK_PIN` names, the build of the `live-fork` lane. Today it is `ladruno-v20261216`, older
 than `limitAnalysis`. It moves in a PR of its own, through T, the coordinator of the PRs.
 
+**Note, 2027-01-02:** the pin is now `ladruno-v20270102` (`9589ac474`), the first fork release with #1696.
+
 | Step | Needs | Does not need |
 |---|---|---|
 | Problem file writer | this ADR accepted. The file format is on `ladruno` since #1696 | part 2, a fork release, a new pin |

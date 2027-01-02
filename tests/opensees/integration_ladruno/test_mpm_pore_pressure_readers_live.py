@@ -8,7 +8,7 @@ mode-F (``mpm mode explicit``, route S) two-phase column under gravity, drained 
 the top (``mpm pfix ymax 0``), written by ``mpm output -fields POSITION STRESS
 PORE_PRESSURE``. Then:
 
-* the fork's own checker at the pin (``tests/fixtures/mpm/fork_3775e2685/``,
+* the fork's own checker (``tests/fixtures/mpm/fork_3775e2685/``, from
   ``ladruno-v20261216``, which admits minor 5's ON_DOMAIN global series) passes the file (``validate`` returns ``[]``);
 * the Python reader (``Results.from_ladruno``) reads ``PORE_PRESSURE/p`` as h5py
   reads it: finite, and larger at the base of the column than at its top;
@@ -88,7 +88,7 @@ def _env() -> "dict[str, str]":
 
 @pytest.fixture
 def pin_format():
-    """The fork's ``ladruno_format`` at the pin, with ``sys.path`` / ``sys.modules`` restored."""
+    """The fork's ``ladruno_format`` of ``ladruno-v20261216``, with ``sys.path`` / ``sys.modules`` restored."""
     names = ("ladruno_format", "ladruno_basis")
     saved_path = list(sys.path)
     saved = {n: sys.modules.get(n) for n in names}
@@ -132,7 +132,7 @@ def test_the_forks_pore_pressure_reads_and_matches_the_fixture(tmp_path, pin_for
     assert proc.returncode == 0 and "DECK-DONE" in proc.stdout, (
         proc.stdout[-3000:] + proc.stderr[-3000:])
 
-    # The fork's own checker at the pin.
+    # The fork's own checker.
     assert pin_format.validate(str(out)) == []
 
     with h5py.File(out, "r") as f:

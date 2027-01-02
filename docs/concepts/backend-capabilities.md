@@ -229,7 +229,7 @@ are unaffected and run on any build.
 #### Fork build `c83ee812e` (2026-10-22)
 
 These need fork build `c83ee812e` or later. `FORK_PIN`
-(`ladruno-v20261023`) carries it. An older build does not refuse what it
+carries it. An older build does not refuse what it
 cannot do: some features give a different answer, and one ends the
 process. No command marks these features. For the two that apeGmsh refuses,
 it asks the build whether its `ladrunoSchema()` lists the capability:

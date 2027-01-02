@@ -33,11 +33,11 @@ SOURCE = "SRC/domain/pattern/ladrunoMPM/OPS_LadrunoMPM.cpp"
 FUNCTION = "int OPS_LadrunoMPM(void)"
 
 #: Subcommands the parser dispatches but its usage line leaves out, each read
-#: by hand in the parser. At ``ladruno-v20261216`` (3775e2685) the usage line
-#: omits ``solver`` (fork WP-306, the mode-A direct or matrix-free solve). A
-#: name here that the usage line does name is refused as stale, so the entry
+#: by hand in the parser. None at ``ladruno-v20270102`` (9589ac474):
+#: ``solver``, which ``ladruno-v20261216`` omitted, is in the usage line now. A
+#: name here that the usage line does name is refused as stale, so an entry
 #: goes once the fork's usage line catches up.
-USAGE_LINE_OMITS: frozenset[str] = frozenset({"solver"})
+USAGE_LINE_OMITS: frozenset[str] = frozenset()
 
 
 class SurfaceError(RuntimeError):

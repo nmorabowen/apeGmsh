@@ -1138,7 +1138,7 @@ def test_a_basis_outside_contract_2_refuses_the_stage_by_name(copy_of, opened, b
 
 # --- the §2.6 field catalogue, and PORE_PRESSURE (fork WP-232l, P12; #3121) --------------
 #
-# The oracle is the fork's checker at the pin ``ladruno-v20261123b`` (``3eb195bbc``),
+# The oracle is the fork's checker of release ``ladruno-v20261123b`` (``3eb195bbc``),
 # vendored in ``tests/fixtures/mpm/fork_3eb195bbc/``: its ``PARTICLE_FIELDS`` refuses a
 # reserved field whose COMPONENTS differ from the catalogue's (C2-CAT, an empty one too),
 # and checks no other name. ``particles_pore_pressure_v1m2.ladruno`` is
@@ -1161,7 +1161,7 @@ def _module(path: Path, name: str):
 
 @pytest.fixture(scope="module")
 def pin_format():
-    """The fork's ``ladruno_format`` at the pin, with ``sys.path`` / ``sys.modules`` restored."""
+    """The fork's vendored ``ladruno_format`` (``3eb195bbc``), with ``sys.path`` / ``sys.modules`` restored."""
     import importlib
     import sys
 

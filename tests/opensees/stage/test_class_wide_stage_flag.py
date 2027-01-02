@@ -753,7 +753,11 @@ _MD_STATIC_FIX = MD_STATIC_FIX_COMMIT
 #: capability.  It stays the live reset test's record of what each build
 #: does, for the v0 builds that carry the fix but cannot say so.
 _FORK_BUILD_HAS_MD_STATIC_FIX: "dict[str, bool]" = {
-    # FORK_PIN ladruno-v20261216 (3775e2685): 43b235bbb is its ancestor
+    # FORK_PIN ladruno-v20270102 (9589ac474): 43b235bbb is its ancestor
+    # (GitHub compare: ahead 2501, behind 0). It is 3775e2685 plus 1327
+    # commits, and its ladrunoSchema lists mdStageFlagPreserved.
+    "9589ac474dc1cd3943cce96b6e15db0c1f996b7e": True,
+    # ladruno-v20261216 (3775e2685): 43b235bbb is its ancestor
     # (GitHub compare: ahead 1174, behind 0). It is 3eb195bbc plus 571
     # commits, ending in the WP-306 MPM hardening merge. Not measured live:
     # admitted like cfe478254, on ancestry and on its ladrunoSchema, whose
